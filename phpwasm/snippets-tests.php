@@ -1,0 +1,736 @@
+<?php
+/**
+ * Code Snippets tools: functional tests under php-wasm 8.3.
+ *
+ * Real sources: catalog, capabilities (incl. Safe mode), audit, registry,
+ * system-base, snippets handlers. Stubs: b9-stubs.php + snippets-stubs.php.
+ * The fake plugin (snippets-fake-plugin.php) is required by
+ * test_unavailable once the plugin-absent checks are done.
+ */
+
+$GLOBALS['passes']        = 0;
+$GLOBALS['fails']         = 0;
+$GLOBALS['cs_exec_total'] = 0;
+$GLOBALS['cs_table']      = array();
+
+function ok( $cond, $label ) {
+	if ( $cond ) {
+		++$GLOBALS['passes'];
+		return true;
+	}
+	++$GLOBALS['fails'];
+	echo 'FAIL ' . $label . "\n";
+	return false;
+}
+function eq( $actual, $expected, $label ) {
+	return ok( $actual === $expected, $label . ' (got ' . var_export( $actual, true ) . ', want ' . var_export( $expected, true ) . ')' );
+}
+function code( $result, $expected, $label ) {
+	if ( ! is_wp_error( $result ) ) {
+		return ok( false, $label . ' expected WP_Error ' . $expected . ', got ' . substr( var_export( $result, true ), 0, 400 ) );
+	}
+	return eq( $result->get_error_code(), $expected, $label );
+}
+function noerr( $result, $label ) {
+	return ok( ! is_wp_error( $result ), $label . ( is_wp_error( $result ) ? ' got ' . $result->get_error_code() . ': ' . $result->get_error_message() : '' ) );
+}
+function last_audit() {
+	return $GLOBALS['audit_rows'] ? $GLOBALS['audit_rows'][ count( $GLOBALS['audit_rows'] ) - 1 ] : null;
+}
+function run( $name, $args = array() ) {
+	return BT_MCP_Registry::execute_tool( array( 'name' => $name, 'arguments' => $args ) );
+}
+function row( $id ) {
+	return $GLOBALS['cs_table'][ $id ] ?? null;
+}
+function sha( $s ) {
+	return hash( 'sha256', $s );
+}
+
+function snippet_tools() {
+	return array( 'wp_list_snippets', 'wp_get_snippet', 'wp_save_snippet', 'wp_activate_snippet', 'wp_deactivate_snippet' );
+}
+
+/* ------------------------------------------------------------------ */
+
+function test_unavailable() {
+	bt_mcp_snip_reset();
+	ok( ! function_exists( 'Code_Snippets\\code_snippets' ), 'fake plugin not loaded yet' );
+	eq( BT_MCP_Snippets_Adapter::unavailable_reason(), 'the Code Snippets plugin is not active on this site', 'reason names the missing plugin' );
+	eq( BT_MCP_Snippets_Adapter::cap(), 'manage_options', 'cap falls back to manage_options' );
+	foreach ( snippet_tools() as $t ) {
+		$before = count( $GLOBALS['audit_rows'] );
+		$h      = bt_mcp_snip_state();
+		$r      = run( $t, array( 'id' => 1, 'dry_run' => false ) );
+		code( $r, 'bt_mcp_snippets_unavailable', $t . ' unavailable without the plugin' );
+		ok( is_wp_error( $r ) && false !== strpos( $r->get_error_message(), 'not active' ) && false !== strpos( $r->get_error_message(), 'Nothing was changed' ), $t . ' message gives the reason' );
+		eq( is_wp_error( $r ) ? $r->get_error_data()['reason'] : '', 'the Code Snippets plugin is not active on this site', $t . ' data.reason' );
+		eq( count( $GLOBALS['audit_rows'] ), $before + ( BT_MCP_Capabilities::is_dangerous( $t ) ? 1 : 1 ), $t . ' unavailable call audited' );
+		eq( last_audit()['detail'], 'bt_mcp_snippets_unavailable', $t . ' audit detail' );
+		eq( bt_mcp_snip_state(), $h, $t . ' changed nothing' );
+	}
+	// A caller without rights learns nothing about the plugin.
+	$GLOBALS['user_id'] = 2;
+	$GLOBALS['caps']['manage_options'] = false;
+	foreach ( snippet_tools() as $t ) {
+		code( run( $t, array( 'id' => 1 ) ), 'bt_mcp_forbidden', $t . ' editor gets forbidden, not unavailable' );
+	}
+	// No-execution rule holds before the plugin exists too.
+	eq( $GLOBALS['cs_exec_total'], 0, 'nothing executed' );
+
+	require_once '/fake/code-snippets.php';
+	ok( function_exists( 'Code_Snippets\\code_snippets' ), 'fake plugin loaded' );
+	bt_mcp_snip_reset();
+	eq( BT_MCP_Snippets_Adapter::unavailable_reason(), '', 'available once loaded' );
+	eq( BT_MCP_Snippets_Adapter::version(), '4.0.0', 'version read' );
+}
+
+function test_catalog() {
+	bt_mcp_snip_reset();
+	$c = bt_mcp_get_tool_catalog();
+	eq( count( $c ), 176, 'catalog is 176 tools' );
+	$dz = 0;
+	foreach ( $c as $def ) {
+		$dz += empty( $def['dangerous'] ) ? 0 : 1;
+	}
+	eq( $dz, 23, '23 dangerous tools' );
+	$map = BT_MCP_Registry::handler_map();
+	foreach ( snippet_tools() as $t ) {
+		eq( $c[ $t ]['domain'], 'snippets', $t . ' domain snippets' );
+		eq( $c[ $t ]['cap'], 'manage_options', $t . ' gate-1 cap' );
+		eq( $map[ $t ] ?? '', 'class-bt-mcp-handlers-snippets.php', $t . ' mapped to the snippets file' );
+		ok( function_exists( 'bt_mcp_handle_' . $t ), $t . ' handler exists' );
+	}
+	ok( ! empty( $c['wp_activate_snippet']['dangerous'] ) && ! empty( $c['wp_deactivate_snippet']['dangerous'] ), 'activate + deactivate dangerous' );
+	ok( empty( $c['wp_save_snippet']['dangerous'] ) && empty( $c['wp_list_snippets']['dangerous'] ) && empty( $c['wp_get_snippet']['dangerous'] ), 'save/list/get not dangerous' );
+	ok( ! empty( $c['wp_save_snippet']['dry_run_default'] ) && ! empty( $c['wp_activate_snippet']['dry_run_default'] ) && ! empty( $c['wp_deactivate_snippet']['dry_run_default'] ), 'writes flagged dry_run_default' );
+	eq( count( $map ), count( $c ), 'every catalog tool has a handler' );
+	$s = BT_MCP_Registry::search_tools( array( 'domain' => 'snippets', 'include_dangerous' => true ) );
+	eq( $s['count'], 5, 'search by domain snippets finds 5' );
+	$s = BT_MCP_Registry::search_tools( array( 'domain' => 'snippets' ) );
+	eq( $s['count'], 3, 'dangerous hidden by default' );
+}
+
+function test_gates() {
+	// Logged out.
+	bt_mcp_snip_reset();
+	$GLOBALS['user_id'] = 0;
+	foreach ( snippet_tools() as $t ) {
+		code( run( $t, array( 'id' => 1 ) ), 'bt_mcp_not_logged_in', $t . ' logged out' );
+		eq( last_audit()['result'], 'denied', $t . ' logged-out audited denied' );
+	}
+	// No manage_options.
+	bt_mcp_snip_reset();
+	$GLOBALS['user_id'] = 2;
+	$GLOBALS['caps']['manage_options'] = false;
+	foreach ( snippet_tools() as $t ) {
+		$n = count( $GLOBALS['audit_rows'] );
+		code( run( $t, array( 'id' => 1 ) ), 'bt_mcp_forbidden', $t . ' editor refused' );
+		eq( count( $GLOBALS['audit_rows'] ), $n + 1, $t . ' one audit row for the denial' );
+		eq( last_audit()['detail'], 'bt_mcp_forbidden', $t . ' denial detail' );
+	}
+	// Plugin's own cap withdrawn.
+	bt_mcp_snip_reset();
+	$GLOBALS['cs_cap']             = 'cs_manage';
+	$GLOBALS['caps']['cs_manage'] = false;
+	foreach ( snippet_tools() as $t ) {
+		code( run( $t, array( 'id' => 1 ) ), 'bt_mcp_forbidden', $t . ' plugin cap enforced' );
+		eq( last_audit()['result'], 'error', $t . ' handler refusal audited' );
+	}
+	// Non-pinned administrator: dangerous refused, the rest fine.
+	bt_mcp_snip_reset();
+	bt_mcp_test_add_user( 5, 'admin2', 'a2@example.test', array( 'administrator' ) );
+	$GLOBALS['user_id'] = 5;
+	code( run( 'wp_activate_snippet', array( 'id' => 1 ) ), 'bt_mcp_admin_only', 'activate pinned to admin' );
+	eq( last_audit()['result'], 'denied', 'admin_only audited denied' );
+	code( run( 'wp_deactivate_snippet', array( 'id' => 2 ) ), 'bt_mcp_admin_only', 'deactivate pinned to admin' );
+	noerr( run( 'wp_list_snippets' ), 'non-pinned admin may list' );
+	noerr( run( 'wp_save_snippet', array( 'id' => 1, 'name' => 'x' ) ), 'non-pinned admin may preview a save' );
+	// unfiltered_html withdrawn: reads fine, writes refused.
+	bt_mcp_snip_reset();
+	$GLOBALS['caps']['unfiltered_html'] = false;
+	noerr( run( 'wp_get_snippet', array( 'id' => 1 ) ), 'read without unfiltered_html' );
+	foreach ( array( 'wp_save_snippet', 'wp_activate_snippet', 'wp_deactivate_snippet' ) as $t ) {
+		$r = run( $t, array( 'id' => 1 ) );
+		code( $r, 'bt_mcp_forbidden', $t . ' needs unfiltered_html' );
+		ok( false !== strpos( $r->get_error_message(), 'unfiltered_html' ), $t . ' message names unfiltered_html' );
+	}
+	// Multisite, not super admin.
+	bt_mcp_snip_reset();
+	$GLOBALS['is_multisite'] = true;
+	bt_mcp_test_add_user( 5, 'admin2', 'a2@example.test', array( 'administrator' ) );
+	$GLOBALS['user_id']                       = 5;
+	$GLOBALS['options']['bt_mcp_admin_user'] = 5;
+	code( run( 'wp_save_snippet', array( 'id' => 1 ) ), 'bt_mcp_forbidden', 'multisite writes need super admin' );
+	noerr( run( 'wp_list_snippets' ), 'multisite read for site admin' );
+	// Direct handler calls re-run gate 1.
+	bt_mcp_snip_reset();
+	$GLOBALS['user_id'] = 2;
+	$GLOBALS['caps']['manage_options'] = false;
+	foreach ( snippet_tools() as $t ) {
+		$fn = 'bt_mcp_handle_' . $t;
+		code( $fn( array( 'id' => 1 ) ), 'bt_mcp_forbidden', $t . ' handler re-checks gate 1' );
+	}
+	// Unknown args and strict ids.
+	bt_mcp_snip_reset();
+	foreach ( snippet_tools() as $t ) {
+		code( run( $t, array( 'id' => 1, 'bogus' => 1 ) ), 'bt_mcp_unsupported_arg', $t . ' unknown arg refused' );
+	}
+	code( run( 'wp_get_snippet', array( 'id' => true ) ), 'bt_mcp_bad_id', 'id true refused by gate 2b' );
+	code( run( 'wp_get_snippet', array( 'id' => '1.5' ) ), 'bt_mcp_bad_id', 'id 1.5 refused' );
+	code( run( 'wp_save_snippet', array( 'name' => array( 'x' ), 'code' => 'x' ) ), 'bt_mcp_bad_type', 'list name refused by gate 2b' );
+}
+
+function test_list() {
+	bt_mcp_snip_reset();
+	$r = run( 'wp_list_snippets' );
+	noerr( $r, 'list ok' );
+	eq( $r['total'], 7, 'all excludes trashed' );
+	eq( array_column( $r['snippets'], 'id' ), array( 1, 2, 3, 4, 6, 7, 8 ), 'sorted by id' );
+	eq( $r['plugin']['version'], '4.0.0', 'plugin version' );
+	ok( false === strpos( json_encode( $r ), 'mb_strtolower' ), 'list never returns code' );
+	$one = $r['snippets'][0];
+	eq( $one['type'], 'php', 'type php' );
+	eq( $one['tags'], array( 'media', 'uploads' ), 'tags parsed' );
+	eq( $one['code_sha256'], sha( row( 1 )['code'] ), 'code_sha256 of stored code' );
+	eq( $one['code_bytes'], strlen( row( 1 )['code'] ), 'code_bytes' );
+	eq( $r['snippets'][2]['type'], 'css', 'css type' );
+	eq( $r['snippets'][3]['locked'], true, 'locked flag' );
+	eq( $r['snippets'][4]['type'], 'cond', 'condition type' );
+	eq( $r['snippets'][6]['type'], 'js', 'js type' );
+	eq( run( 'wp_list_snippets', array( 'status' => 'active' ) )['total'], 2, 'active filter' );
+	eq( run( 'wp_list_snippets', array( 'status' => 'inactive' ) )['total'], 5, 'inactive filter' );
+	$t = run( 'wp_list_snippets', array( 'status' => 'trashed' ) );
+	eq( array_column( $t['snippets'], 'id' ), array( 5 ), 'trashed filter' );
+	eq( $t['snippets'][0]['trashed'], true, 'trashed flag' );
+	eq( run( 'wp_list_snippets', array( 'type' => 'css' ) )['total'], 1, 'type filter' );
+	eq( run( 'wp_list_snippets', array( 'search' => 'toolbar' ) )['snippets'][0]['id'], 2, 'search hits description' );
+	eq( run( 'wp_list_snippets', array( 'search' => 'BRAND' ) )['snippets'][0]['id'], 3, 'search hits tags, case-insensitive' );
+	eq( run( 'wp_list_snippets', array( 'tag' => 'api' ) )['snippets'][0]['id'], 7, 'tag filter' );
+	eq( run( 'wp_list_snippets', array( 'tag' => 'ap' ) )['total'], 0, 'tag filter is exact' );
+	$p = run( 'wp_list_snippets', array( 'per_page' => 3, 'page' => 2 ) );
+	eq( array_column( $p['snippets'], 'id' ), array( 4, 6, 7 ), 'page 2 of 3' );
+	eq( $p['total_pages'], 3, 'total_pages' );
+	eq( run( 'wp_list_snippets', array( 'per_page' => 500 ) )['per_page'], 100, 'per_page capped' );
+	code( run( 'wp_list_snippets', array( 'status' => 'gone' ) ), 'bt_mcp_bad_arg', 'bad status' );
+	code( run( 'wp_list_snippets', array( 'type' => 'py' ) ), 'bt_mcp_bad_arg', 'bad type' );
+	code( run( 'wp_list_snippets', array( 'search' => str_repeat( 'a', 201 ) ) ), 'bt_mcp_bad_arg', 'search too long' );
+	$rd = $r['recently_deactivated'];
+	eq( array_column( $rd, 'id' ), array( 8, 1 ), 'recently deactivated newest first, unknown ids dropped' );
+	eq( $rd[0]['deactivated_at'], '2023-11-14T23:36:40Z', 'deactivated_at ISO' );
+	run( 'wp_list_snippets' );
+	eq( last_audit()['result'], 'ok', 'list audited ok' );
+	eq( last_audit()['tool_name'], 'wp_list_snippets', 'list audit tool name' );
+}
+
+function test_get() {
+	bt_mcp_snip_reset();
+	$r = run( 'wp_get_snippet', array( 'id' => 1 ) );
+	noerr( $r, 'get ok' );
+	eq( $r['code'], row( 1 )['code'], 'clean code returned verbatim' );
+	eq( $r['code_redacted'], false, 'not redacted' );
+	eq( $r['description'], 'Make upload names lowercase', 'description' );
+	eq( $r['static_check']['ok'], true, 'php static check clean' );
+	eq( $r['code_sha256'], sha( row( 1 )['code'] ), 'hash of stored code' );
+	eq( run( 'wp_get_snippet', array( 'id' => '1' ) )['id'], 1, 'digit-string id' );
+	ok( ! isset( run( 'wp_get_snippet', array( 'id' => 3 ) )['static_check'] ), 'no static check for css' );
+
+	$s = run( 'wp_get_snippet', array( 'id' => 7 ) );
+	eq( $s['code_redacted'], true, 'secrets redacted' );
+	ok( false === strpos( $s['code'], 'notreallysecretvalue' ), 'define KEY value masked' );
+	ok( false === strpos( $s['code'], 'sk_live_abcdefgh12345678' ), 'stripe-shaped key masked' );
+	ok( false === strpos( $s['code'], 'hunter2hunter2' ), 'password value masked' );
+	ok( false !== strpos( $s['code'], "'plain text'" ), 'ordinary literal kept' );
+	ok( false !== strpos( $s['code'], "define( 'MY_API_KEY', '[REDACTED]' );" ), 'mask stays inside the literal' );
+	eq( $s['code_sha256'], sha( row( 7 )['code'] ), 'hash is of the unmasked stored code' );
+	ok( isset( $s['code_redacted_note'] ), 'redaction note' );
+
+	$w = run( 'wp_get_snippet', array( 'id' => 1, 'include_code' => false ) );
+	eq( $w['code'], '', 'include_code false' );
+	eq( $w['code_withheld'], true, 'withheld flag' );
+	$GLOBALS['cs_table'][1]['code'] = str_repeat( 'a', BT_MCP_SNIPPET_MAX_CODE + 1 );
+	$GLOBALS['cs_cache']            = null;
+	$big = run( 'wp_get_snippet', array( 'id' => 1 ) );
+	eq( $big['code_withheld'], true, 'oversize withheld' );
+	ok( false !== strpos( $big['code_withheld_reason'], '256 KB' ), 'oversize reason' );
+
+	$a = run( 'wp_get_snippet', array( 'id' => 999 ) );
+	$b = run( 'wp_get_snippet', array( 'id' => 0 ) );
+	$c = run( 'wp_get_snippet', array( 'id' => 'abc' ) );
+	code( $a, 'bt_mcp_snippet_not_found', 'unknown id' );
+	code( $b, 'bt_mcp_snippet_not_found', 'zero id' );
+	code( $c, 'bt_mcp_snippet_not_found', 'non-numeric id' );
+	eq( $a->get_error_message(), $c->get_error_message(), 'same message for missing and invalid' );
+	code( run( 'wp_get_snippet' ), 'bt_mcp_snippet_not_found', 'missing id' );
+
+	bt_mcp_snip_reset();
+	$GLOBALS['cs_table'][1]['code'] = "add_action( 'init', function() { echo 1; ";
+	$GLOBALS['cs_cache']            = null;
+	$e = run( 'wp_get_snippet', array( 'id' => 1 ) );
+	eq( $e['static_check']['ok'], false, 'broken code reported by static check' );
+	eq( $e['static_check']['kind'], 'syntax', 'syntax kind' );
+	eq( $GLOBALS['cs_exec_total'], 0, 'get never executes' );
+}
+
+function test_save_create() {
+	bt_mcp_snip_reset();
+	$args = array( 'name' => 'Proof', 'code' => "<?php\nadd_action( 'wp_head', function () { echo '<meta name=\"p\">'; } );", 'tags' => array( 'proof', 'mcp' ), 'scope' => 'front-end', 'description' => 'Made by test' );
+	$h    = bt_mcp_snip_state();
+	$d    = run( 'wp_save_snippet', $args );
+	noerr( $d, 'create dry run ok' );
+	eq( $d['dry_run'], true, 'dry run is default' );
+	eq( $d['action'], 'create', 'action create' );
+	eq( $d['active_after'], false, 'will be inactive' );
+	eq( $d['static_check']['ok'], true, 'static check ran' );
+	eq( $d['changes']['code']['after']['sha256'], sha( "add_action( 'wp_head', function () { echo '<meta name=\"p\">'; } );" ), 'dry run hashes normalized code' );
+	eq( bt_mcp_snip_state(), $h, 'create dry run changed nothing (F5)' );
+	eq( last_audit()['result'], 'ok', 'dry run audited' );
+
+	$a = run( 'wp_save_snippet', $args + array( 'dry_run' => false ) );
+	noerr( $a, 'create applied' );
+	$id = $a['id'];
+	eq( $id, 20, 'new id' );
+	eq( row( $id )['active'], '0', 'created inactive (F2)' );
+	eq( $a['active'], false, 'result says inactive' );
+	eq( $a['verified'], true, 'verified' );
+	eq( row( $id )['code'], "add_action( 'wp_head', function () { echo '<meta name=\"p\">'; } );", 'open tag stripped' );
+	eq( $a['code_sha256'], sha( row( $id )['code'] ), 'code_sha256 matches stored' );
+	eq( row( $id )['tags'], 'proof, mcp', 'tags stored' );
+	eq( row( $id )['scope'], 'front-end', 'scope stored' );
+	eq( row( $id )['priority'], '10', 'default priority' );
+	ok( isset( $a['next_step'] ) && false !== strpos( $a['next_step'], 'wp_activate_snippet' ), 'next step points at activate' );
+	ok( false === strpos( json_encode( last_audit() ), 'wp_head' ), 'audit row never holds code' );
+
+	code( run( 'wp_save_snippet', array( 'code' => 'x' ) ), 'bt_mcp_bad_arg', 'create needs name' );
+	code( run( 'wp_save_snippet', array( 'name' => 'x' ) ), 'bt_mcp_bad_arg', 'create needs code' );
+	code( run( 'wp_save_snippet', array( 'name' => 'x', 'code' => '   ' ) ), 'bt_mcp_bad_arg', 'empty code refused' );
+	code( run( 'wp_save_snippet', array( 'name' => 'x', 'code' => 'x', 'scope' => 'condition' ) ), 'bt_mcp_bad_arg', 'condition scope refused' );
+	code( run( 'wp_save_snippet', array( 'name' => 'x', 'code' => 'x', 'scope' => 'everywhere' ) ), 'bt_mcp_bad_arg', 'unknown scope refused' );
+	code( run( 'wp_save_snippet', array( 'name' => 'x', 'code' => 'x', 'priority' => 'high' ) ), 'bt_mcp_bad_arg', 'bad priority' );
+	code( run( 'wp_save_snippet', array( 'name' => 'x', 'code' => 'x', 'priority' => 10001 ) ), 'bt_mcp_bad_arg', 'priority range' );
+	code( run( 'wp_save_snippet', array( 'name' => 'x', 'code' => 'x', 'tags' => array( 'a,b' ) ) ), 'bt_mcp_bad_arg', 'comma in tag' );
+	code( run( 'wp_save_snippet', array( 'name' => 'x', 'code' => 'x', 'tags' => 'a' ) ), 'bt_mcp_bad_arg', 'tags must be a list' );
+	code( run( 'wp_save_snippet', array( 'name' => 'x', 'code' => str_repeat( 'a', BT_MCP_SNIPPET_MAX_CODE + 1 ) ) ), 'bt_mcp_bad_arg', 'code size cap' );
+	code( run( 'wp_save_snippet', array( 'name' => 'x', 'code' => array( 'x' ) ) ), 'bt_mcp_bad_type', 'code must be text' );
+	code( run( 'wp_save_snippet', array( 'name' => 'x', 'code' => 'x', 'expected_code_sha256' => str_repeat( 'a', 64 ) ) ), 'bt_mcp_bad_arg', 'expected hash is update-only' );
+	$h = bt_mcp_snip_state();
+	$s = run( 'wp_save_snippet', array( 'name' => 'Broken', 'code' => "add_action( 'init', function() {", 'dry_run' => false ) );
+	code( $s, 'bt_mcp_snippet_syntax', 'syntax error refused on create' );
+	ok( false !== strpos( $s->get_error_message(), 'never run' ), 'message says the code was not run' );
+	eq( bt_mcp_snip_state(), $h, 'syntax refusal changed nothing' );
+	eq( last_audit()['detail'], 'bt_mcp_snippet_syntax', 'syntax refusal audited' );
+	code( run( 'wp_save_snippet', array( 'name' => 'Masked', 'code' => "define( 'K', '[REDACTED]' );", 'dry_run' => false ) ), 'bt_mcp_snippet_masked', 'mask refused on create (F10)' );
+	$css = run( 'wp_save_snippet', array( 'name' => 'Raw CSS', 'code' => 'a { b: c', 'scope' => 'site-css', 'dry_run' => false ) );
+	noerr( $css, 'non-php code is not parsed as php' );
+	eq( $css['static_check'], null, 'no static check for css' );
+	$v = run( 'wp_save_snippet', array( 'name' => 'Redeclare', 'code' => 'function bt_mcp_handle_wp_list_snippets() {}', 'dry_run' => false ) );
+	noerr( $v, 'validator finding does not block saving an inactive snippet' );
+	eq( $v['static_check']['kind'], 'validator', 'validator finding reported' );
+
+	// Create failures.
+	$GLOBALS['cs_create_fail'] = true;
+	code( run( 'wp_save_snippet', array( 'name' => 'n', 'code' => 'x();', 'dry_run' => false ) ), 'bt_mcp_write_failed', 'plugin refusing create' );
+	$GLOBALS['cs_create_fail']   = false;
+	$GLOBALS['cs_mangle_create'] = true;
+	$before                      = count( $GLOBALS['cs_table'] );
+	$m = run( 'wp_save_snippet', array( 'name' => 'n', 'code' => 'x();', 'dry_run' => false ) );
+	code( $m, 'bt_mcp_write_mismatch', 'create read-back mismatch caught' );
+	eq( $m->get_error_data()['rolled_back'], true, 'mismatched create removed' );
+	eq( count( $GLOBALS['cs_table'] ), $before, 'no stray snippet left' );
+	eq( $GLOBALS['cs_exec_total'], 0, 'create never executes (F1)' );
+}
+
+function test_save_update() {
+	bt_mcp_snip_reset();
+	$cur  = sha( row( 1 )['code'] );
+	$new  = "add_filter( 'sanitize_file_name', 'strtolower' );";
+	$args = array( 'id' => 1, 'code' => $new, 'expected_code_sha256' => $cur, 'tags' => array( 'media' ) );
+	$h    = bt_mcp_snip_state();
+	$d    = run( 'wp_save_snippet', $args );
+	eq( $d['action'], 'update', 'update dry run' );
+	eq( array_keys( $d['changes'] ), array( 'code', 'tags' ), 'only changed fields listed' );
+	eq( $d['changes']['code']['before']['sha256'], $cur, 'before hash' );
+	eq( $d['changes']['tags']['after'], array( 'media' ), 'tags change' );
+	eq( bt_mcp_snip_state(), $h, 'update dry run changed nothing' );
+
+	$a = run( 'wp_save_snippet', $args + array( 'dry_run' => false ) );
+	noerr( $a, 'update applied' );
+	eq( row( 1 )['code'], $new, 'code written' );
+	eq( row( 1 )['tags'], 'media', 'tags written' );
+	ok( false !== strpos( last_audit()['target'], 'id=1' ), 'audit target carries the snippet id' );
+	eq( $a['verified'], true, 'update verified' );
+	ok( (bool) preg_match( '/^[0-9a-f]{12}$/', $a['backup_id'] ), 'backup id returned' );
+	$b = get_option( 'bt_mcp_snippet_backups' );
+	eq( $b[0]['fields']['code'], "add_filter( 'sanitize_file_name', 'mb_strtolower' );", 'backup holds old code' );
+	eq( $b[0]['snippet_id'], 1, 'backup bound to snippet' );
+	eq( row( 1 )['name'], 'Lowercase uploads', 'untouched field kept' );
+	eq( count( $GLOBALS['cs_db_updates'] ), 1, 'one table write' );
+	eq( array_keys( $GLOBALS['cs_db_updates'][0]['data'] ), array( 'code', 'tags', 'modified' ), 'only changed columns written' );
+
+	// Stale hash, missing hash.
+	code( run( 'wp_save_snippet', $args + array( 'dry_run' => false ) ), 'bt_mcp_snippet_conflict', 'stale expected hash refused' );
+	code( run( 'wp_save_snippet', array( 'id' => 1, 'code' => 'x();', 'dry_run' => false ) ), 'bt_mcp_bad_arg', 'code update needs expected hash' );
+	code( run( 'wp_save_snippet', array( 'id' => 1, 'name' => 'n', 'expected_code_sha256' => sha( row( 1 )['code'] ) ) ), 'bt_mcp_bad_arg', 'hash without code refused' );
+	code( run( 'wp_save_snippet', array( 'id' => 1 ) ), 'bt_mcp_bad_arg', 'empty update refused' );
+
+	// No-op.
+	$n = run( 'wp_save_snippet', array( 'id' => 1, 'name' => 'Lowercase uploads', 'dry_run' => false ) );
+	eq( $n['changed'], false, 'no-op update reports unchanged' );
+
+	// Restore the backup.
+	$rb = run( 'wp_save_snippet', array( 'id' => 1, 'restore_backup' => $a['backup_id'] ) );
+	eq( $rb['action'], 'restore_backup', 'restore dry run' );
+	eq( row( 1 )['code'], $new, 'restore dry run changed nothing' );
+	$ra = run( 'wp_save_snippet', array( 'id' => 1, 'restore_backup' => $a['backup_id'], 'dry_run' => false ) );
+	noerr( $ra, 'restore applied' );
+	eq( row( 1 )['code'], "add_filter( 'sanitize_file_name', 'mb_strtolower' );", 'old code back' );
+	eq( row( 1 )['tags'], 'media, uploads', 'old tags back' );
+	code( run( 'wp_save_snippet', array( 'id' => 1, 'restore_backup' => 'abc' ) ), 'bt_mcp_bad_arg', 'malformed backup id' );
+	code( run( 'wp_save_snippet', array( 'id' => 2, 'restore_backup' => $a['backup_id'] ) ), 'bt_mcp_snippet_backup_not_found', 'backup bound to its snippet' );
+	code( run( 'wp_save_snippet', array( 'id' => 1, 'restore_backup' => $a['backup_id'], 'name' => 'x' ) ), 'bt_mcp_bad_arg', 'restore is exclusive' );
+	code( run( 'wp_save_snippet', array( 'restore_backup' => $a['backup_id'] ) ), 'bt_mcp_bad_arg', 'restore needs id' );
+
+	// Active snippet: metadata fine, code and scope refused (F3).
+	$h  = bt_mcp_snip_state();
+	$lv = run( 'wp_save_snippet', array( 'id' => 2, 'code' => 'x();', 'expected_code_sha256' => sha( row( 2 )['code'] ), 'dry_run' => false ) );
+	code( $lv, 'bt_mcp_snippet_live', 'live code edit refused' );
+	ok( false !== strpos( $lv->get_error_message(), 'wp_deactivate_snippet' ), 'live refusal names the path' );
+	code( run( 'wp_save_snippet', array( 'id' => 2, 'scope' => 'admin', 'dry_run' => false ) ), 'bt_mcp_snippet_live', 'live scope change refused' );
+	code( run( 'wp_save_snippet', array( 'id' => 2, 'code' => 'x();', 'expected_code_sha256' => sha( row( 2 )['code'] ) ) ), 'bt_mcp_snippet_live', 'live refusal also in dry run' );
+	eq( bt_mcp_snip_state(), $h, 'live refusals changed nothing' );
+	$md = run( 'wp_save_snippet', array( 'id' => 2, 'name' => 'Toolbar off', 'priority' => 3, 'dry_run' => false ) );
+	noerr( $md, 'metadata edit on active snippet' );
+	eq( row( 2 )['name'], 'Toolbar off', 'name changed' );
+	eq( row( 2 )['priority'], '3', 'priority changed' );
+	eq( row( 2 )['active'], '1', 'still active' );
+	eq( $md['active'], true, 'result active' );
+	$same = run( 'wp_save_snippet', array( 'id' => 2, 'code' => row( 2 )['code'], 'expected_code_sha256' => sha( row( 2 )['code'] ), 'dry_run' => false ) );
+	eq( $same['changed'], false, 'identical code on active snippet is a no-op, not a refusal' );
+
+	// Locked (F4), trashed, condition.
+	$h = bt_mcp_snip_state();
+	code( run( 'wp_save_snippet', array( 'id' => 4, 'name' => 'x', 'dry_run' => false ) ), 'bt_mcp_snippet_locked', 'locked refused' );
+	code( run( 'wp_save_snippet', array( 'id' => 4, 'name' => 'x' ) ), 'bt_mcp_snippet_locked', 'locked refused in dry run too' );
+	code( run( 'wp_save_snippet', array( 'id' => 5, 'name' => 'x', 'dry_run' => false ) ), 'bt_mcp_snippet_trashed', 'trashed refused' );
+	code( run( 'wp_save_snippet', array( 'id' => 6, 'name' => 'x', 'dry_run' => false ) ), 'bt_mcp_snippet_unsupported', 'condition refused' );
+	code( run( 'wp_save_snippet', array( 'id' => 999, 'name' => 'x' ) ), 'bt_mcp_snippet_not_found', 'unknown id' );
+	eq( bt_mcp_snip_state(), $h, 'refusals changed nothing' );
+
+	// Mask: refused unless already stored that way.
+	code( run( 'wp_save_snippet', array( 'id' => 1, 'code' => "\$k = '[REDACTED]';", 'expected_code_sha256' => sha( row( 1 )['code'] ), 'dry_run' => false ) ), 'bt_mcp_snippet_masked', 'masked code refused (F10)' );
+	$GLOBALS['cs_table'][8]['code'] = 'var k = "[REDACTED]";';
+	$GLOBALS['cs_cache']            = null;
+	noerr( run( 'wp_save_snippet', array( 'id' => 8, 'code' => 'var k = "[REDACTED]"; var j = 1;', 'expected_code_sha256' => sha( row( 8 )['code'] ), 'dry_run' => false ) ), 'mask allowed when the stored code already holds it' );
+	$sec = run( 'wp_get_snippet', array( 'id' => 7 ) );
+	code( run( 'wp_save_snippet', array( 'id' => 7, 'code' => $sec['code'] . "\n// tweak", 'expected_code_sha256' => $sec['code_sha256'], 'dry_run' => false ) ), 'bt_mcp_snippet_masked', 'round-tripping a redacted get is refused' );
+
+	// PHP syntax on update.
+	code( run( 'wp_save_snippet', array( 'id' => 1, 'code' => 'if (', 'expected_code_sha256' => sha( row( 1 )['code'] ), 'dry_run' => false ) ), 'bt_mcp_snippet_syntax', 'syntax refused on update' );
+	// Scope change to css skips the php parse.
+	noerr( run( 'wp_save_snippet', array( 'id' => 1, 'scope' => 'site-css', 'code' => 'a{', 'expected_code_sha256' => sha( row( 1 )['code'] ), 'dry_run' => false ) ), 'scope switch to css with css code' );
+
+	// Write failure: backup kept, values put back.
+	bt_mcp_snip_reset();
+	$GLOBALS['cs_update_fail'] = 1;
+	$f = run( 'wp_save_snippet', array( 'id' => 1, 'name' => 'New', 'dry_run' => false ) );
+	code( $f, 'bt_mcp_write_failed', 'table write failure' );
+	eq( row( 1 )['name'], 'Lowercase uploads', 'name unchanged after failure' );
+	// Read-back mismatch: rolled back (F11).
+	$GLOBALS['cs_mangle_update'] = true;
+	$m = run( 'wp_save_snippet', array( 'id' => 1, 'code' => 'y();', 'expected_code_sha256' => sha( row( 1 )['code'] ), 'dry_run' => false ) );
+	code( $m, 'bt_mcp_write_mismatch', 'mismatch caught' );
+	eq( $m->get_error_data()['rolled_back'], true, 'mismatch rolled back' );
+	eq( row( 1 )['code'], "add_filter( 'sanitize_file_name', 'mb_strtolower' );", 'old code restored after mismatch' );
+	ok( (bool) preg_match( '/^[0-9a-f]{12}$/', (string) $m->get_error_data()['backup_id'] ), 'mismatch still names the backup' );
+	// Backup store failure blocks the write.
+	$GLOBALS['mangle_option']['bt_mcp_snippet_backups'] = array();
+	code( run( 'wp_save_snippet', array( 'id' => 1, 'name' => 'Z', 'dry_run' => false ) ), 'bt_mcp_snippet_backup_failed', 'unverified backup blocks the write' );
+	eq( row( 1 )['name'], 'Lowercase uploads', 'nothing written without a backup' );
+	// Backup cap and expiry.
+	for ( $i = 0; $i < 25; $i++ ) {
+		run( 'wp_save_snippet', array( 'id' => 1, 'name' => 'N' . $i, 'dry_run' => false ) );
+	}
+	eq( count( get_option( 'bt_mcp_snippet_backups' ) ), BT_MCP_SNIPPET_BACKUPS_MAX, 'backups capped at 20' );
+	$rows = get_option( 'bt_mcp_snippet_backups' );
+	$old  = $rows[0]['id'];
+	foreach ( $rows as $k => $r ) {
+		$rows[ $k ]['created'] = time() - BT_MCP_SNIPPET_BACKUP_TTL - 1;
+	}
+	update_option( 'bt_mcp_snippet_backups', $rows );
+	code( run( 'wp_save_snippet', array( 'id' => 1, 'restore_backup' => $old ) ), 'bt_mcp_snippet_backup_not_found', 'expired backup unusable' );
+	eq( $GLOBALS['cs_exec_total'], 0, 'updates never execute (F1)' );
+}
+
+/**
+ * Park a snippet activation, then run it with a fresh owner token (PHP
+ * activations need the owner in every mode; single-use tokens never carry
+ * through, so every apply mints its own).
+ */
+function snip_apply( $args ) {
+	$p = run( 'wp_activate_snippet', $args );
+	code( $p, 'bt_mcp_approval_pending', 'activate parks (requires interaction)' );
+	return run( 'wp_activate_snippet', $args + array( 'approval_token' => bt_mcp_test_owner_token( $p ) ) );
+}
+
+function test_activate() {
+	bt_mcp_snip_reset();
+	$h = bt_mcp_snip_state();
+	$d = run( 'wp_activate_snippet', array( 'id' => 1 ) );
+	noerr( $d, 'activate dry run' );
+	eq( $d['would_activate'], true, 'would activate' );
+	eq( $d['static_check']['ok'], true, 'static check in dry run' );
+	eq( $d['probe_paths'], array( '/', '/wp-admin/admin-ajax.php' ), 'global scope probes front and admin' );
+	eq( bt_mcp_snip_state(), $h, 'activate dry run changed nothing' );
+	eq( count( $GLOBALS['probes'] ), 0, 'dry run makes no request' );
+
+	$p0 = run( 'wp_activate_snippet', array( 'id' => 1, 'dry_run' => false ) );
+	code( $p0, 'bt_mcp_approval_pending', 'Smart: clean PHP activation parks (RI)' );
+	eq( is_wp_error( $p0 ) ? $p0->get_error_data()['rule'] : '', 'RI', 'Smart: parked under RI' );
+	eq( row( 1 )['active'], '0', 'parked: still inactive' );
+	$a = run( 'wp_activate_snippet', array( 'id' => 1, 'dry_run' => false, 'approval_token' => bt_mcp_test_owner_token( $p0 ) ) );
+	noerr( $a, 'activate applied' );
+	eq( row( 1 )['active'], '1', 'active in table' );
+	eq( $a['verified'], true, 'verified' );
+	eq( $a['health'], 'ok', 'health ok' );
+	eq( count( $GLOBALS['probes'] ), 4, 'probed before and after, front and admin' );
+	ok( false !== strpos( $GLOBALS['probes'][2]['url'], 'bt_mcp_health=' ), 'probe busts caches' );
+	eq( $GLOBALS['probes'][0]['args']['timeout'], 10, 'probe timeout' );
+	$attempt = $GLOBALS['audit_rows'][ count( $GLOBALS['audit_rows'] ) - 1 ];
+	eq( $attempt['result'], 'ok', 'dangerous call closed ok' );
+	$again = snip_apply( array( 'id' => 1, 'dry_run' => false ) );
+	eq( $again['changed'], false, 'already active is a no-op' );
+
+	// Probe paths by scope.
+	eq( run( 'wp_activate_snippet', array( 'id' => 8 ) )['probe_paths'], array( '/' ), 'front scope probes front only' );
+	$GLOBALS['cs_table'][8]['scope'] = 'admin';
+	$GLOBALS['cs_cache']            = null;
+	eq( run( 'wp_activate_snippet', array( 'id' => 8 ) )['probe_paths'], array( '/wp-admin/admin-ajax.php' ), 'admin scope probes admin only' );
+
+	// Health failure rolls back (F9).
+	bt_mcp_snip_reset();
+	$GLOBALS['cs_table'][1]['code'] = "add_action( 'wp_head', function () { bt_undefined_fn(); } ); // BREAKS_SITE";
+	$GLOBALS['cs_cache']            = null;
+	$f = snip_apply( array( 'id' => 1, 'dry_run' => false ) );
+	code( $f, 'bt_mcp_snippet_health_failed', 'broken site detected' );
+	eq( $f->get_error_data()['rolled_back'], true, 'rolled back' );
+	eq( row( 1 )['active'], '0', 'snippet inactive again' );
+	eq( $f->get_error_data()['checks'][0]['status'], 500, 'status reported' );
+	ok( (bool) preg_match( '/^bt_mcp_snippet_health_failed undo=\d+$/', last_audit()['detail'] ), 'health failure audited (with its undo ledger id)' );
+	eq( last_audit()['result'], 'error', 'health failure audited error' );
+	// Critical-error page with 200.
+	$GLOBALS['cs_table'][1]['code'] .= ' CRITICAL_200';
+	$GLOBALS['cs_cache']             = null;
+	code( snip_apply( array( 'id' => 1, 'dry_run' => false ) ), 'bt_mcp_snippet_health_failed', 'critical-error text with 200 detected' );
+	eq( row( 1 )['active'], '0', 'inactive after 200 critical page' );
+	// Rollback that cannot deactivate says so.
+	$GLOBALS['cs_deactivate_fail'] = true;
+	$x = snip_apply( array( 'id' => 1, 'dry_run' => false ) );
+	eq( $x->get_error_data()['rolled_back'], false, 'failed rollback reported' );
+	ok( false !== strpos( $x->get_error_message(), 'could NOT' ), 'failed rollback message is loud' );
+	$GLOBALS['cs_deactivate_fail']  = false;
+	$GLOBALS['cs_table'][1]['active'] = '0';
+	// health_check false: no probe, stays active.
+	$GLOBALS['probes'] = array();
+	$s = snip_apply( array( 'id' => 1, 'dry_run' => false, 'health_check' => false ) );
+	eq( $s['health'], 'skipped', 'health skipped' );
+	eq( count( $GLOBALS['probes'] ), 0, 'no probe when skipped' );
+	eq( row( 1 )['active'], '1', 'active without probe' );
+
+	// Loopback blocked: unknown, stays active (D4).
+	bt_mcp_snip_reset();
+	$GLOBALS['probe_transport_fail'] = true;
+	$u = snip_apply( array( 'id' => 1, 'dry_run' => false ) );
+	eq( $u['health'], 'unknown', 'transport failure is unknown' );
+	ok( isset( $u['health_note'] ), 'unknown has a note' );
+	eq( row( 1 )['active'], '1', 'unknown does not roll back' );
+	// Site already failing.
+	bt_mcp_snip_reset();
+	$GLOBALS['probe_force_status'] = 503;
+	$p = run( 'wp_activate_snippet', array( 'id' => 1, 'dry_run' => false ) );
+	code( $p, 'bt_mcp_approval_pending', 'already-failing site: parks first' );
+	$tok = bt_mcp_test_owner_token( $p );
+	$cs  = hash( 'sha256', serialize( $GLOBALS['cs_table'] ) );
+	code( run( 'wp_activate_snippet', array( 'id' => 1, 'dry_run' => false, 'approval_token' => $tok ) ), 'bt_mcp_snippet_site_unhealthy', 'already-failing site refused' );
+	eq( hash( 'sha256', serialize( $GLOBALS['cs_table'] ) ), $cs, 'unhealthy refusal changed nothing' );
+	eq( row( 1 )['active'], '0', 'unhealthy refusal left it inactive' );
+
+	// Static refusals.
+	bt_mcp_snip_reset();
+	$GLOBALS['cs_table'][1]['code'] = 'function () {';
+	$GLOBALS['cs_cache']            = null;
+	// Smart: a scan that cannot parse parks under B6 before the handler runs.
+	$p = run( 'wp_activate_snippet', array( 'id' => 1, 'dry_run' => false ) );
+	code( $p, 'bt_mcp_approval_pending', 'Smart: unparseable snippet parked (B6)' );
+	eq( is_wp_error( $p ) ? $p->get_error_data()['rule'] : '', 'B6', 'Smart: parked under B6' );
+	eq( row( 1 )['active'], '0', 'parked: still inactive' );
+	// YOLO: a PHP activation still parks (requires interaction); the owner's
+	// single-use token runs it, and then the handler's own syntax refusal is
+	// what stops it.
+	$GLOBALS['options']['bt_mcp_mode']     = 'yolo';
+	$GLOBALS['options']['bt_mcp_yolo_ack'] = array( 'user_id' => 1, 'time' => 1700000000 );
+	$ys = run( 'wp_activate_snippet', array( 'id' => 1, 'dry_run' => false ) );
+	code( $ys, 'bt_mcp_approval_pending', 'YOLO: unparseable PHP snippet parks (no bypass)' );
+	eq( is_wp_error( $ys ) ? $ys->get_error_data()['rule'] : '', 'B6', 'YOLO: keeps the B6 rule' );
+	code( run( 'wp_activate_snippet', array( 'id' => 1, 'dry_run' => false, 'approval_token' => bt_mcp_test_owner_token( $ys ) ) ), 'bt_mcp_snippet_syntax', 'syntax error never activated' );
+	eq( row( 1 )['active'], '0', 'still inactive' );
+	$GLOBALS['cs_table'][1]['code'] = 'function bt_mcp_get_tool_catalog() {}';
+	$GLOBALS['cs_cache']            = null;
+	code( run( 'wp_activate_snippet', array( 'id' => 1 ) ), 'bt_mcp_snippet_invalid', 'redeclare refused in dry run' );
+	code( snip_apply( array( 'id' => 1, 'dry_run' => false ) ), 'bt_mcp_snippet_invalid', 'redeclare refused on apply' );
+	eq( row( 1 )['active'], '0', 'validator refusal left it inactive' );
+	$yl = run( 'wp_activate_snippet', array( 'id' => 4, 'dry_run' => false ) );
+	code( $yl, 'bt_mcp_approval_pending', 'YOLO: locked PHP snippet parks first' );
+	code( run( 'wp_activate_snippet', array( 'id' => 4, 'dry_run' => false, 'approval_token' => bt_mcp_test_owner_token( $yl ) ) ), 'bt_mcp_snippet_locked', 'locked refused' );
+	$yt = run( 'wp_activate_snippet', array( 'id' => 5, 'dry_run' => false ) );
+	code( $yt, 'bt_mcp_approval_pending', 'YOLO: trashed PHP snippet parks first' );
+	code( run( 'wp_activate_snippet', array( 'id' => 5, 'dry_run' => false, 'approval_token' => bt_mcp_test_owner_token( $yt ) ) ), 'bt_mcp_snippet_trashed', 'trashed refused' );
+	code( run( 'wp_activate_snippet', array( 'id' => 6, 'dry_run' => false ) ), 'bt_mcp_snippet_unsupported', 'condition refused' );
+	code( run( 'wp_activate_snippet', array( 'id' => 999 ) ), 'bt_mcp_snippet_not_found', 'unknown id' );
+	// Plugin says active but reads back inactive.
+	bt_mcp_snip_reset();
+	$GLOBALS['cs_activate_noop'] = true;
+	code( snip_apply( array( 'id' => 1, 'dry_run' => false ) ), 'bt_mcp_write_mismatch', 'activation read-back checked (F11)' );
+	// css activation has no static check.
+	bt_mcp_snip_reset();
+	$c = run( 'wp_activate_snippet', array( 'id' => 8, 'dry_run' => false ) );
+	eq( $c['static_check'], null, 'js needs no php check' );
+	eq( $c['active'], true, 'js active' );
+	eq( $GLOBALS['cs_exec_total'], 0, 'activation never executes in-process (F1)' );
+}
+
+function test_deactivate() {
+	bt_mcp_snip_reset();
+	$h = bt_mcp_snip_state();
+	$d = run( 'wp_deactivate_snippet', array( 'id' => 2 ) );
+	eq( $d['would_deactivate'], true, 'deactivate dry run' );
+	eq( bt_mcp_snip_state(), $h, 'dry run changed nothing' );
+	$a = run( 'wp_deactivate_snippet', array( 'id' => 2, 'dry_run' => false ) );
+	noerr( $a, 'deactivate applied' );
+	eq( row( 2 )['active'], '0', 'inactive in table' );
+	eq( $a['verified'], true, 'verified' );
+	ok( isset( get_option( 'recently_active_snippets' )[2] ), 'plugin recorded recently deactivated' );
+	eq( run( 'wp_list_snippets' )['recently_deactivated'][0]['id'], 2, 'list shows it first' );
+	eq( count( $GLOBALS['probes'] ), 0, 'no probe on deactivate' );
+	$n = run( 'wp_deactivate_snippet', array( 'id' => 2, 'dry_run' => false ) );
+	eq( $n['changed'], false, 'already inactive' );
+	eq( run( 'wp_deactivate_snippet', array( 'id' => 5, 'dry_run' => false ) )['changed'], false, 'trashed counts as inactive' );
+	$GLOBALS['cs_locked'][3] = true;
+	$GLOBALS['cs_cache']     = null;
+	code( run( 'wp_deactivate_snippet', array( 'id' => 3, 'dry_run' => false ) ), 'bt_mcp_snippet_locked', 'locked refused (D5)' );
+	eq( row( 3 )['active'], '1', 'locked stays active' );
+	code( run( 'wp_deactivate_snippet', array( 'id' => 6 ) ), 'bt_mcp_snippet_unsupported', 'condition refused' );
+	unset( $GLOBALS['cs_locked'][3] );
+	$GLOBALS['cs_cache']           = null;
+	$GLOBALS['cs_deactivate_fail'] = true;
+	code( run( 'wp_deactivate_snippet', array( 'id' => 3, 'dry_run' => false ) ), 'bt_mcp_write_mismatch', 'deactivate read-back checked' );
+	eq( last_audit()['result'], 'error', 'mismatch audited' );
+}
+
+function test_safe_mode() {
+	bt_mcp_snip_reset();
+	eq( BT_MCP_Capabilities::mode(), 'smart', 'Smart is the default' );
+	noerr( run( 'wp_deactivate_snippet', array( 'id' => 2, 'dry_run' => false ) ), 'Smart: deactivate runs without a token (4.2 C)' );
+	$pa = run( 'wp_activate_snippet', array( 'id' => 2, 'dry_run' => false ) );
+	code( $pa, 'bt_mcp_approval_pending', 'Smart: clean PHP snippet parks (RI, no bypass)' );
+	eq( is_wp_error( $pa ) ? $pa->get_error_data()['rule'] : '', 'RI', 'Smart: parked under RI' );
+	noerr( run( 'wp_activate_snippet', array( 'id' => 2, 'dry_run' => false, 'approval_token' => bt_mcp_test_owner_token( $pa ) ) ), 'Smart: owner token activates the parked snippet' );
+	eq( row( 2 )['active'], '1', 'Smart: approved activation took effect' );
+	$GLOBALS['cs_table'][1]['code'] = 'add_action( "init", function () { wp_mail( "a@b.test", "x", "y" ); } );';
+	$GLOBALS['cs_cache']            = null;
+	$p = run( 'wp_activate_snippet', array( 'id' => 1, 'dry_run' => false ) );
+	code( $p, 'bt_mcp_approval_pending', 'Smart: wp_mail snippet parked' );
+	eq( is_wp_error( $p ) ? $p->get_error_data()['rule'] : '', 'B6', 'Smart: wp_mail parks under B6' );
+	eq( row( 1 )['active'], '0', 'Smart: parked snippet stays inactive' );
+	bt_mcp_snip_reset();
+	$GLOBALS['options']['bt_mcp_mode']     = 'yolo';
+	$GLOBALS['options']['bt_mcp_yolo_ack'] = array( 'user_id' => 1, 'time' => 1700000000 );
+	noerr( run( 'wp_deactivate_snippet', array( 'id' => 2, 'dry_run' => false ) ), 'YOLO acts without a token' );
+	bt_mcp_snip_reset();
+	$GLOBALS['options']['bt_mcp_mode'] = 'safe';
+	noerr( run( 'wp_activate_snippet', array( 'id' => 1 ) ), 'safe: activate preview free' );
+	noerr( run( 'wp_deactivate_snippet', array( 'id' => 2 ) ), 'safe: deactivate preview free' );
+	noerr( run( 'wp_save_snippet', array( 'id' => 1, 'name' => 'Safe edit', 'dry_run' => false ) ), 'safe: save needs no token' );
+	ok( false !== strpos( run( 'wp_activate_snippet', array( 'id' => 1 ) )['next_step'], 'approval' ), 'preview warns about approval' );
+
+	foreach ( array( array( 'wp_activate_snippet', 1, '1', 'RI' ), array( 'wp_deactivate_snippet', 2, '0', 'S0' ) ) as $case ) {
+		list( $tool, $id, $want, $rule ) = $case;
+		$args = array( 'id' => $id, 'dry_run' => false );
+		$h    = bt_mcp_snip_state();
+		$r    = run( $tool, $args );
+		code( $r, 'bt_mcp_approval_required', $tool . ' safe: needs approval' );
+		eq( is_wp_error( $r ) ? $r->get_error_data()['rule'] : '', $rule, $tool . ' safe: parked under ' . $rule );
+		ok( is_wp_error( $r ) && ! array_key_exists( 'approval_token', $r->get_error_data() ), $tool . ' safe: 409 carries no token (owner issues it on the screen)' );
+		eq( last_audit()['result'], 'parked', $tool . ' approval_required audited parked (queue row too, D13)' );
+		ok( (bool) preg_match( '/^bt_mcp_approval_required rule=' . $rule . ' approval=[0-9a-f]{16}$/', last_audit()['detail'] ), $tool . ' parked detail names rule ' . $rule . ' and the queue row' );
+		$token = bt_mcp_test_owner_token( $r );
+		ok( (bool) preg_match( '/^[0-9a-f]{48}$/', $token ), $tool . ' token shape' );
+		$h2 = hash( 'sha256', serialize( $GLOBALS['cs_table'] ) );
+		eq( hash( 'sha256', serialize( $GLOBALS['cs_table'] ) ), $h2, $tool . ' refusal left the table alone' );
+		code( run( $tool, array( 'id' => 8, 'dry_run' => false, 'approval_token' => $token ) ), 'bt_mcp_approval_invalid', $tool . ' token bound to args (F8)' );
+		eq( last_audit()['result'], 'denied', $tool . ' invalid token audited denied' );
+		$ok = run( $tool, $args + array( 'approval_token' => $token ) );
+		noerr( $ok, $tool . ' approved call acts' );
+		eq( row( $id )['active'], $want, $tool . ' took effect' );
+		ok( false === strpos( json_encode( $GLOBALS['audit_rows'] ), $token ), $tool . ' token never in audit' );
+		code( run( $tool, $args + array( 'approval_token' => $token ) ), 'bt_mcp_approval_used', $tool . ' token single use' );
+	}
+	// A failed approved call burns its single-use token (never re-armed):
+	// the retry is refused, and a fresh owner token runs it.
+	bt_mcp_snip_reset();
+	$GLOBALS['options']['bt_mcp_mode'] = 'safe';
+	$GLOBALS['cs_table'][1]['code'] = 'add_action( "x", "y" ); // BREAKS_SITE';
+	$GLOBALS['cs_cache']            = null;
+	$args = array( 'id' => 1, 'dry_run' => false );
+	$t    = bt_mcp_test_owner_token( run( 'wp_activate_snippet', $args ) );
+	code( run( 'wp_activate_snippet', $args + array( 'approval_token' => $t ) ), 'bt_mcp_snippet_health_failed', 'approved activation failed health' );
+	code( run( 'wp_activate_snippet', $args + array( 'approval_token' => $t ) ), 'bt_mcp_approval_used', 'consumed token stays consumed; the retry is refused' );
+	$GLOBALS['cs_table'][1]['code'] = 'add_action( "x", "y" );';
+	$GLOBALS['cs_cache']            = null;
+	$t2 = bt_mcp_test_owner_token( run( 'wp_activate_snippet', $args ) );
+	noerr( run( 'wp_activate_snippet', $args + array( 'approval_token' => $t2 ) ), 'fresh owner token runs the retry' );
+	// Non-dangerous tools never ask.
+	noerr( run( 'wp_list_snippets' ), 'safe: list free' );
+	noerr( run( 'wp_get_snippet', array( 'id' => 1 ) ), 'safe: get free' );
+}
+
+function test_no_execution() {
+	eq( $GLOBALS['cs_exec_total'], 0, 'no snippet code executed in the whole run (F1)' );
+	// Normalise CRLF: assertions below compare literal ";\n		" spans, and a
+	// Windows checkout is CRLF while the index is LF.
+	$src = str_replace( "\r\n", "\n", (string) file_get_contents( $GLOBALS['plugin_tools'] . '/class-bt-mcp-handlers-snippets.php' ) );
+	$code = '';
+	foreach ( token_get_all( $src ) as $tok ) {
+		if ( is_array( $tok ) && in_array( $tok[0], array( T_COMMENT, T_DOC_COMMENT ), true ) ) {
+			continue;
+		}
+		$code .= is_array( $tok ) ? $tok[1] : $tok;
+	}
+	ok( ! preg_match( '/\beval\s*\(/', $code ), 'no eval in source' );
+	ok( false === strpos( $code, 'execute_snippet' ), 'no execute_snippet call' );
+	ok( false === strpos( $code, 'test_snippet_code' ), 'no test_snippet_code call' );
+	ok( false === strpos( $code, 'update_snippet_fields' ), 'no update_snippet_fields (cannot bind tags)' );
+	eq( substr_count( $code, 'Code_Snippets\save_snippet( $snippet )' ), 1, 'save_snippet called exactly once (create)' );
+	ok( false !== strpos( $code, "\$snippet->active = false;\n\t\t\$saved           = \\Code_Snippets\\save_snippet( \$snippet );" ), 'save_snippet only after forcing inactive' );
+	eq( preg_match_all( '/\\\\Code_Snippets\\\\/', substr( $code, strpos( $code, 'function bt_mcp_snippets_gate' ) ) ), 0, 'handlers never name Code Snippets directly; only the adapter does' );
+	$uninstall = file_get_contents( $GLOBALS['plugin_root'] . '/uninstall.php' );
+	ok( false !== strpos( $uninstall, "delete_option( 'bt_mcp_snippet_backups' );" ), 'uninstall removes backups' );
+}
+
+/* ------------------------------------------------------------------ */
+/* Comment stripping before the B6 regex (no comment-only flags)       */
+/* ------------------------------------------------------------------ */
+
+function test_comment_stripping() {
+	// A keyword that only appears in a comment must not flag: the regex
+	// subjects are comment-stripped before matching.
+	eq( BT_MCP_Risk::scan_snippet( "// eval('x');\n\$a = 1;", 'php' ), array(), 'comment-only keyword does not flag' );
+	eq( BT_MCP_Risk::scan_snippet( "/** eval('x'); */\n\$a = 1;", 'php' ), array(), 'doc-comment-only keyword does not flag' );
+	// The same keyword in real code still flags, even with a trailing comment.
+	$real = BT_MCP_Risk::scan_snippet( "eval('x'); // harmless note", 'php' );
+	ok( in_array( 'eval', (array) $real, true ), 'real eval still flags with a trailing comment' );
+	// Inline HTML the PHP tag emits: a commented-out script tag is inert.
+	$quiet = BT_MCP_Risk::scan_snippet( "echo 'x'; ?>\n<!-- <script src=\"https://evil.test/y.js\"></script> -->", 'php' );
+	ok( ! in_array( 'off-site resource', (array) $quiet, true ), 'commented-out script tag does not flag off-site' );
+	$live = BT_MCP_Risk::scan_snippet( "echo 'x'; ?>\n<script src=\"https://evil.test/y.js\"></script>", 'php' );
+	ok( in_array( 'off-site resource', (array) $live, true ), 'live script tag still flags off-site' );
+}

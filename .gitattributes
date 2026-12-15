@@ -1,0 +1,5 @@
+# Force LF in the repository and in every checkout, independent of
+# core.autocrlf. The php-wasm harnesses anchor strip regexes on LF.
+*.php text eol=lf
+*.md text eol=lf
+*.js text eol=lf

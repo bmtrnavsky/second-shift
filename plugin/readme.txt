@@ -1,0 +1,62 @@
+=== Second Shift MCP ===
+Contributors: bradtrnavsky
+Tags: mcp, ai, wordpress
+Requires at least: 6.9
+Tested up to: 7.13
+Requires PHP: 7.4
+Stable tag: 1.0.0
+License: GPLv2 or later
+License URI: https://www.gnu.org/licenses/old-licenses/gpl-2.0.txt
+
+WordPress MCP server: 3 tools on the wire, 176 behind execute. App-password auth, capability gates, audit log.
+
+== Description ==
+
+Second Shift MCP exposes the full 176-tool catalog without dumping 176 tools on every connect. MCP clients see exactly three tools:
+
+* `bt-mcp/search-tools` — find tools by keyword/domain
+* `bt-mcp/get-tool-info` — full definition for one tool
+* `bt-mcp/execute-tool` — run one tool (capability-gated, audit-logged)
+
+Dangerous tools (user admin, plugin/theme install-activate-update, settings writes, raw REST writes, cron runs) additionally require the pinned single admin user. No OAuth, no `/.well-known` routes, no token tables.
+
+The three tools live only on BT-MCP's own server at `/wp-json/bt-mcp/mcp`. They are not public abilities, so the mcp-adapter default server and other MCP servers on the site (for example Rank Math's OAuth server) do not list or run them. Only Application Password requests are accepted; cookie sessions and OAuth tokens are refused, and Settings → BT-MCP can pin one specific Application Password UUID.
+
+Every tool call writes an audit row. Calls refused at the transport (not logged in, wrong user, no Application Password, wrong credential) are audited too, at most 30 rows per refusal type per 10 minutes.
+
+== Installation ==
+
+1. Requires the official WordPress mcp-adapter plugin (0.7.1+) for transport.
+2. Upload `bt-mcp`, activate. The activating user becomes the pinned connecting/admin user.
+3. Create a dedicated connecting user (or keep your own) and set its ID under Settings → BT-MCP, together with the admin user ID (must hold manage_options) and, optionally, the Application Password UUID. Every save, accepted or refused, is audited.
+4. Create an Application Password for that user; connect your MCP client to `https://<site>/wp-json/bt-mcp/mcp` with it.
+
+== Frequently Asked Questions ==
+
+= Why only 3 tools visible on connect? =
+
+Lazy loading by design: the catalog (names, descriptions, caps) is a lightweight PHP array used only by search/info; handler files load require_once-on-execute.
+
+= Where is the audit log? =
+
+Settings → BT-MCP shows the latest 20 rows; the full `wp_bt_mcp_audit` table retains 90 days.
+
+== Privacy ==
+
+BT-MCP phones home to nothing. Tool calls run on your own server; the audit
+table stores the connecting user ID, tool name, argument hashes (not values),
+and the request IP masked by default. No data leaves your site except what
+your own MCP client sends to its AI provider. Media fetched from a URL and
+analytics reads travel only between your server and the hosts you
+configured.
+
+== Changelog ==
+
+= 1.0.0 =
+First public release. Renamed from BT-MCP to Second Shift MCP. Fixes the
+server instructions to advertise the 176-tool catalog. Fixes Rank Math SEO
+meta writes (edit_post + rank_math_onpage_general, no protected-meta denial).
+See CHANGELOG.md in the repo root for the full history.
+
+= 0.2.1 =
+Rank Math schema fixes and the author social updater. See CHANGELOG.md in the repo root for the full history.

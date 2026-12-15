@@ -1,0 +1,863 @@
+<?php
+/**
+ * BT-MCP registry: on-demand exposure of the 176-tool catalog.
+ *
+ * Only THREE abilities ever hit the wire:
+ *   bt-mcp/search-tools  — keyword/domain search over the catalog (read cap)
+ *   bt-mcp/get-tool-info — full definition for one tool (read cap)
+ *   bt-mcp/execute-tool  — gate, audit, lazy-load handler, run (tool's own cap)
+ *
+ * Handler files under includes/tools/ are require_once'd inside execute
+ * only, never at connect time. Tools without a ported handler return a
+ * 'not_yet_ported' error that names the brief borrow-map source — the
+ * catalog stays complete from day one while ports land incrementally.
+ *
+ * @package BT_MCP
+ * @license GPL-2.0-or-later
+ */
+
+if ( ! defined( 'ABSPATH' ) ) {
+	exit;
+}
+
+class BT_MCP_Registry {
+
+	/**
+	 * Map of ported handlers: tool name => file under includes/tools/.
+	 * Phase 2b ports add one row + one file each (borrow map: brief section 3).
+	 *
+	 * @return array
+	 */
+	public static function handler_map() {
+		static $map = null;
+		if ( null !== $map ) {
+			return $map;
+		}
+		$map = array(
+			// Proof handlers (Phase 2).
+			'wp_get_post_types'   => 'class-bt-mcp-proof-handlers.php',
+			'wp_get_post_statuses' => 'class-bt-mcp-proof-handlers.php',
+			'wp_get_taxonomies'   => 'class-bt-mcp-proof-handlers.php',
+			'wp_count_posts'      => 'class-bt-mcp-proof-handlers.php',
+			// Posts (18): posts, meta, blocks, search — split per plan §3.
+			'wp_create_post'      => 'class-bt-mcp-handlers-posts-write.php',
+			'wp_update_post'      => 'class-bt-mcp-handlers-posts-write.php',
+			'wp_add_post_terms'   => 'class-bt-mcp-handlers-posts-write.php',
+			'wp_replace_in_post'  => 'class-bt-mcp-handlers-posts-write.php',
+			'wp_get_post'         => 'class-bt-mcp-handlers-posts.php',
+			'wp_get_post_full'    => 'class-bt-mcp-handlers-posts.php',
+			'wp_delete_post'      => 'class-bt-mcp-handlers-posts.php',
+			'wp_create_preview_link' => 'class-bt-mcp-handlers-posts.php',
+			'wp_list_posts'       => 'class-bt-mcp-handlers-posts-search.php',
+			'wp_search_posts'     => 'class-bt-mcp-handlers-posts-search.php',
+			'wp_search'           => 'class-bt-mcp-handlers-posts-search.php',
+			'wp_get_post_meta'    => 'class-bt-mcp-handlers-posts-meta.php',
+			'wp_update_post_meta' => 'class-bt-mcp-handlers-posts-meta.php',
+			'wp_delete_post_meta' => 'class-bt-mcp-handlers-posts-meta.php',
+			'wp_get_post_blocks'  => 'class-bt-mcp-handlers-posts-blocks.php',
+		'wp_get_spectra_census' => 'class-bt-mcp-handlers-blocksy-spectra.php',
+			'wp_update_post_blocks' => 'class-bt-mcp-handlers-posts-blocks.php',
+		'wp_update_spectra_attrs' => 'class-bt-mcp-handlers-blocksy-spectra.php',
+			// Media (10). Split per plan §3: the upload/SSRF path is its own file,
+			// which require_once's the library file for the shared helpers.
+			'wp_upload_media'     => 'class-bt-mcp-handlers-media-upload.php',
+			'wp_upload_media_from_url' => 'class-bt-mcp-handlers-media-remote.php',
+			'wp_set_featured_image' => 'class-bt-mcp-handlers-media-upload.php',
+			'wp_get_media'        => 'class-bt-mcp-handlers-media-read.php',
+			'wp_list_media'       => 'class-bt-mcp-handlers-media-read.php',
+			'wp_count_media'      => 'class-bt-mcp-handlers-media-read.php',
+			'wp_update_media'     => 'class-bt-mcp-handlers-media.php',
+			'wp_delete_media'     => 'class-bt-mcp-handlers-media.php',
+			'wp_edit_media_image' => 'class-bt-mcp-handlers-media.php',
+			'wp_regenerate_media_sizes' => 'class-bt-mcp-handlers-media.php',
+			// Taxonomy (19): reads, writes, term meta — split per plan §3.
+			'wp_list_terms'       => 'class-bt-mcp-handlers-taxonomy-read.php',
+			'wp_get_term'         => 'class-bt-mcp-handlers-taxonomy-read.php',
+			'wp_list_categories'  => 'class-bt-mcp-handlers-taxonomy-read.php',
+			'wp_get_category'     => 'class-bt-mcp-handlers-taxonomy-read.php',
+			'wp_list_tags'        => 'class-bt-mcp-handlers-taxonomy-read.php',
+			'wp_get_tag'          => 'class-bt-mcp-handlers-taxonomy-read.php',
+			'wp_count_terms'      => 'class-bt-mcp-handlers-taxonomy-read.php',
+			'wp_create_term'      => 'class-bt-mcp-handlers-taxonomy-write.php',
+			'wp_update_term'      => 'class-bt-mcp-handlers-taxonomy-write.php',
+			'wp_delete_term'      => 'class-bt-mcp-handlers-taxonomy-write.php',
+			'wp_create_category'  => 'class-bt-mcp-handlers-taxonomy-write.php',
+			'wp_update_category'  => 'class-bt-mcp-handlers-taxonomy-write.php',
+			'wp_delete_category'  => 'class-bt-mcp-handlers-taxonomy-write.php',
+			'wp_create_tag'       => 'class-bt-mcp-handlers-taxonomy-write.php',
+			'wp_update_tag'       => 'class-bt-mcp-handlers-taxonomy-write.php',
+			'wp_delete_tag'       => 'class-bt-mcp-handlers-taxonomy-write.php',
+			'wp_get_term_meta'    => 'class-bt-mcp-handlers-taxonomy-meta.php',
+			'wp_update_term_meta' => 'class-bt-mcp-handlers-taxonomy-meta.php',
+			'wp_delete_term_meta' => 'class-bt-mcp-handlers-taxonomy-meta.php',
+			// Pages (5).
+			'wp_create_page'      => 'class-bt-mcp-handlers-pages.php',
+			'wp_get_page'         => 'class-bt-mcp-handlers-pages.php',
+			'wp_update_page'      => 'class-bt-mcp-handlers-pages.php',
+			'wp_delete_page'      => 'class-bt-mcp-handlers-pages.php',
+			'wp_list_pages'       => 'class-bt-mcp-handlers-pages.php',
+			// Comments (13).
+			'wp_approve_comment'  => 'class-bt-mcp-handlers-comments-moderation.php',
+			'wp_bulk_moderate_comments' => 'class-bt-mcp-handlers-comments-moderation.php',
+			'wp_moderate_comment' => 'class-bt-mcp-handlers-comments-moderation.php',
+			'wp_create_comment'   => 'class-bt-mcp-handlers-comments.php',
+			'wp_delete_comment'   => 'class-bt-mcp-handlers-comments.php',
+			'wp_get_comment'      => 'class-bt-mcp-handlers-comments.php',
+			'wp_list_comments'    => 'class-bt-mcp-handlers-comments.php',
+			'wp_reply_to_comment' => 'class-bt-mcp-handlers-comments.php',
+			'wp_spam_comment'     => 'class-bt-mcp-handlers-comments-moderation.php',
+			'wp_trash_comment'    => 'class-bt-mcp-handlers-comments-moderation.php',
+			'wp_unapprove_comment' => 'class-bt-mcp-handlers-comments-moderation.php',
+			'wp_unspam_comment'   => 'class-bt-mcp-handlers-comments-moderation.php',
+			'wp_untrash_comment'  => 'class-bt-mcp-handlers-comments-moderation.php',
+			'wp_update_comment'   => 'class-bt-mcp-handlers-comments.php',
+			// Revisions (4) + history (4); the history file require_once's the revisions file.
+			'wp_list_revisions'   => 'class-bt-mcp-handlers-revisions.php',
+			'wp_restore_revision' => 'class-bt-mcp-handlers-revisions.php',
+			'wp_get_revision'     => 'class-bt-mcp-handlers-revisions.php',
+			'wp_get_rankmath_globals' => 'class-bt-mcp-handlers-rankmath-globals.php',
+			'wp_update_rankmath_globals' => 'class-bt-mcp-handlers-rankmath-globals.php',
+			'wp_get_author_social' => 'class-bt-mcp-handlers-author-social.php',
+			'wp_update_author_social' => 'class-bt-mcp-handlers-author-social.php',
+			'wp_delete_revision'  => 'class-bt-mcp-handlers-revisions.php',
+			'wp_history_apply'    => 'class-bt-mcp-handlers-revisions-history.php',
+			'wp_history_diff'     => 'class-bt-mcp-handlers-revisions-history.php',
+			'wp_history_get'      => 'class-bt-mcp-handlers-revisions-history.php',
+			'wp_history_list'     => 'class-bt-mcp-handlers-revisions-history.php',
+			// Users (8). B9 split per PORT-PLAN section 3: helpers + list/get/create
+			// in users, update/delete in users-write, the three meta tools in
+			// users-meta (each write file require_once's the helpers file).
+			'wp_create_user'      => 'class-bt-mcp-handlers-users.php',
+			'wp_update_user'      => 'class-bt-mcp-handlers-users-write.php',
+			'wp_delete_user'      => 'class-bt-mcp-handlers-users-write.php',
+			'wp_get_user'         => 'class-bt-mcp-handlers-users.php',
+			'wp_list_users'       => 'class-bt-mcp-handlers-users.php',
+			'wp_get_user_meta'    => 'class-bt-mcp-handlers-users-meta.php',
+			'wp_update_user_meta' => 'class-bt-mcp-handlers-users-meta.php',
+			'wp_delete_user_meta' => 'class-bt-mcp-handlers-users-meta.php',
+			// Plugins (6). B9 split: the three writes (activate/deactivate/update)
+			// in plugins-write, which require_once's the reads and helpers.
+			'wp_activate_plugin'  => 'class-bt-mcp-handlers-plugins-write.php',
+			'wp_deactivate_plugin' => 'class-bt-mcp-handlers-plugins-write.php',
+			'wp_update_plugin'    => 'class-bt-mcp-handlers-plugins-write.php',
+			'wp_list_plugins'     => 'class-bt-mcp-handlers-plugins.php',
+			'wp_list_plugin_updates' => 'class-bt-mcp-handlers-plugins.php',
+			'wp_get_plugin_settings' => 'class-bt-mcp-handlers-plugins.php',
+			// Appearance (33). PORT-PLAN section 3 split: eight files, grouped by
+			// sub-domain so a dispatch loads one handler file plus the shared one.
+			// Theme mods (3).
+			'wp_get_theme_mods'   => 'class-bt-mcp-handlers-appearance.php',
+		'wp_get_blocksy_status'   => 'class-bt-mcp-handlers-blocksy-spectra.php',
+			'wp_update_theme_mod' => 'class-bt-mcp-handlers-appearance.php',
+		'wp_toggle_blocksy_extension' => 'class-bt-mcp-handlers-blocksy-spectra.php',
+			'wp_delete_theme_mod' => 'class-bt-mcp-handlers-appearance.php',
+			// Additional CSS (2, 1 dangerous).
+			'wp_get_custom_css'   => 'class-bt-mcp-handlers-appearance-css.php',
+			'wp_update_custom_css' => 'class-bt-mcp-handlers-appearance-css.php',
+			// Themes (4, 2 dangerous).
+			'wp_get_active_theme' => 'class-bt-mcp-handlers-appearance-themes.php',
+			'wp_list_themes'      => 'class-bt-mcp-handlers-appearance-themes.php',
+			'wp_switch_theme'     => 'class-bt-mcp-handlers-appearance-themes.php',
+			'wp_update_theme'     => 'class-bt-mcp-handlers-appearance-themes.php',
+			// Templates + global styles (5, 2 dangerous).
+			'wp_get_template'     => 'class-bt-mcp-handlers-appearance-templates.php',
+			'wp_list_templates'   => 'class-bt-mcp-handlers-appearance-templates.php',
+			'wp_update_template'  => 'class-bt-mcp-handlers-appearance-templates.php',
+			'wp_get_global_styles' => 'class-bt-mcp-handlers-appearance-templates.php',
+			'wp_update_global_styles' => 'class-bt-mcp-handlers-appearance-templates.php',
+			'wp_get_litespeed_config' => 'class-bt-mcp-handlers-litespeed-config.php',
+			'wp_update_litespeed_config' => 'class-bt-mcp-handlers-litespeed-config.php',
+			// Menus (5).
+			'wp_create_menu'      => 'class-bt-mcp-handlers-appearance-menus.php',
+			'wp_get_menu'         => 'class-bt-mcp-handlers-appearance-menus.php',
+			'wp_update_menu'      => 'class-bt-mcp-handlers-appearance-menus.php',
+			'wp_delete_menu'      => 'class-bt-mcp-handlers-appearance-menus.php',
+			'wp_list_menus'       => 'class-bt-mcp-handlers-appearance-menus.php',
+			// Menu items (4).
+			'wp_create_menu_item' => 'class-bt-mcp-handlers-appearance-menu-items.php',
+			'wp_list_menu_items'  => 'class-bt-mcp-handlers-appearance-menu-items.php',
+			'wp_update_menu_item' => 'class-bt-mcp-handlers-appearance-menu-items.php',
+			'wp_delete_menu_item' => 'class-bt-mcp-handlers-appearance-menu-items.php',
+			// Menu ordering (1).
+			'wp_reorder_menu_items' => 'class-bt-mcp-handlers-appearance-menu-order.php',
+			// Widgets + sidebars (7).
+			'wp_create_widget'    => 'class-bt-mcp-handlers-appearance-widgets.php',
+			'wp_get_widget'       => 'class-bt-mcp-handlers-appearance-widgets.php',
+			'wp_update_widget'    => 'class-bt-mcp-handlers-appearance-widgets.php',
+			'wp_delete_widget'    => 'class-bt-mcp-handlers-appearance-widgets.php',
+			'wp_list_widgets'     => 'class-bt-mcp-handlers-appearance-widgets.php',
+			'wp_list_widget_types' => 'class-bt-mcp-handlers-appearance-widgets.php',
+			'wp_list_sidebars'    => 'class-bt-mcp-handlers-appearance-widgets.php',
+			// Blocks + CPT (12).
+			'wp_create_block'     => 'class-bt-mcp-handlers-blocks.php',
+			'wp_get_block'        => 'class-bt-mcp-handlers-blocks.php',
+			'wp_update_block'     => 'class-bt-mcp-handlers-blocks.php',
+			'wp_delete_block'     => 'class-bt-mcp-handlers-blocks.php',
+			'wp_list_blocks'      => 'class-bt-mcp-handlers-blocks.php',
+			'wp_list_block_types' => 'class-bt-mcp-handlers-blocks.php',
+			'wp_list_patterns'    => 'class-bt-mcp-handlers-blocks.php',
+			'wp_create_cpt_item'  => 'class-bt-mcp-handlers-cpt.php',
+			'wp_get_cpt_item'     => 'class-bt-mcp-handlers-cpt.php',
+			'wp_update_cpt_item'  => 'class-bt-mcp-handlers-cpt.php',
+			'wp_delete_cpt_item'  => 'class-bt-mcp-handlers-cpt.php',
+			'wp_list_cpt_items'   => 'class-bt-mcp-handlers-cpt.php',
+			// SEO (2, Royal base): read in seo, write in seo-write (§3 split).
+			'wp_get_seo_meta'     => 'class-bt-mcp-handlers-seo.php',
+			'wp_update_seo_meta'  => 'class-bt-mcp-handlers-seo-write.php',
+			// Cache + system (14). B7 split: cache (1), system-health (5), system-meta (4).
+			// The 4 site/permalink rows B9 hardened live in site.php.
+			'wp_clear_cache'      => 'class-bt-mcp-handlers-cache-system.php',
+			'wp_get_site_health'  => 'class-bt-mcp-handlers-system-health.php',
+			'wp_get_site_settings' => 'class-bt-mcp-handlers-site.php',
+			'wp_update_site_settings' => 'class-bt-mcp-handlers-site.php',
+			'wp_get_permalink_structure' => 'class-bt-mcp-handlers-site.php',
+			'wp_update_permalink_structure' => 'class-bt-mcp-handlers-site.php',
+			'wp_list_cron_events' => 'class-bt-mcp-handlers-system-log-cron.php',
+			'wp_run_cron_event'   => 'class-bt-mcp-handlers-system-log-cron.php',
+			'wp_get_error_log'    => 'class-bt-mcp-handlers-system-log-cron.php',
+			'wp_get_easy_mcp_diagnostics' => 'class-bt-mcp-handlers-system-health.php',
+			'wp_audit_list'       => 'class-bt-mcp-handlers-system-meta.php',
+			'wp_list_disabled_tools' => 'class-bt-mcp-handlers-system-meta.php',
+			'wp_get_skill'        => 'class-bt-mcp-handlers-system-meta.php',
+			'wp_send_feedback'    => 'class-bt-mcp-handlers-system-meta.php',
+			// REST (3).
+			'wp_rest_read'        => 'class-bt-mcp-handlers-rest.php',
+			'wp_rest_write'       => 'class-bt-mcp-handlers-rest.php',
+			'wp_rest_routes'      => 'class-bt-mcp-handlers-rest.php',
+			// Snapshots (4, 1 dangerous). Provider interface: UpdraftPlus adapter
+			// when active, core fallback when not. Reads in snapshots, writes in
+			// snapshots-write (which require_once's the reads).
+			'wp_list_snapshots'   => 'class-bt-mcp-handlers-snapshots.php',
+			'wp_get_snapshot'     => 'class-bt-mcp-handlers-snapshots.php',
+			'wp_create_snapshot'  => 'class-bt-mcp-handlers-snapshots-write.php',
+			'wp_restore_snapshot' => 'class-bt-mcp-handlers-snapshots-write.php',
+			// Code Snippets (no abilities registered, no core fallback): one file.
+			'wp_list_snippets'      => 'class-bt-mcp-handlers-snippets.php',
+			'wp_get_snippet'        => 'class-bt-mcp-handlers-snippets.php',
+			'wp_save_snippet'       => 'class-bt-mcp-handlers-snippets.php',
+			'wp_activate_snippet'   => 'class-bt-mcp-handlers-snippets.php',
+			'wp_deactivate_snippet' => 'class-bt-mcp-handlers-snippets.php',
+			// Smart mode read tools (own rows only).
+			'wp_get_approval'       => 'class-bt-mcp-handlers-smart.php',
+			'wp_get_undo'           => 'class-bt-mcp-handlers-smart.php',
+			// Abilities bridge (WordPress Abilities API, any plugin): one file.
+			'wp_list_abilities'     => 'class-bt-mcp-handlers-abilities.php',
+			'wp_get_ability'        => 'class-bt-mcp-handlers-abilities.php',
+			'wp_run_ability'        => 'class-bt-mcp-handlers-abilities.php',
+		);
+		return $map;
+	}
+
+	/**
+	 * bt-mcp/search-tools: keyword and/or domain search over the catalog.
+ *
+ * Strict (Presets Spec D7): only tools the caller may actually run are
+ * listed. check_call() is the same gate-1 + dangerous-pin check
+ * execute-tool enforces, so the list can never advertise a tool the call
+ * would refuse. Everything filtered out for lack of permission counts as
+ * hidden, never silently dropped.
+ *
+ * @param array $args Arguments (q, domain, include_dangerous).
+ * @return array Matching tool definitions (name, description, domain, dangerous).
+ */
+public static function search_tools( $args ) {
+		$catalog = bt_mcp_get_tool_catalog();
+		$q       = isset( $args['q'] ) ? strtolower( trim( (string) $args['q'] ) ) : '';
+		$domain  = isset( $args['domain'] ) ? strtolower( trim( (string) $args['domain'] ) ) : '';
+		$show_dz = ! empty( $args['include_dangerous'] );
+		$out     = array();
+		$hidden  = 0;
+		foreach ( $catalog as $name => $def ) {
+			if ( '' !== $domain && strtolower( (string) $def['domain'] ) !== $domain ) {
+				continue;
+			}
+			if ( '' !== $q ) {
+				$hay = strtolower( $name . ' ' . (string) $def['description'] . ' ' . (string) $def['domain'] );
+				if ( false === strpos( $hay, $q ) ) {
+					continue;
+				}
+			}
+			if ( ! $show_dz && ! empty( $def['dangerous'] ) ) {
+				++$hidden;
+				continue;
+			}
+			if ( true !== BT_MCP_Capabilities::check_call( $name ) ) {
+				++$hidden;
+				continue;
+			}
+			$out[] = array(
+				'name'        => $name,
+				'description' => $def['description'],
+				'domain'      => $def['domain'],
+				'dangerous'   => (bool) $def['dangerous'],
+			);
+		}
+		$out = array( 'count' => count( $out ), 'hidden' => $hidden, 'tools' => array_slice( $out, 0, 100 ) );
+		// Abilities from any plugin, callable through wp_run_ability (the
+		// catalog does not grow per ability). Only on a keyword search with
+		// no domain filter, or the abilities domain; the bridge file loads
+		// here, never at connect.
+		if ( '' !== $q && ( '' === $domain || 'abilities' === $domain ) ) {
+			$file = BT_MCP_DIR . 'includes/tools/class-bt-mcp-handlers-abilities.php';
+			if ( ! function_exists( 'bt_mcp_abilities_search' ) && file_exists( $file ) ) {
+				require_once $file;
+			}
+			if ( function_exists( 'bt_mcp_abilities_search' ) ) {
+				$out['abilities'] = bt_mcp_abilities_search( $q );
+			}
+		}
+		return $out;
+	}
+
+	/**
+	 * bt-mcp/get-tool-info: full definition for one catalog tool, plus the
+	 * current mode and how it gates this tool (with `arguments`, whether
+	 * this exact call would park and under which rule).
+	 *
+	 * @param array $args Arguments (name, optional arguments).
+	 * @return array|WP_Error
+	 */
+	public static function get_tool_info( $args ) {
+		$name = isset( $args['name'] ) ? (string) $args['name'] : '';
+		$catalog = bt_mcp_get_tool_catalog();
+		if ( ! isset( $catalog[ $name ] ) ) {
+			return self::with_mode( new WP_Error( 'bt_mcp_unknown_tool', 'Unknown tool name.', array( 'status' => 404 ) ) );
+		}
+		$map   = self::handler_map();
+		$rules = BT_MCP_Risk::rules();
+		$ids   = array();
+		foreach ( isset( $rules[ $name ] ) ? $rules[ $name ] : array() as $rule ) {
+			$ids[] = $rule[0];
+		}
+		$gating = array(
+			'mode'      => BT_MCP_Capabilities::mode(),
+			'writes'    => ! empty( $catalog[ $name ]['writes'] ),
+			'dangerous' => ! empty( $catalog[ $name ]['dangerous'] ),
+			'rules'     => $ids,
+			'auto'      => in_array( $name, BT_MCP_Risk::auto_tools(), true ),
+		);
+		if ( isset( $args['arguments'] ) && is_array( $args['arguments'] ) ) {
+			$verdict              = BT_MCP_Risk::classify( $name, $args['arguments'] );
+			$parks                = BT_MCP_Capabilities::parks( $name, $args['arguments'], $verdict );
+			$gating['would_park'] = false !== $parks;
+			$gating['rule']       = false !== $parks ? $parks['rule'] : $verdict['rule'];
+			$gating['reason']     = false !== $parks ? $parks['reason'] : $verdict['reason'];
+		}
+		return array_merge(
+			array(
+				'name'   => $name,
+				'ported' => isset( $map[ $name ] ),
+				'mode'   => $gating['mode'],
+				'gating' => $gating,
+			),
+			$catalog[ $name ]
+		);
+	}
+
+	/**
+	 * Every execute-tool error carries the mode (spec section 3).
+	 *
+	 * @param WP_Error $error Error.
+	 * @return WP_Error
+	 */
+	public static function with_mode( $error ) {
+		$data = $error->get_error_data();
+		$data = is_array( $data ) ? $data : ( null === $data ? array() : array( 'detail' => $data ) );
+		if ( ! isset( $data['mode'] ) ) {
+			$data['mode'] = BT_MCP_Capabilities::mode();
+		}
+		$error->add_data( $data );
+		return $error;
+	}
+
+	/**
+	 * Park a call (spec 5.3 / 6.1). Smart: queue row and an immediate 202.
+	 * Safe: queue row and a 409 naming it (D13). Neither carries a token:
+	 * only the owner's approvals screen approves a row or issues a token.
+	 * When the queue cannot take the row, refuse; never run the call and
+	 * never fall back to an agent-visible token.
+	 *
+	 * @param string $name       Tool.
+	 * @param array  $args       Args (no token).
+	 * @param array  $verdict    Parking verdict.
+	 * @param int    $attempt_id Open audit row to close as parked (-1: none).
+	 * @return WP_Error
+	 */
+	private static function park_call( $name, $args, $verdict, $attempt_id = -1 ) {
+		$mode = BT_MCP_Capabilities::mode();
+		$row  = BT_MCP_Queue::available() ? BT_MCP_Queue::park( $name, $args, $verdict, $mode ) : new WP_Error( 'bt_mcp_queue_unavailable', 'queue unavailable' );
+		if ( is_wp_error( $row ) && 'bt_mcp_queue_full' === $row->get_error_code() ) {
+			self::close( $attempt_id, $name, $args, 'denied', 'bt_mcp_queue_full rule=' . $verdict['rule'] );
+			return self::with_mode( $row );
+		}
+		if ( is_wp_error( $row ) ) {
+			self::close( $attempt_id, $name, $args, 'denied', 'bt_mcp_approval_unavailable rule=' . $verdict['rule'] . ' queue=' . $row->get_error_code() );
+			return self::with_mode(
+				new WP_Error(
+					'bt_mcp_approval_unavailable',
+					$name . ' needs approval (rule ' . $verdict['rule'] . ') but the approval queue is unavailable (' . $row->get_error_code() . '), so the owner cannot review it. Nothing was changed. Do not retry; tell the owner.',
+					array(
+						'status' => 503,
+						'rule'   => $verdict['rule'],
+						'reason' => $verdict['reason'],
+					)
+				)
+			);
+		}
+		$expires = gmdate( 'Y-m-d\\TH:i:s\\Z', strtotime( $row['expires_at'] . ' UTC' ) );
+		if ( 'safe' === $mode ) {
+			$error = BT_MCP_Capabilities::approval_required( $name, $verdict['rule'] );
+			$error->add_data(
+				array(
+					'status'      => 409,
+					'approval_id' => $row['approval_id'],
+					'rule'        => $verdict['rule'],
+					'reason'      => $verdict['reason'],
+					'expires_at'  => $expires,
+				)
+			);
+			self::close( $attempt_id, $name, $args, 'parked', 'bt_mcp_approval_required rule=' . $verdict['rule'] . ' approval=' . $row['approval_id'] );
+			return self::with_mode( $error );
+		}
+		self::close( $attempt_id, $name, $args, 'parked', 'rule=' . $verdict['rule'] . ' approval=' . $row['approval_id'] );
+		return self::with_mode(
+			new WP_Error(
+				'bt_mcp_approval_pending',
+				'Parked for morning approval (rule ' . $verdict['rule'] . '). ' . $verdict['reason'] . ' Parked for the owner. Do not retry. Continue with other work. Check later with wp_get_approval.',
+				array(
+					'status'      => 202,
+					'approval_id' => $row['approval_id'],
+					'rule'        => $verdict['rule'],
+					'reason'      => $verdict['reason'],
+					'expires_at'  => $expires,
+				)
+			)
+		);
+	}
+
+	/**
+	 * Hand back what a call reserved when it stops before finishing: the
+	 * owner-issued token (so the retry can use it) and a claimed open queue
+	 * row (back to approved, inside its original window).
+	 *
+	 * @param string     $approval Token hash ('' when none).
+	 * @param array|null $open_row Claimed approved queue row.
+	 */
+	private static function release( $approval, $open_row ) {
+		if ( '' !== $approval ) {
+			BT_MCP_Capabilities::release_approval( $approval );
+		}
+		if ( $open_row ) {
+			BT_MCP_Queue::finish_open( (int) $open_row['id'], 'approved', 'step not run; repeat the same call inside the approval window' );
+		}
+	}
+
+	/**
+	 * Close an open attempt row, or write a fresh row when none is open.
+	 *
+	 * @param int    $attempt_id Attempt row (-1: none).
+	 * @param string $name       Tool.
+	 * @param array  $args       Args.
+	 * @param string $result     Result.
+	 * @param string $detail     Detail.
+	 */
+	private static function close( $attempt_id, $name, $args, $result, $detail ) {
+		if ( $attempt_id > 0 ) {
+			BT_MCP_Audit::finish( $attempt_id, $name, $args, $result, $detail );
+			return;
+		}
+		BT_MCP_Audit::log( $name, $args, $result, $detail );
+	}
+
+	/**
+	 * Normalize the wire arguments of bt-mcp/execute-tool.
+	 *
+	 * Clients shape this call three different ways, and the two loose shapes
+	 * used to surface as a FALSE "argument required" error from the handler:
+	 * the tool arguments arrived top-level ("name": "wp_get_seo_meta",
+	 * "post_id": 14) or "arguments" arrived as a JSON string, so the handler
+	 * saw an empty array and answered "post_id (or id) is required." Nothing
+	 * was wrong with the caller's arguments. Both shapes are accepted here,
+	 * once, for every catalog tool:
+	 *
+	 * - name (or tool) selects the tool;
+	 * - arguments may be an object, or a JSON object string;
+	 * - any other top-level key is lifted into arguments, so a flat call works;
+	 * - a key present in both places must agree (conflict otherwise).
+	 *
+	 * @param mixed $args Raw arguments.
+	 * @return array|WP_Error Keys: name, arguments.
+	 */
+	public static function normalize_call_args( $args ) {
+		$args     = is_array( $args ) ? $args : array();
+		$envelope = array( 'name', 'tool', 'arguments', 'mode', 'approval_token' );
+
+		$name = '';
+		foreach ( array( 'name', 'tool' ) as $key ) {
+			if ( isset( $args[ $key ] ) && is_scalar( $args[ $key ] ) && '' !== trim( (string) $args[ $key ] ) ) {
+				$name = trim( (string) $args[ $key ] );
+				break;
+			}
+		}
+
+		$tool_args = array();
+		if ( isset( $args['arguments'] ) && null !== $args['arguments'] && '' !== $args['arguments'] ) {
+			$raw = $args['arguments'];
+			if ( is_string( $raw ) ) {
+				$decoded = json_decode( $raw, true );
+				if ( ! is_array( $decoded ) ) {
+					return new WP_Error(
+						'bt_mcp_bad_arguments',
+						'arguments was sent as a string but is not a JSON object. Send an object, or a JSON object string such as {\"post_id\":14}.',
+						array( 'status' => 400 )
+					);
+				}
+				$tool_args = $decoded;
+			} elseif ( is_array( $raw ) ) {
+				$tool_args = $raw;
+			} else {
+				return new WP_Error( 'bt_mcp_bad_arguments', 'arguments must be an object.', array( 'status' => 400 ) );
+			}
+		}
+
+		foreach ( $args as $key => $value ) {
+			$key = (string) $key;
+			if ( in_array( $key, $envelope, true ) ) {
+				continue;
+			}
+			if ( array_key_exists( $key, $tool_args ) && $tool_args[ $key ] !== $value ) {
+				return new WP_Error(
+					'bt_mcp_conflicting_args',
+					'"' . $key . '" was sent both at the top level and inside arguments with different values. Send it once.',
+					array( 'status' => 400 )
+				);
+			}
+			$tool_args[ $key ] = $value;
+		}
+
+		if ( '' === $name ) {
+			return new WP_Error( 'bt_mcp_missing_tool', 'name is required: pass the catalog tool to run, e.g. {"name":"wp_get_seo_meta","arguments":{"post_id":14}}.', array( 'status' => 400 ) );
+		}
+
+		return array( 'name' => $name, 'arguments' => $tool_args );
+	}
+
+	/**
+	 * bt-mcp/execute-tool (spec 5.3): gates 1, 2, 2b; classify; park or
+	 * continue; audit begin for every write; before-state capture with
+	 * read-back; handler; audit finish and ledger link.
+	 *
+	 * @param array $args Arguments (name, arguments).
+	 * @return mixed Handler result or WP_Error.
+	 */
+	public static function execute_tool( $args ) {
+		$call = self::normalize_call_args( $args );
+		if ( is_wp_error( $call ) ) {
+			BT_MCP_Audit::log( '', array(), 'error', $call->get_error_code() );
+			return self::with_mode( $call );
+		}
+		$name      = $call['name'];
+		$tool_args = $call['arguments'];
+		$catalog = bt_mcp_get_tool_catalog();
+		if ( ! isset( $catalog[ $name ] ) ) {
+			BT_MCP_Audit::log( $name, $tool_args, 'error', 'unknown_tool' );
+			return self::with_mode( new WP_Error( 'bt_mcp_unknown_tool', 'Unknown tool name.', array( 'status' => 404 ) ) );
+		}
+
+		// Gate 2 (gate 1 ran at ability permission time; re-checked here so
+		// direct calls can't skip it). Handler adds object-level checks.
+		$allowed = BT_MCP_Capabilities::check_call( $name );
+		if ( is_wp_error( $allowed ) ) {
+			BT_MCP_Audit::log( $name, $tool_args, 'denied', $allowed->get_error_code() );
+			return self::with_mode( $allowed );
+		}
+
+		// Gate 2b: strict argument shapes. Fuzzing showed loose input coerces
+		// onto real objects (id true -> object 1, "43.9" -> post 43, list titles
+		// stored as "Array"). Reject the garbage centrally so no handler has to.
+		$strict = self::strict_args( $tool_args );
+		if ( is_wp_error( $strict ) ) {
+			BT_MCP_Audit::log( $name, $tool_args, 'error', $strict->get_error_code() );
+			return self::with_mode( $strict );
+		}
+
+		$map = self::handler_map();
+		if ( ! isset( $map[ $name ] ) ) {
+			BT_MCP_Audit::log( $name, $tool_args, 'error', 'not_yet_ported:' . $catalog[ $name ]['source'] );
+			return self::with_mode(
+				new WP_Error(
+					'bt_mcp_not_yet_ported',
+					'Tool catalogued but handler not yet ported (borrow source: ' . $catalog[ $name ]['source'] . '; see brief section 3).',
+					array( 'status' => 501 )
+				)
+			);
+		}
+		// Lazy load: the ONLY require_once on this path. Loaded before the
+		// classifier and the queue's before-state hash, which read the
+		// domain's helpers; the entry function is checked after gating.
+		require_once BT_MCP_DIR . 'includes/tools/' . $map[ $name ];
+		$handler_args = $tool_args;
+		unset( $handler_args['approval_token'] );
+		$mode   = BT_MCP_Capabilities::mode();
+		$writes = ! empty( $catalog[ $name ]['writes'] );
+
+		// Gate 2, per call: a bridged ability that is destructive or unknown
+		// needs the designated admin in every mode (true for other tools).
+		$pinned = BT_MCP_Capabilities::check_call_risk( $name, $handler_args );
+		if ( is_wp_error( $pinned ) ) {
+			BT_MCP_Audit::log( $name, $tool_args, 'denied', $pinned->get_error_code() );
+			return self::with_mode( $pinned );
+		}
+
+		// Gate 3: classify, then the mode decides whether the verdict parks.
+		$verdict   = BT_MCP_Risk::classify( $name, $handler_args );
+		$park      = BT_MCP_Capabilities::parks( $name, $handler_args, $verdict );
+		$approval  = '';
+		$open_row  = null;
+		$accept_l1 = false;
+		$exec      = BT_MCP_Queue::executing();
+		if ( $exec && hash_equals( (string) $exec['binding'], BT_MCP_Queue::binding( $name, $handler_args ) ) ) {
+			// An approved queue row is re-running: only its own rule passes.
+			if ( false !== $park && $park['rule'] !== $exec['rule'] ) {
+				BT_MCP_Audit::log( $name, $tool_args, 'denied', 'bt_mcp_approval_rule_changed ' . $exec['rule'] . '->' . $park['rule'] );
+				return self::with_mode( new WP_Error( 'bt_mcp_approval_rule_changed', 'The call now parks under rule ' . $park['rule'] . ', not the approved rule ' . $exec['rule'] . '. Nothing was changed.', array( 'status' => 409 ) ) );
+			}
+			$park      = false;
+			$accept_l1 = 'L1' === $exec['rule'];
+		}
+		if ( false !== $park && BT_MCP_Queue::available() ) {
+			// Claims (approved -> executing) a row the owner approved inside
+			// its window; a claimed row is single use.
+			$open = BT_MCP_Queue::approved_open( $name, $handler_args, $park['rule'] );
+			if ( $open && $open['rule'] === $park['rule'] ) {
+				// Second step of an approved multi-step apply (A2).
+				$park     = false;
+				$open_row = $open;
+			}
+		}
+		if ( false !== $park && isset( $tool_args['approval_token'] ) && '' !== $tool_args['approval_token'] ) {
+			$approval = BT_MCP_Capabilities::check_approval( $name, $tool_args, $park['rule'] );
+			if ( is_wp_error( $approval ) ) {
+				BT_MCP_Audit::log( $name, $tool_args, 'denied', $approval->get_error_code() );
+				return self::with_mode( $approval );
+			}
+			if ( BT_MCP_Queue::available() ) {
+				$closed = BT_MCP_Queue::close_by_binding( $name, $handler_args );
+				if ( is_wp_error( $closed ) ) {
+					// The target changed since parking: the token path gets
+					// the same stale-target confirmation as the screen path.
+					// The token stays used.
+					BT_MCP_Audit::log( $name, $tool_args, 'denied', $closed->get_error_code() );
+					return self::with_mode( $closed );
+				}
+			}
+			$park = false;
+		}
+		if ( false !== $park ) {
+			return self::park_call( $name, $handler_args, $park );
+		}
+		// Owner autonomy: a call today's policy would have parked runs, and a
+		// check-in row lands afterwards. An owner-approved run (screen or
+		// token) is not a check-in: that call already had its tap.
+		$checkin = false;
+		if ( '' === $approval && null === $open_row && ! $exec ) {
+			$checkin = BT_MCP_Capabilities::autonomy_checkin( $name, $handler_args, $verdict );
+		}
+
+		$fn = 'bt_mcp_handle_' . str_replace( '-', '_', sanitize_key( $name ) );
+		if ( ! function_exists( $fn ) ) {
+			self::release( $approval, $open_row );
+			BT_MCP_Audit::log( $name, $tool_args, 'error', 'handler_missing' );
+			return self::with_mode( new WP_Error( 'bt_mcp_handler_missing', 'Handler file loaded but entry function missing.', array( 'status' => 500 ) ) );
+		}
+
+		// Audit before execution: every write opens its row first, in every
+		// mode (D11). A fatal / timeout / OOM leaves the open row behind.
+		$attempt_id = -1;
+		if ( $writes ) {
+			$attempt_id = BT_MCP_Audit::begin( $name, $tool_args );
+			if ( $attempt_id <= 0 ) {
+				self::release( $approval, $open_row );
+				return self::with_mode( new WP_Error( 'bt_mcp_audit_unavailable', 'The audit row could not be written, so the call was refused. Nothing was changed.', array( 'status' => 503 ) ) );
+			}
+		}
+
+		// Before-state capture, by the registry (no handler can skip it).
+		$undo_id   = 0;
+		$undo_note = '';
+		if ( $writes && ! BT_MCP_Risk::is_preview( $name, $handler_args ) ) {
+			$capture = BT_MCP_Undo::capture( $name, $handler_args );
+			if ( is_array( $capture ) ) {
+				$stored = BT_MCP_Undo::store( $attempt_id, $name, $handler_args, $capture );
+				if ( is_wp_error( $stored ) && 'bt_mcp_write_mismatch' === $stored->get_error_code() ) {
+					self::release( $approval, $open_row );
+					BT_MCP_Audit::finish( $attempt_id, $name, $tool_args, 'error', 'bt_mcp_write_mismatch undo' );
+					return self::with_mode( $stored );
+				}
+				if ( is_wp_error( $stored ) ) {
+					$capture = $stored;
+				} else {
+					$undo_id = (int) $stored;
+				}
+			}
+			if ( is_wp_error( $capture ) ) {
+				if ( 'yolo' === $mode || $accept_l1 ) {
+					$undo_note = 'undo=none:' . $capture->get_error_code();
+				} else {
+					self::release( $approval, $open_row );
+					return self::park_call(
+						$name,
+						$handler_args,
+						array(
+							'verdict' => 'park',
+							'rule'    => 'L1',
+							'reason'  => 'The before-state could not be captured (' . $capture->get_error_code() . '), so the call waits rather than running without undo data.',
+						),
+						$attempt_id
+					);
+				}
+			}
+		}
+
+		try {
+			$result = call_user_func( $fn, $handler_args );
+		} catch ( Throwable $e ) {
+			self::release( $approval, $open_row );
+			self::close( $attempt_id, $name, $tool_args, 'error', 'exception:' . get_class( $e ) );
+			return self::with_mode( new WP_Error( 'bt_mcp_handler_exception', 'The tool failed unexpectedly; see the audit log.', array( 'status' => 500 ) ) );
+		}
+		$not_final = is_array( $result ) && isset( $result['approval_final'] ) && false === $result['approval_final'];
+		// A consumed token stays consumed, even when the call failed or was
+		// a non-final step: single-use tokens are never re-armed, so the
+		// retry needs a fresh token from the owner.
+		if ( $undo_id > 0 ) {
+			BT_MCP_Undo::link( $undo_id, $result );
+		}
+		if ( $open_row ) {
+			// The claimed row is consumed: final steps close it; a non-final
+			// step hands it back for the next step inside the same window.
+			if ( $not_final && ! is_wp_error( $result ) ) {
+				BT_MCP_Queue::finish_open( (int) $open_row['id'], 'approved', 'step done; repeat the same call to finish (this approval covers it)' );
+			} else {
+				BT_MCP_Queue::finish_open( (int) $open_row['id'], is_wp_error( $result ) ? 'failed' : 'executed', is_wp_error( $result ) ? $result->get_error_code() : 'ok' );
+			}
+		}
+		$tail = $undo_id > 0 ? 'undo=' . $undo_id : $undo_note;
+		if ( is_wp_error( $result ) ) {
+			self::close( $attempt_id, $name, $tool_args, 'error', trim( $result->get_error_code() . ' ' . $tail ) );
+			return self::with_mode( $result );
+		}
+		self::close( $attempt_id, $name, $tool_args, 'ok', $tail );
+		if ( false !== $checkin ) {
+			$note_id = BT_MCP_Queue::note( $name, $handler_args, $checkin, $mode, $attempt_id, $undo_id );
+			if ( $note_id && is_array( $result ) ) {
+				$result['checkin'] = array(
+					'checkin_id' => (int) $note_id,
+					'rule'       => (string) $checkin['rule'],
+					'reason'     => (string) $checkin['reason'],
+					'undo_id'    => (int) $undo_id,
+					'note'       => 'Ran without waiting (owner autonomy). It is on the owner\'s check-in list.',
+				);
+			}
+		}
+		if ( $undo_id > 0 && is_array( $result ) && ! isset( $result['undo_id'] ) ) {
+			$result['undo_id'] = $undo_id;
+		}
+		return $result;
+	}
+
+	/**
+	 * Central argument-shape guard (gate 2b).
+	 *
+	 * ID-like keys (id, *_id, parent, post_parent, featured_media) must be
+	 * ints >= 0 or clean digit strings. Non-numeric strings pass through
+	 * (widget IDs like search-2, template IDs like theme//slug). Bools,
+	 * arrays, objects, floats, negatives and numeric garbage are refused:
+	 * absint(true) === 1 and (int) "43.9" === 43 both hit real objects.
+	 *
+	 * Known-text keys (title, content, excerpt, name, slug, description)
+	 * must be scalar: an array title would otherwise store as "Array".
+	 *
+	 * 'author' is deliberately NOT an ID key: comment creation takes a
+	 * display-name string there.
+	 *
+	 * @param array $tool_args Handler arguments.
+	 * @return true|WP_Error
+	 */
+	public static function strict_args( $tool_args ) {
+		$id_keys = array( 'parent', 'post_parent', 'featured_media' );
+		foreach ( $tool_args as $key => $value ) {
+			if ( null === $value ) {
+				continue;
+			}
+			// approval_id is a 16-hex queue id, not a numeric object ID: a hex
+			// id such as 12e4... reads as numeric and would be refused here.
+			$is_id = 'approval_id' !== $key && ( 'id' === $key || substr( $key, -3 ) === '_id' || in_array( $key, $id_keys, true ) );
+			if ( $is_id ) {
+				$bad = self::strict_id_error( $key, $value );
+				if ( false !== $bad ) {
+					return $bad;
+				}
+				continue;
+			}
+			if ( in_array( $key, array( 'title', 'content', 'excerpt', 'name', 'slug', 'description' ), true ) ) {
+				if ( is_array( $value ) || is_object( $value ) || is_bool( $value ) ) {
+					return new WP_Error(
+						'bt_mcp_bad_type',
+						sprintf( 'Argument "%s" must be text, not %s.', $key, is_bool( $value ) ? 'true/false' : 'a list' ),
+						array( 'status' => 400 )
+					);
+				}
+			}
+		}
+		if ( isset( $tool_args['ids'] ) && is_array( $tool_args['ids'] ) ) {
+			foreach ( $tool_args['ids'] as $i => $one ) {
+				$bad = self::strict_id_error( 'ids[' . $i . ']', $one );
+				if ( false !== $bad ) {
+					return $bad;
+				}
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * Validate one ID-like value.
+	 *
+	 * @param string $key Argument name (for the error message).
+	 * @param mixed  $value Argument value.
+	 * @return false|WP_Error False when acceptable.
+	 */
+	private static function strict_id_error( $key, $value ) {
+		if ( null === $value ) {
+			return false;
+		}
+		if ( is_bool( $value ) || is_array( $value ) || is_object( $value ) || is_float( $value ) ) {
+			return new WP_Error(
+				'bt_mcp_bad_id',
+				sprintf( 'Argument "%s" must be a whole post/comment/user ID, not %s.', $key, is_bool( $value ) ? ( $value ? 'true' : 'false' ) : gettype( $value ) ),
+				array( 'status' => 400 )
+			);
+		}
+		if ( is_int( $value ) ) {
+			if ( $value < 0 ) {
+				return new WP_Error( 'bt_mcp_bad_id', sprintf( 'Argument "%s" must not be negative.', $key ), array( 'status' => 400 ) );
+			}
+			return false;
+		}
+		if ( is_string( $value ) ) {
+			$trim = trim( $value );
+			if ( '' === $trim || ctype_digit( $trim ) || ! is_numeric( $trim ) ) {
+				// Empty, clean digits, or non-numeric (slugs, widget/template
+				// IDs): handlers apply their own missing/404 paths as before.
+				return false;
+			}
+			return new WP_Error(
+				'bt_mcp_bad_id',
+				sprintf( 'Argument "%s" must be a whole ID; "%s" is not one.', $key, $trim ),
+				array( 'status' => 400 )
+			);
+		}
+		return new WP_Error( 'bt_mcp_bad_id', sprintf( 'Argument "%s" must be a whole ID.', $key ), array( 'status' => 400 ) );
+	}
+}

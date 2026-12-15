@@ -1,0 +1,506 @@
+<?php
+/**
+ * BT-MCP admin: settings (connecting user pin) + preflight diagnostics +
+ * audit tail. No vendor-style onboarding wizard — personal v1, one user.
+ *
+ * @package BT_MCP
+ * @license GPL-2.0-or-later
+ */
+
+if ( ! defined( 'ABSPATH' ) ) {
+	exit;
+}
+
+class BT_MCP_Admin {
+
+	public static function init() {
+		add_action( 'admin_menu', array( __CLASS__, 'menu' ) );
+		add_action( 'admin_init', array( __CLASS__, 'save' ) );
+	}
+
+	public static function menu() {
+		add_options_page( 'BT-MCP', 'BT-MCP', 'manage_options', 'bt-mcp', array( __CLASS__, 'page' ) );
+	}
+
+	/**
+	 * Save the pins (Opus M-3 / C-1). Every field is validated before any
+	 * option is written, so a bad submission changes nothing; every attempt,
+	 * accepted or refused, leaves an audit row.
+	 */
+	public static function save() {
+		if ( isset( $_POST['bt_mcp_preset_assign'] ) && current_user_can( 'manage_options' ) ) {
+			check_admin_referer( 'bt_mcp_preset_assign' );
+			// phpcs:disable WordPress.Security.NonceVerification.Missing -- verified by check_admin_referer() above.
+			$raw_user = isset( $_POST['bt_mcp_preset_user'] ) ? trim( (string) wp_unslash( $_POST['bt_mcp_preset_user'] ) ) : '';
+			$preset   = isset( $_POST['bt_mcp_preset'] ) ? sanitize_key( wp_unslash( $_POST['bt_mcp_preset'] ) ) : '';
+			$confirm  = ! empty( $_POST['bt_mcp_preset_confirm'] );
+			// phpcs:enable WordPress.Security.NonceVerification.Missing
+			$result = self::apply_preset_assign( preg_match( '/^\d+$/', $raw_user ) ? absint( $raw_user ) : 0, $preset, $confirm );
+			if ( is_wp_error( $result ) ) {
+				add_settings_error( 'bt_mcp', $result->get_error_code(), 'Preset NOT assigned: ' . $result->get_error_message(), 'error' );
+				return;
+			}
+			add_settings_error( 'bt_mcp', 'saved', 'Preset assigned: user ' . (int) $result['user_id'] . ' seats as ' . $result['preset'] . ' (seat ' . (int) $result['id'] . ').', 'success' );
+			return;
+		}
+		if ( isset( $_POST['bt_mcp_preset_revoke'] ) && current_user_can( 'manage_options' ) ) {
+			check_admin_referer( 'bt_mcp_preset_revoke' );
+			// phpcs:disable WordPress.Security.NonceVerification.Missing -- verified by check_admin_referer() above.
+			$raw_id  = isset( $_POST['bt_mcp_preset_seat'] ) ? trim( (string) wp_unslash( $_POST['bt_mcp_preset_seat'] ) ) : '';
+			$confirm = ! empty( $_POST['bt_mcp_preset_revoke_confirm'] );
+			// phpcs:enable WordPress.Security.NonceVerification.Missing
+			$result = BT_MCP_Presets::revoke( preg_match( '/^\d+$/', $raw_id ) ? absint( $raw_id ) : 0, $confirm );
+			if ( is_wp_error( $result ) ) {
+				add_settings_error( 'bt_mcp', $result->get_error_code(), 'Seat NOT revoked: ' . $result->get_error_message(), 'error' );
+				return;
+			}
+			add_settings_error( 'bt_mcp', 'saved', 'Seat revoked.', 'success' );
+			return;
+		}
+		if ( isset( $_POST['bt_mcp_save_bridge'] ) && current_user_can( 'manage_options' ) ) {
+			check_admin_referer( 'bt_mcp_save_bridge' );
+			// phpcs:ignore WordPress.Security.NonceVerification.Missing -- verified by check_admin_referer() above.
+			$result = self::apply_bridge( ! empty( $_POST['bt_mcp_abilities_bridge'] ) );
+			if ( is_wp_error( $result ) ) {
+				add_settings_error( 'bt_mcp', $result->get_error_code(), 'Abilities bridge NOT saved: ' . $result->get_error_message(), 'error' );
+				return;
+			}
+			add_settings_error( 'bt_mcp', 'saved', 'Abilities bridge saved.', 'success' );
+			return;
+		}
+		if ( isset( $_POST['bt_mcp_save_mode'] ) && current_user_can( 'manage_options' ) ) {
+			check_admin_referer( 'bt_mcp_save_mode' );
+			// phpcs:disable WordPress.Security.NonceVerification.Missing -- verified by check_admin_referer() above.
+			$mode   = isset( $_POST['bt_mcp_mode'] ) ? sanitize_key( wp_unslash( $_POST['bt_mcp_mode'] ) ) : '';
+			$window = isset( $_POST['bt_mcp_snapshot_before_update'] ) ? trim( (string) wp_unslash( $_POST['bt_mcp_snapshot_before_update'] ) ) : '0';
+			$yolo   = ! empty( $_POST['bt_mcp_yolo_confirm'] );
+			$expiry = isset( $_POST['bt_mcp_queue_expiry_hours'] ) ? trim( (string) wp_unslash( $_POST['bt_mcp_queue_expiry_hours'] ) ) : null;
+			$full   = ! empty( $_POST['bt_mcp_admin_autonomy'] );
+			// phpcs:enable WordPress.Security.NonceVerification.Missing
+			$result = self::apply_mode( $mode, $window, $yolo, $expiry, $full );
+			if ( is_wp_error( $result ) ) {
+				add_settings_error( 'bt_mcp', $result->get_error_code(), 'BT-MCP mode NOT saved: ' . $result->get_error_message(), 'error' );
+				return;
+			}
+			add_settings_error( 'bt_mcp', 'saved', 'BT-MCP mode saved.', 'success' );
+			return;
+		}
+		if ( ! isset( $_POST['bt_mcp_save'] ) || ! current_user_can( 'manage_options' ) ) {
+			return;
+		}
+		check_admin_referer( 'bt_mcp_save' );
+		// phpcs:disable WordPress.Security.NonceVerification.Missing -- verified by check_admin_referer() above.
+		// absint( wp_unslash() ), but only for a plain digit string: absint() would
+		// silently turn "-3" into user 3 and "5abc" into user 5.
+		$id_field   = static function ( $key ) {
+			$raw = isset( $_POST[ $key ] ) ? trim( (string) wp_unslash( $_POST[ $key ] ) ) : '';
+			return preg_match( '/^\d+$/', $raw ) ? absint( $raw ) : 0;
+		};
+		$connecting = $id_field( 'bt_mcp_connecting_user' );
+		$admin      = isset( $_POST['bt_mcp_admin_user'] ) ? $id_field( 'bt_mcp_admin_user' ) : $connecting;
+		$uuid       = isset( $_POST['bt_mcp_app_password_uuid'] ) ? sanitize_text_field( wp_unslash( $_POST['bt_mcp_app_password_uuid'] ) ) : '';
+		// phpcs:enable WordPress.Security.NonceVerification.Missing
+		$result = self::apply_pins( $connecting, $admin, $uuid );
+		if ( is_wp_error( $result ) ) {
+			add_settings_error( 'bt_mcp', $result->get_error_code(), 'BT-MCP settings NOT saved: ' . $result->get_error_message(), 'error' );
+			return;
+		}
+		add_settings_error( 'bt_mcp', 'saved', 'BT-MCP settings saved.', 'success' );
+	}
+
+	/**
+	 * Validate the three pins together.
+	 *
+	 * - connecting user: an existing account (any role; Phase 1 pins a stock Editor).
+	 * - admin user (dangerous tools): an existing account holding manage_options.
+	 * - app-password UUID: empty (any of the connecting user's Application
+	 *   Passwords) or the UUID of one Application Password that belongs to the
+	 *   connecting user.
+	 *
+	 * @param int    $connecting Connecting user ID.
+	 * @param int    $admin      Admin user ID.
+	 * @param string $uuid       Application Password UUID or ''.
+	 * @return array|WP_Error Normalised array( connecting, admin, uuid ).
+	 */
+	public static function validate_pins( $connecting, $admin, $uuid ) {
+		$connecting = absint( $connecting );
+		$admin      = absint( $admin );
+		$uuid       = strtolower( trim( (string) $uuid ) );
+		if ( $connecting <= 0 || ! get_userdata( $connecting ) ) {
+			return new WP_Error( 'bt_mcp_bad_connecting_user', 'The connecting user ID is not an existing account.' );
+		}
+		if ( $admin <= 0 || ! get_userdata( $admin ) ) {
+			return new WP_Error( 'bt_mcp_bad_admin_user', 'The admin user ID is not an existing account.' );
+		}
+		if ( ! user_can( $admin, 'manage_options' ) ) {
+			return new WP_Error( 'bt_mcp_admin_lacks_cap', 'The admin user (dangerous tools) must hold manage_options.' );
+		}
+		if ( '' !== $uuid ) {
+			$is_uuid = function_exists( 'wp_is_uuid' ) ? wp_is_uuid( $uuid ) : (bool) preg_match( '/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/', $uuid );
+			if ( ! $is_uuid ) {
+				return new WP_Error( 'bt_mcp_bad_app_password_uuid', 'The Application Password UUID is not a UUID.' );
+			}
+			if ( ! class_exists( 'WP_Application_Passwords' ) || null === WP_Application_Passwords::get_user_application_password( $connecting, $uuid ) ) {
+				return new WP_Error( 'bt_mcp_bad_app_password_uuid', 'That Application Password UUID does not belong to the connecting user.' );
+			}
+		}
+		return array(
+			'connecting' => $connecting,
+			'admin'      => $admin,
+			'uuid'       => $uuid,
+		);
+	}
+
+	/**
+	 * Validate, write and audit the pins. Nothing is written on refusal.
+	 *
+	 * @param int    $connecting Connecting user ID.
+	 * @param int    $admin      Admin user ID.
+	 * @param string $uuid       Application Password UUID or ''.
+	 * @return true|WP_Error
+	 */
+	public static function apply_pins( $connecting, $admin, $uuid ) {
+		$pins = self::validate_pins( $connecting, $admin, $uuid );
+		$args = array( 'user_id' => absint( $connecting ) );
+		if ( is_wp_error( $pins ) ) {
+			BT_MCP_Audit::log( 'bt-mcp/admin-pin', $args, 'denied', $pins->get_error_code() . ' connecting=' . absint( $connecting ) . ' admin=' . absint( $admin ) );
+			return $pins;
+		}
+		$old_connecting = (int) get_option( 'bt_mcp_connecting_user', 0 );
+		$old_admin      = (int) get_option( 'bt_mcp_admin_user', 0 );
+		$old_uuid       = (string) get_option( 'bt_mcp_app_password_uuid', '' );
+		update_option( 'bt_mcp_connecting_user', $pins['connecting'] );
+		update_option( 'bt_mcp_admin_user', $pins['admin'] );
+		if ( '' === $pins['uuid'] ) {
+			delete_option( 'bt_mcp_app_password_uuid' );
+		} else {
+			update_option( 'bt_mcp_app_password_uuid', $pins['uuid'] );
+		}
+		$detail = sprintf(
+			'connecting %d->%d admin %d->%d uuid %s->%s',
+			$old_connecting,
+			$pins['connecting'],
+			$old_admin,
+			$pins['admin'],
+			'' === $old_uuid ? 'any' : substr( $old_uuid, 0, 8 ),
+			'' === $pins['uuid'] ? 'any' : substr( $pins['uuid'], 0, 8 )
+		);
+		BT_MCP_Audit::log( 'bt-mcp/admin-pin', $args, 'ok', $detail );
+		return true;
+	}
+
+	/**
+	 * Assign a preset seat from validated fields (Presets Spec D3).
+	 *
+	 * Thin wrapper over BT_MCP_Presets::mint() so the harness can exercise
+	 * the are-you-sure path without admin nonces. The mint itself audits
+	 * every attempt.
+	 *
+	 * @param int    $user_id User to seat.
+	 * @param string $preset  Template id.
+	 * @param bool   $confirm Explicit are-you-sure confirmation.
+	 * @return array|WP_Error
+	 */
+	public static function apply_preset_assign( $user_id, $preset, $confirm ) {
+		return BT_MCP_Presets::mint( (int) $user_id, (string) $preset, true === $confirm );
+	}
+
+	/**
+	 * Write and audit the Abilities bridge kill switch (option
+	 * bt_mcp_abilities_bridge, '1' on / '0' off; missing means on). Read back
+	 * before it reports success.
+	 *
+	 * @param bool $on Bridge on.
+	 * @return true|WP_Error
+	 */
+	public static function apply_bridge( $on ) {
+		$value = $on ? '1' : '0';
+		$old   = (string) get_option( 'bt_mcp_abilities_bridge', '1' );
+		update_option( 'bt_mcp_abilities_bridge', $value, false );
+		$ok = (string) get_option( 'bt_mcp_abilities_bridge', '' ) === $value;
+		BT_MCP_Audit::log( 'bt-mcp/admin-bridge', array( 'key' => 'bt_mcp_abilities_bridge' ), $ok ? 'ok' : 'error', sprintf( 'abilities bridge %s->%s%s', $old, $value, $ok ? '' : ' read-back mismatch' ) );
+		return $ok ? true : new WP_Error( 'bt_mcp_write_mismatch', 'The bridge switch did not read back as written.' );
+	}
+
+	/**
+	 * Validate, write and audit the autonomy mode (Smart Mode spec section 3:
+	 * Safe / Smart (default) / YOLO opt-in), the before-update snapshot window
+	 * and the queue expiry. YOLO needs the confirm box and writes the ack
+	 * (user id + time); leaving YOLO clears it. Nothing is written on refusal;
+	 * every attempt leaves an audit row.
+	 *
+	 * @param string     $mode         'safe', 'smart' or 'yolo'.
+	 * @param string|int $window       Minutes, 0-1440 (0 = gate off; Smart then uses 1440).
+	 * @param bool       $yolo_confirm The YOLO confirm box.
+	 * @param string|int $expiry       Queue expiry hours, 12-168 (null = unchanged).
+	 * @param bool|null  $autonomy     Full autonomy for the designated admin (null = unchanged).
+	 * @return true|WP_Error
+	 */
+	public static function apply_mode( $mode, $window, $yolo_confirm = false, $expiry = null, $autonomy = null ) {
+		$mode   = strtolower( trim( (string) $mode ) );
+		$window = trim( (string) $window );
+		$args   = array( 'key' => 'bt_mcp_mode' );
+		$expiry = null === $expiry ? null : trim( (string) $expiry );
+		if ( BT_MCP_Capabilities::mode_locked() ) {
+			$error = new WP_Error( 'bt_mcp_mode_locked', 'The mode is pinned by the BT_MCP_MODE constant in wp-config.php.' );
+		} elseif ( ! in_array( $mode, array( 'safe', 'smart', 'yolo' ), true ) ) {
+			$error = new WP_Error( 'bt_mcp_bad_mode', 'Mode must be safe, smart or yolo.' );
+		} elseif ( 'yolo' === $mode && true !== $yolo_confirm ) {
+			$error = new WP_Error( 'bt_mcp_yolo_confirm', 'YOLO needs the confirm box: destructive calls run without approval. Before-state and audit stay on.' );
+		} elseif ( ! preg_match( '/^\d{1,4}$/', $window ) || (int) $window > 1440 ) {
+			$error = new WP_Error( 'bt_mcp_bad_window', 'The before-update snapshot window must be 0-1440 minutes.' );
+		} elseif ( null !== $expiry && ( ! preg_match( '/^\d{1,3}$/', $expiry ) || (int) $expiry < BT_MCP_Queue::MIN_HOURS || (int) $expiry > BT_MCP_Queue::MAX_HOURS ) ) {
+			$error = new WP_Error( 'bt_mcp_bad_expiry', 'Queue expiry must be 12-168 hours.' );
+		}
+		if ( isset( $error ) ) {
+			BT_MCP_Audit::log( 'bt-mcp/admin-mode', $args, 'denied', $error->get_error_code() );
+			return $error;
+		}
+		$old_mode   = BT_MCP_Capabilities::mode();
+		$old_window = (int) get_option( 'bt_mcp_snapshot_before_update', 0 );
+		$ack        = array();
+		if ( 'yolo' === $mode ) {
+			$ack = array(
+				'user_id' => (int) get_current_user_id(),
+				'time'    => time(),
+			);
+			update_option( 'bt_mcp_yolo_ack', $ack, false );
+		} else {
+			delete_option( 'bt_mcp_yolo_ack' );
+		}
+		update_option( 'bt_mcp_mode', $mode );
+		update_option( 'bt_mcp_snapshot_before_update', (int) $window );
+		if ( null !== $expiry ) {
+			update_option( BT_MCP_Queue::EXPIRY_OPTION, (int) $expiry, false );
+		}
+		if ( null !== $autonomy ) {
+			update_option( 'bt_mcp_admin_autonomy', $autonomy ? '1' : '0', false );
+		}
+		$ok = get_option( 'bt_mcp_mode' ) === $mode
+			&& (int) get_option( 'bt_mcp_snapshot_before_update' ) === (int) $window
+			&& ( null === $expiry || (int) get_option( BT_MCP_Queue::EXPIRY_OPTION ) === (int) $expiry )
+			&& ( null === $autonomy || ( $autonomy ? '1' : '0' ) === (string) get_option( 'bt_mcp_admin_autonomy', '0' ) )
+			&& ( 'yolo' === $mode ? get_option( 'bt_mcp_yolo_ack' ) === $ack : false === get_option( 'bt_mcp_yolo_ack', false ) )
+			&& BT_MCP_Capabilities::mode() === $mode;
+		BT_MCP_Audit::log( 'bt-mcp/admin-mode', $args, $ok ? 'ok' : 'error', sprintf( 'mode %s->%s window %d->%d autonomy %s%s', $old_mode, $mode, $old_window, (int) $window, null === $autonomy ? 'unchanged' : ( $autonomy ? 'on' : 'off' ), $ok ? '' : ' read-back mismatch' ) );
+		return $ok ? true : new WP_Error( 'bt_mcp_write_mismatch', 'The saved mode did not read back as written.' );
+	}
+
+	/**
+	 * Snapshot provider card: what is active, and a quiet recommendation when
+	 * no full-snapshot provider is present. Never a notice, never a nag.
+	 *
+	 * @return array title, body (plain text).
+	 */
+	public static function snapshot_card() {
+		if ( ! function_exists( 'bt_mcp_snapshot_provider' ) ) {
+			require_once BT_MCP_DIR . 'includes/tools/class-bt-mcp-handlers-snapshots.php';
+		}
+		$provider = bt_mcp_snapshot_provider();
+		$features = $provider->features();
+		if ( ! empty( $features['full_snapshots'] ) ) {
+			return array(
+				'title' => 'Snapshots: ' . $provider->id(),
+				'body'  => 'Full-site snapshots are available: wp_list_snapshots, wp_get_snapshot, wp_create_snapshot and wp_restore_snapshot (headless, with a pre-restore snapshot and automatic rollback).',
+			);
+		}
+		return array(
+			'title' => 'Snapshots: recommended',
+			'body'  => 'Updates already work: WordPress keeps its own rollback copy of a plugin or theme while updating it. For full-site snapshots and one-call restore, install UpdraftPlus (free); BT-MCP detects it automatically.',
+		);
+	}
+
+	/**
+	 * Preflight checks (Royal Authorization_Header_Notice idiom, Easy
+	 * diagnostics idiom): auth-header passthrough, adapter presence,
+	 * well-known conflicts, Abilities API.
+	 *
+	 * @return array Label => array( ok bool, note string ).
+	 */
+	public static function preflight() {
+		$checks = array();
+
+		$auth = '';
+		if ( ! empty( $_SERVER['HTTP_AUTHORIZATION'] ) ) {
+			$auth = (string) $_SERVER['HTTP_AUTHORIZATION'];
+		} elseif ( ! empty( $_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ) ) {
+			$auth = (string) $_SERVER['REDIRECT_HTTP_AUTHORIZATION'];
+		} elseif ( function_exists( 'apache_request_headers' ) ) {
+			$h = apache_request_headers();
+			foreach ( $h as $k => $v ) {
+				if ( 'authorization' === strtolower( (string) $k ) ) {
+					$auth = (string) $v;
+					break;
+				}
+			}
+		}
+		$checks['auth_header'] = array(
+			// On an admin page load there is no Authorization header; the
+			// check passes when the server does NOT strip it, detected via
+			// the REDIRECT_ fallback existing or mod_rewrite env present.
+			'ok'   => true,
+			'note' => '' !== $auth ? 'Authorization header reaches PHP.' : 'No header on this request (normal for admin loads). Verify with a REST call using an Application Password; if 401s occur, add RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}] (see Royal Admin/Authorization_Header_Notice).',
+		);
+
+		$checks['adapter'] = array(
+			'ok'   => class_exists( 'WP\\MCP\\Core\\McpAdapter' ),
+			'note' => class_exists( 'WP\\MCP\\Core\\McpAdapter' ) ? 'mcp-adapter present.' : 'mcp-adapter NOT active — no server, so BT-MCP is unreachable (abilities are registered but not public).',
+		);
+		$checks['abilities'] = array(
+			'ok'   => function_exists( 'wp_register_ability' ),
+			'note' => function_exists( 'wp_register_ability' ) ? 'Abilities API present.' : 'wp_register_ability() missing — upgrade WordPress.',
+		);
+
+		global $wp_rewrite;
+		$well_known = false;
+		if ( $wp_rewrite instanceof WP_Rewrite ) {
+			foreach ( (array) $wp_rewrite->extra_rules_top as $rule => $target ) {
+				if ( false !== strpos( (string) $rule, '.well-known' ) ) {
+					$well_known = true;
+					break;
+				}
+			}
+		}
+		$checks['well_known'] = array(
+			'ok'   => ! $well_known,
+			'note' => $well_known ? 'Something claims /.well-known rewrite rules (likely Royal/Easy OAuth) — deactivate vendors on this site.' : 'No /.well-known rewrite claims detected. BT-MCP registers none.',
+		);
+
+		$pinned = (int) get_option( 'bt_mcp_connecting_user', 0 );
+		$u      = $pinned ? get_user_by( 'id', $pinned ) : false;
+		$checks['connecting_user'] = array(
+			'ok'   => (bool) $u,
+			'note' => $u ? 'Pinned to ' . $u->user_login . ' (ID ' . $u->ID . ').' : 'No connecting user pinned — set one below.',
+		);
+		$checks['app_password_pin'] = array(
+			'ok'   => true,
+			'note' => '' !== (string) get_option( 'bt_mcp_app_password_uuid', '' ) ? 'Pinned to one Application Password UUID.' : 'Any Application Password of the connecting user is accepted (optionally pin one UUID below). Cookie sessions and OAuth tokens are always refused.',
+		);
+
+		// M-2: the server must exist on its own route. rest_get_server()
+		// fires rest_api_init, which runs mcp_adapter_init and our create_server().
+		$route_ok = false;
+		if ( function_exists( 'rest_get_server' ) ) {
+			$routes   = rest_get_server()->get_routes();
+			$route_ok = isset( $routes[ '/' . BT_MCP_Server::ROUTE_NAMESPACE . '/' . BT_MCP_Server::ROUTE ] );
+		}
+		$status               = BT_MCP_Server::server_status();
+		$checks['own_server'] = array(
+			'ok'   => $route_ok,
+			'note' => $route_ok ? 'Route /wp-json/bt-mcp/mcp is registered.' : 'Route /wp-json/bt-mcp/mcp is NOT registered (create_server: ' . ( is_string( $status ) ? $status : 'not run' ) . ').',
+		);
+		return $checks;
+	}
+
+	public static function page() {
+		if ( ! current_user_can( 'manage_options' ) ) {
+			return;
+		}
+		settings_errors( 'bt_mcp' );
+		$checks  = self::preflight();
+		$pinned    = (int) get_option( 'bt_mcp_connecting_user', 0 );
+		$admin_pin = (int) get_option( 'bt_mcp_admin_user', 0 );
+		$uuid_pin  = (string) get_option( 'bt_mcp_app_password_uuid', '' );
+		$catalog   = bt_mcp_get_tool_catalog();
+		$total   = count( $catalog );
+		$dz      = 0;
+		foreach ( $catalog as $def ) {
+			if ( ! empty( $def['dangerous'] ) ) {
+				++$dz;
+			}
+		}
+		$ported = count( BT_MCP_Registry::handler_map() );
+		?>
+		<div class="wrap">
+			<h1>Second Shift MCP</h1>
+			<p>Route: <code>/wp-json/bt-mcp/mcp</code> (Application Passwords only). Wire surface: <strong>3 meta tools</strong> (<code>bt-mcp/search-tools</code>, <code>bt-mcp/get-tool-info</code>, <code>bt-mcp/execute-tool</code>).
+			Catalog: <strong><?php echo esc_html( (string) $total ); ?></strong> tools, <strong><?php echo esc_html( (string) $dz ); ?></strong> dangerous (admin-gated + audited), <strong><?php echo esc_html( (string) $ported ); ?></strong> handlers ported.</p>
+			<h2>Preflight</h2>
+			<table class="widefat striped"><tbody>
+			<?php foreach ( $checks as $label => $c ) : ?>
+				<tr><td><strong><?php echo esc_html( $label ); ?></strong></td>
+				<td><?php echo $c['ok'] ? 'OK' : '<strong>ATTENTION</strong>'; ?></td>
+				<td><?php echo esc_html( $c['note'] ); ?></td></tr>
+			<?php endforeach; ?>
+			</tbody></table>
+			<h2>Pins</h2>
+			<form method="post">
+				<?php wp_nonce_field( 'bt_mcp_save' ); ?>
+				<p><label>Connecting user ID (the only account this server accepts):
+				<input type="number" name="bt_mcp_connecting_user" value="<?php echo esc_attr( (string) $pinned ); ?>" min="1" /></label></p>
+				<p><label>Admin user ID (the only account allowed dangerous tools; must hold manage_options):
+				<input type="number" name="bt_mcp_admin_user" value="<?php echo esc_attr( (string) $admin_pin ); ?>" min="1" /></label></p>
+				<p><label>Application Password UUID (optional; empty = any Application Password of the connecting user):
+				<input type="text" name="bt_mcp_app_password_uuid" value="<?php echo esc_attr( $uuid_pin ); ?>" size="40" /></label></p>
+				<p><input type="submit" name="bt_mcp_save" class="button button-primary" value="Save" /></p>
+			</form>
+			<h2>Mode</h2>
+			<form method="post">
+				<?php wp_nonce_field( 'bt_mcp_save_mode' ); ?>
+				<?php $bt_mcp_locked = BT_MCP_Capabilities::mode_locked(); $bt_mcp_mode = BT_MCP_Capabilities::mode(); ?>
+				<?php if ( $bt_mcp_locked ) : ?><p><strong>The mode is pinned by BT_MCP_MODE in wp-config.php.</strong></p><?php endif; ?>
+				<p><label><input type="radio" name="bt_mcp_mode" value="smart" <?php checked( 'smart', $bt_mcp_mode ); ?> <?php disabled( $bt_mcp_locked ); ?> /> Smart (default): everything runs except truly destructive calls, which park for your morning approval.</label><br />
+				<label><input type="radio" name="bt_mcp_mode" value="safe" <?php checked( 'safe', $bt_mcp_mode ); ?> <?php disabled( $bt_mcp_locked ); ?> /> Safe: every dangerous call, and every call Smart would park, asks for approval first.</label><br />
+				<label><input type="radio" name="bt_mcp_mode" value="yolo" <?php checked( 'yolo', $bt_mcp_mode ); ?> <?php disabled( $bt_mcp_locked ); ?> /> YOLO (opt-in): nothing parks.</label>
+				<label><input type="checkbox" name="bt_mcp_yolo_confirm" value="1" <?php disabled( $bt_mcp_locked ); ?> /> Destructive calls run without approval. Before-state and audit stay on.</label></p>
+				<p><label><input type="checkbox" name="bt_mcp_admin_autonomy" value="1" <?php checked( BT_MCP_Capabilities::admin_autonomy() ); ?> /> Full autonomy for the designated admin: nothing parks for that one account, in any mode — not even destructive calls or a snippet that writes options. Audit and undo still record every call. Off by default; every other account keeps the gates above.</label></p>
+				<p>The audit log and the before-state ledger record every write in every mode.</p>
+				<p><label>Parked calls expire after (hours, 12-168):
+				<input type="number" name="bt_mcp_queue_expiry_hours" value="<?php echo esc_attr( (string) BT_MCP_Queue::expiry_hours() ); ?>" min="12" max="168" /></label></p>
+				<p><label>Before-update snapshot window in minutes (0 = off; Smart then uses 1440): plugin and theme updates wait for a finished snapshot this recent.
+				<input type="number" name="bt_mcp_snapshot_before_update" value="<?php echo esc_attr( (string) (int) get_option( 'bt_mcp_snapshot_before_update', 0 ) ); ?>" min="0" max="1440" /></label></p>
+				<p><input type="submit" name="bt_mcp_save_mode" class="button" value="Save mode" /></p>
+			</form>
+			<h2>Abilities bridge</h2>
+			<form method="post">
+				<?php wp_nonce_field( 'bt_mcp_save_bridge' ); ?>
+				<p><label><input type="checkbox" name="bt_mcp_abilities_bridge" value="1" <?php checked( '0' !== (string) get_option( 'bt_mcp_abilities_bridge', '1' ) ); ?> /> On: abilities other plugins register with WordPress can be listed and run through wp_list_abilities, wp_get_ability and wp_run_ability. Each ability's own permission check always applies. Destructive and unannotated abilities need the admin user and your approval in Smart and Safe.</label></p>
+				<p><input type="submit" name="bt_mcp_save_bridge" class="button" value="Save bridge" /></p>
+			</form>
+			<h2>Access presets (free)</h2>
+			<p>Every user gets everything their WordPress role allows — presets only name the seat, they never widen access. Templates mirror roles: <code>admin</code>, <code>editor</code>, <code>author</code>, <code>contributor</code>, <code>subscriber</code>. Any account with <code>manage_options</code> may assign, with the are-you-sure box ticked; revoking a seat always needs the box too.</p>
+			<table class="widefat striped">
+				<thead><tr><th>Seat</th><th>User</th><th>Preset</th><th>Created by</th><th>Created</th><th></th></tr></thead><tbody>
+				<?php foreach ( BT_MCP_Presets::list_seats() as $seat ) : ?>
+					<tr><td><?php echo esc_html( (string) $seat['id'] ); ?></td>
+					<td><?php echo esc_html( (string) $seat['user_id'] ); ?></td>
+					<td><?php echo esc_html( (string) $seat['preset'] ); ?></td>
+					<td><?php echo esc_html( (string) $seat['created_by'] ); ?></td>
+					<td><?php echo esc_html( (string) $seat['created_at'] ); ?></td>
+					<td><form method="post" style="display:inline">
+						<?php wp_nonce_field( 'bt_mcp_preset_revoke' ); ?>
+						<input type="hidden" name="bt_mcp_preset_seat" value="<?php echo esc_attr( (string) $seat['id'] ); ?>" />
+						<label><input type="checkbox" name="bt_mcp_preset_revoke_confirm" value="1" /> are-you-sure</label>
+						<input type="submit" name="bt_mcp_preset_revoke" class="button" value="Revoke" />
+					</form></td></tr>
+				<?php endforeach; ?>
+				</tbody></table>
+			<form method="post">
+				<?php wp_nonce_field( 'bt_mcp_preset_assign' ); ?>
+				<p><label>User ID: <input type="number" name="bt_mcp_preset_user" min="1" /></label>
+				<label>Preset: <select name="bt_mcp_preset">
+					<?php foreach ( BT_MCP_Presets::preset_ids() as $bt_mcp_preset ) : ?>
+						<option value="<?php echo esc_attr( $bt_mcp_preset ); ?>"><?php echo esc_html( $bt_mcp_preset ); ?></option>
+					<?php endforeach; ?>
+				</select></label>
+				<label><input type="checkbox" name="bt_mcp_preset_confirm" value="1" /> are-you-sure: I want to seat this user</label></p>
+				<p><input type="submit" name="bt_mcp_preset_assign" class="button" value="Assign preset" /></p>
+			</form>
+			<?php $card = self::snapshot_card(); ?>
+			<div class="card"><h2><?php echo esc_html( $card['title'] ); ?></h2><p><?php echo esc_html( $card['body'] ); ?></p></div>
+			<h2>Recent audit (latest 20)</h2>
+			<table class="widefat striped">
+			<thead><tr><th>Time</th><th>User</th><th>Tool</th><th>Target</th><th>Result</th><th>Detail</th></tr></thead><tbody>
+			<?php foreach ( BT_MCP_Audit::recent( 20 ) as $row ) : ?>
+				<tr><td><?php echo esc_html( (string) $row['logged_at'] ); ?></td>
+				<td><?php echo esc_html( (string) $row['user_id'] ); ?></td>
+				<td><?php echo esc_html( (string) $row['tool_name'] ); ?></td>
+				<td><?php echo esc_html( isset( $row['target'] ) ? (string) $row['target'] : '' ); ?></td>
+				<td><?php echo esc_html( (string) $row['result'] ); ?></td>
+				<td><?php echo esc_html( (string) $row['detail'] ); ?></td></tr>
+			<?php endforeach; ?>
+			</tbody></table>
+		</div>
+		<?php
+	}
+}

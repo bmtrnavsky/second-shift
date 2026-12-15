@@ -1,0 +1,12 @@
+.env
+.dev.vars
+*.pem
+*.key
+credentials.json
+secrets.json
+.cloudflare/
+node_modules/
+.site-backups/
+*.log
+*.zip
+*.sha256

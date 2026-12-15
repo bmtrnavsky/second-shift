@@ -1,0 +1,85 @@
+# Changelog
+
+## 1.0.0 — first public release (2026-12-15)
+
+- Public release as Second Shift MCP, from the live 0.2.1 plugin code (176-tool
+  catalog behind 3 wire tools), on fresh repository history.
+- Server instructions and the search-tools description now advertise the
+  176-tool catalog instead of the stale 165-tool string.
+- `wp_update_seo_meta`: Rank Math field writes now require `edit_post` plus
+  `rank_math_onpage_general` and bypass core's protected-meta check, because
+  Rank Math marks every `rank_math_*` key protected.
+- Test harness plugin paths resolve relative to the checkout; added
+  `phpwasm/run-full-suite.sh`; the mustfix adapter check skips with a notice
+  unless `BT_MCP_ADAPTER_SITE` points at a local adapter copy.
+- README rewritten; GPL-2.0 license file added at the root; attribution ledger
+  extended for the post-B9 modules (snapshots, snippets, smart mode, abilities,
+  Blocksy/Spectra, Rank Math globals, LiteSpeed config, author social).
+
+## 0.2.1 — Rank Math schema fixes (2026-11-19)
+
+- `wp_update_rankmath_globals` can now turn Rank Math's default schema off per
+  post type. Four new writable keys: `pt_page_default_rich_snippet`,
+  `pt_post_default_rich_snippet` (Rank Math enum, including `off`), and
+  `pt_page_default_article_type` / `pt_post_default_article_type` (`Article`,
+  `BlogPosting`, `NewsArticle`, exact case). Page and post only — `pt_product_*`
+  and other CPT wildcards stay refused. Setting the page pair to `off` drops the
+  `#richSnippet` BlogPosting node from the static front page while the post pair
+  keeps its article schema.
+- `social_additional_profiles` is written the way Rank Math stores it: a
+  newline-separated string of URLs in its textarea, not a `{network,url}` array.
+  The read path returns that string byte-for-byte and also a parsed `profiles`
+  list; legacy array values are still accepted and normalized on write.
+- Network detection now maps the host (`x.com`, `www.x.com`, `twitter.com`)
+  instead of guessing from the whole string, via one shared
+  `bt_mcp_social_network_for_host()` helper. Lookalike hosts (`xx.com`,
+  `x.com.evil.test`) are refused. Bare-URL profiles that Rank Math used to
+  reject now save.
+- New tools (2, catalog 174 -> 176): `wp_get_author_social` /
+  `wp_update_author_social` — read and write the author profile's social
+  fields. Twitter/X URLs normalize to a bare handle (`bmtrnavsky`, `@` removed,
+  double-prefixed shapes repaired); the other networks store URLs. Dry-run by
+  default, dangerous + owner approval on apply, undo token back to the exact
+  pre-write shape, secret-shaped values masked.
+- Test harness: new `rankmath-globals-runner.js` (118 passes) and
+  `author-social-runner.js` (117 passes), catalog counts moved to 176, and the
+  undo helper gained a normalized-write restore path.
+
+## 0.2.0 — envelope fix plus globals (2026-11-18)
+
+- `bt-mcp/execute-tool` accepts the three shapes clients actually send:
+  `arguments` as an object, `arguments` as a JSON object string, or the tool
+  arguments flat at the top level (`{"name":"wp_get_seo_meta","post_id":14}`).
+  A key sent in both places with different values is refused by name. Fixes the
+  false "post_id is required" / "scope is required" errors that came from an
+  empty `arguments` array, not from the caller's args.
+- Argument aliases: `wp_get_post_meta` (and every post tool sharing
+  `bt_mcp_posts_id`) accepts `id`, `post`, `postId`, `page_id`, `object_id`;
+  `wp_get_plugin_settings` accepts `plugin`, `plugin_file`, `plugin_name`,
+  `plugin_dir`, and `dir/plugin.php` paths; `wp_clear_cache` accepts
+  `type`/`cache_type` for `scope`, `all`/`everything`/`full` for `site`, and
+  single `url`/`post_id`/`ids` values.
+- New tools (4, catalog 170 -> 174):
+  - `wp_get_rankmath_globals` / `wp_update_rankmath_globals` — allowlisted
+    Rank Math Titles & Meta values (separator, homepage and archive titles,
+    social URLs, schema knowledge-graph defaults); dry_run by default,
+    dangerous + owner approval on apply, audit row, secret-shaped values
+    masked, read-back with restore on mismatch.
+  - `wp_get_litespeed_config` / `wp_update_litespeed_config` — allowlisted
+    LiteSpeed Cache settings through `Conf::update_confs()`; same guardrails,
+    CDN/QUIC.cloud/object-cache credentials excluded.
+- Test harness catalog counts updated to 174; the two new handler files are in
+  the `b9-runner.js` source list (and therefore in the generated
+  `combined.php`).
+
+## 0.1.0 — staging proven (2026-10-26)
+
+- Full 151-tool catalog, lazy 3-tool wire on own route `/wp-json/bt-mcp/mcp`.
+- App-password-only transport with pinned connecting user + admin user.
+- SSRF-hardened media fetch with IP pinning and fail-closed option.
+- Surgical edits: dry-run default, match counts, backups, rollback.
+- Surgical revisions with snapshot ring + undo tokens.
+- AIOSEO writes via its own save path; Yoast + SEOPress + Rank Math verified live.
+- NUL-byte stripping on all text writes.
+- Audit log with pre-call rows and target column.
+- Staging: Local WP 7.1.3 proof, sabotage denial, publish flow, break-test round.

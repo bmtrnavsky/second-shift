@@ -1,0 +1,110 @@
+<?php
+/**
+ * Plugin Name:       Second Shift MCP
+ * Plugin URI:        https://bradtrnavsky.com/
+ * Description:       WordPress MCP server: 176 tools behind 3 wire tools on its own /wp-json/bt-mcp/mcp route. Application-Passwords-only auth, two-gate capability checks, audit logging.
+ * Version:           1.0.0
+ * Requires at least: 6.9
+ * Requires PHP:      7.4
+ * Author:            Brad Trnavsky
+ * License:           GPL-2.0-or-later
+ * License URI:       https://www.gnu.org/licenses/old-licenses/gpl-2.0.txt
+ * Text Domain:       bt-mcp
+ *
+ * @package BT_MCP
+ */
+
+if ( ! defined( 'ABSPATH' ) ) {
+	exit;
+}
+
+define( 'BT_MCP_VERSION', '1.0.0' );
+define( 'BT_MCP_FILE', __FILE__ );
+define( 'BT_MCP_DIR', plugin_dir_path( __FILE__ ) );
+define( 'BT_MCP_AUDIT_RETENTION_DAYS', 90 );
+
+require_once BT_MCP_DIR . 'includes/bt-mcp-tool-catalog.php';
+require_once BT_MCP_DIR . 'includes/bt-mcp-text.php';
+require_once BT_MCP_DIR . 'includes/bt-mcp-trash.php';
+require_once BT_MCP_DIR . 'includes/bt-mcp-args.php';
+require_once BT_MCP_DIR . 'includes/bt-mcp-redact.php';
+require_once BT_MCP_DIR . 'includes/class-bt-mcp-capabilities.php';
+require_once BT_MCP_DIR . 'includes/class-bt-mcp-audit.php';
+require_once BT_MCP_DIR . 'includes/class-bt-mcp-risk-rules.php';
+require_once BT_MCP_DIR . 'includes/class-bt-mcp-presets.php';
+require_once BT_MCP_DIR . 'includes/class-bt-mcp-undo.php';
+require_once BT_MCP_DIR . 'includes/class-bt-mcp-queue.php';
+require_once BT_MCP_DIR . 'includes/class-bt-mcp-registry.php';
+require_once BT_MCP_DIR . 'includes/class-bt-mcp-server.php';
+
+if ( is_admin() ) {
+	require_once BT_MCP_DIR . 'includes/admin/class-bt-mcp-admin.php';
+	require_once BT_MCP_DIR . 'includes/admin/class-bt-mcp-admin-approvals.php';
+}
+
+/**
+ * Activation: create audit table, pin the connecting user to whoever activates.
+ */
+/**
+ * Schema v3 (Smart mode): audit, undo ledger and approval queue tables, and
+ * the one-time mode migration. A stored 'yolo' with no owner ack becomes
+ * 'smart': the old admin form stored 'yolo' as its default, so the value
+ * alone does not prove the owner chose it.
+ */
+function bt_mcp_upgrade_schema() {
+	BT_MCP_Audit::create_table();
+	BT_MCP_Undo::create_table();
+	BT_MCP_Queue::create_table();
+	BT_MCP_Presets::create_table();
+	BT_MCP_Presets::migrate_existing();
+	if ( 'yolo' === get_option( 'bt_mcp_mode', '' ) && ! BT_MCP_Capabilities::yolo_acked() ) {
+		update_option( 'bt_mcp_mode', 'smart' );
+		BT_MCP_Audit::log( 'bt-mcp/admin-mode', array( 'key' => 'bt_mcp_mode' ), 'ok', 'migration yolo->smart (no ack)' );
+	}
+	update_option( 'bt_mcp_db_version', '3' );
+}
+
+function bt_mcp_activate() {
+	bt_mcp_upgrade_schema();
+	// Never store 0: WP-CLI activation without --user has no current user, and a
+	// stored 0 would block every later re-pin. An unset or 0 pin is re-pinned on
+	// the next activation by a real user; until then the transport gate denies all.
+	$uid = (int) get_current_user_id();
+	if ( $uid > 0 ) {
+		if ( (int) get_option( 'bt_mcp_connecting_user', 0 ) <= 0 ) {
+			update_option( 'bt_mcp_connecting_user', $uid );
+		}
+		if ( (int) get_option( 'bt_mcp_admin_user', 0 ) <= 0 ) {
+			update_option( 'bt_mcp_admin_user', $uid );
+		}
+	}
+}
+register_activation_hook( __FILE__, 'bt_mcp_activate' );
+
+/**
+ * Boot after all plugins load so the mcp-adapter (if present) is ready.
+ */
+function bt_mcp_boot() {
+	// Schema upgrade (v2: audit `target`; v3: undo + pending tables); dbDelta is idempotent.
+	if ( '3' !== (string) get_option( 'bt_mcp_db_version', '1' ) ) {
+		bt_mcp_upgrade_schema();
+	}
+	BT_MCP_Server::init();
+	if ( is_admin() ) {
+		BT_MCP_Admin::init();
+		BT_MCP_Admin_Approvals::init();
+	}
+}
+add_action( 'plugins_loaded', 'bt_mcp_boot' );
+
+/**
+ * Cron runner for a scheduled headless restore (wp_restore_snapshot). The
+ * handler file loads only when the event fires.
+ *
+ * @param string $pre_nonce Pre-restore snapshot nonce that owns the job.
+ */
+function bt_mcp_snapshot_restore_cron( $pre_nonce ) {
+	require_once BT_MCP_DIR . 'includes/tools/class-bt-mcp-handlers-snapshots-write.php';
+	bt_mcp_snapshot_run_restore( $pre_nonce );
+}
+add_action( 'bt_mcp_snapshot_run_restore', 'bt_mcp_snapshot_restore_cron' );

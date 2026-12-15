@@ -1,0 +1,1242 @@
+<?php
+/**
+ * Smart-mode risk classifier (Smart Mode Build Spec section 4).
+ *
+ * One table of per-argument rules, declared once. classify() is pure: it
+ * writes nothing and makes no network call. It may read the database (role
+ * capabilities, snippet code, snapshot provider state, row counts).
+ *
+ * Verdicts: 'run' or 'park'. Which verdicts actually park depends on the
+ * mode (BT_MCP_Capabilities::parks()).
+ *
+ * @package BT_MCP
+ * @license GPL-2.0-or-later
+ */
+
+if ( ! defined( 'ABSPATH' ) ) {
+	exit;
+}
+
+class BT_MCP_Risk {
+
+	/** Capabilities that make a role privileged for rules B1 and B2. */
+	const PRIVILEGED_CAPS = array( 'promote_users', 'edit_users', 'manage_options', 'create_users' );
+
+	/** Cron hooks wp_run_cron_event may run without approval (rule B5). */
+	const CRON_ALLOWLIST = array(
+		'wp_version_check',
+		'wp_update_plugins',
+		'wp_update_themes',
+		'wp_scheduled_delete',
+		'delete_expired_transients',
+		'wp_privacy_delete_old_export_files',
+		'wp_site_health_scheduled_check',
+		'recovery_mode_clean_expired_keys',
+	);
+
+	/** Size thresholds for the capture-backed deletes. */
+	const MENU_ITEMS_MAX = 200;
+	const TERM_COUNT_MAX = 500;
+	const META_ROWS_MAX  = 50;
+
+	/**
+	 * Every rule, keyed by tool. Each rule: id, class (A always park, B park
+	 * on arguments, U unflagged delete), and the one-line trigger.
+	 *
+	 * @return array Tool => list of rules.
+	 */
+	public static function rules() {
+		return array(
+			'wp_delete_user'          => array( array( 'A1', 'A', 'every acting call' ) ),
+			'wp_restore_snapshot'     => array( array( 'A2', 'A', 'dry_run false (both apply steps, bound once)' ) ),
+			'wp_update_user'          => array( array( 'B1', 'B', 'password, email, or a role change touching a privileged role' ) ),
+			'wp_create_user'          => array( array( 'B2', 'B', 'the resolved role is privileged' ) ),
+			'wp_update_site_settings' => array( array( 'B3', 'B', 'admin_email in the payload' ) ),
+			'wp_rest_write'           => array( array( 'B4', 'B', 'DELETE with force truthy' ) ),
+			'wp_run_cron_event'       => array( array( 'B5', 'B', 'hook not on the core allowlist' ) ),
+			'wp_activate_snippet'     => array( array( 'B6', 'B', 'PHP snippet scan finds a destructive pattern, or the scan fails' ) ),
+			'wp_update_plugin'        => array( array( 'B7', 'B', 'no covering snapshot inside the effective window (core-only site: always)' ) ),
+			'wp_update_theme'         => array( array( 'B7', 'B', 'no covering snapshot inside the effective window (core-only site: always)' ) ),
+			'wp_delete_post'          => array( array( 'U1', 'U', 'force true' ) ),
+			'wp_delete_page'          => array( array( 'U2', 'U', 'force true' ) ),
+			'wp_delete_media'         => array( array( 'U3', 'U', 'force true, or media trash off (MEDIA_TRASH)' ) ),
+			'wp_delete_cpt_item'      => array( array( 'U4', 'U', 'force true' ) ),
+			'wp_delete_block'         => array( array( 'U5', 'U', 'force true' ) ),
+			'wp_delete_comment'       => array( array( 'U6', 'U', 'force true, or the comment is already in trash or spam' ) ),
+			'wp_delete_menu'          => array( array( 'U7', 'U', 'more than 200 items (capture failure parks as L1)' ) ),
+			'wp_delete_menu_item'     => array( array( 'U8', 'U', 'capture failure only (L1)' ) ),
+			'wp_delete_widget'        => array( array( 'U9', 'U', 'capture failure only (L1)' ) ),
+			'wp_delete_category'      => array( array( 'U10', 'U', 'term count over 500 (capture failure parks as L1)' ) ),
+			'wp_delete_tag'           => array( array( 'U11', 'U', 'term count over 500 (capture failure parks as L1)' ) ),
+			'wp_delete_term'          => array( array( 'U12', 'U', 'term count over 500 (capture failure parks as L1)' ) ),
+			'wp_delete_revision'      => array( array( 'U13', 'U', 'never (the handler writes undo.token)' ) ),
+			'wp_delete_term_meta'     => array( array( 'U14', 'U', 'value omitted and the key has more than 50 rows' ) ),
+			'wp_delete_post_meta'     => array( array( 'U15', 'U', 'value omitted and the key has more than 50 rows' ) ),
+		);
+	}
+
+	/**
+	 * Tools that run automatically in Smart (section 4.2 C). Each needs a
+	 * before-state; a capture failure parks them as L1.
+	 *
+	 * @return string[]
+	 */
+	public static function auto_tools() {
+		return array(
+			'wp_activate_plugin',
+			'wp_deactivate_plugin',
+			'wp_switch_theme',
+			'wp_update_custom_css',
+			'wp_update_global_styles',
+			'wp_update_template',
+			'wp_update_permalink_structure',
+			'wp_update_user_meta',
+			'wp_delete_user_meta',
+			'wp_deactivate_snippet',
+		);
+	}
+
+	/**
+	 * Truthy reading shared with the dry_run parser: true, non-zero numbers,
+	 * and any string except 0/false/no/off/empty.
+	 *
+	 * @param mixed $value Value.
+	 * @return bool
+	 */
+	public static function truthy( $value ) {
+		if ( null === $value || '' === $value ) {
+			return false;
+		}
+		if ( is_bool( $value ) ) {
+			return $value;
+		}
+		if ( is_int( $value ) || is_float( $value ) ) {
+			return 0.0 !== (float) $value;
+		}
+		if ( is_string( $value ) ) {
+			return ! in_array( strtolower( trim( $value ) ), array( '', '0', 'false', 'no', 'off' ), true );
+		}
+		return ! empty( $value );
+	}
+
+	/**
+	 * Whether a catalog tool takes its risk from a WordPress Ability.
+	 *
+	 * @param string $tool Tool.
+	 * @return bool
+	 */
+	public static function ability_bridged( $tool ) {
+		$catalog = bt_mcp_get_tool_catalog();
+		return isset( $catalog[ $tool ]['risk_from'] ) && 'ability' === $catalog[ $tool ]['risk_from'];
+	}
+
+	/**
+	 * Risk class of one bridged call ('' when it does not resolve).
+	 *
+	 * @param array $args Arguments.
+	 * @return string
+	 */
+	public static function ability_risk( $args ) {
+		if ( ! self::load_ability_bridge() ) {
+			return 'unknown';
+		}
+		return bt_mcp_abilities_call_risk( (array) $args );
+	}
+
+	/**
+	 * Load the Abilities bridge helpers on demand (get-tool-info classifies
+	 * without loading a handler file).
+	 *
+	 * @return bool Whether the bridge helpers are available.
+	 */
+	private static function load_ability_bridge() {
+		if ( ! function_exists( 'bt_mcp_abilities_verdict' ) ) {
+			$file = BT_MCP_DIR . 'includes/tools/class-bt-mcp-handlers-abilities.php';
+			if ( file_exists( $file ) ) {
+				require_once $file;
+			}
+		}
+		return function_exists( 'bt_mcp_abilities_verdict' ) && function_exists( 'bt_mcp_abilities_is_preview' ) && function_exists( 'bt_mcp_abilities_call_risk' );
+	}
+
+	/**
+	 * Whether the call is a preview of a dry_run_default tool.
+	 *
+	 * @param string $tool Tool.
+	 * @param array  $args Args.
+	 * @return bool
+	 */
+	public static function is_preview( $tool, $args ) {
+		$catalog = bt_mcp_get_tool_catalog();
+		if ( self::ability_bridged( $tool ) ) {
+			// Read abilities act by default; every other class previews
+			// unless dry_run is false. A bridge that cannot load previews.
+			return self::load_ability_bridge() ? bt_mcp_abilities_is_preview( (array) $args ) : true;
+		}
+		if ( empty( $catalog[ $tool ]['dry_run_default'] ) ) {
+			return false;
+		}
+		if ( ! array_key_exists( 'dry_run', $args ) || null === $args['dry_run'] || '' === $args['dry_run'] ) {
+			return true;
+		}
+		return self::truthy( $args['dry_run'] );
+	}
+
+	/**
+	 * Requires-interaction tools (industry standard): these park in every
+	 * mode, YOLO included, with no standing approval and no do-not-ask-again.
+	 * Each call needs a fresh single-use owner approval.
+	 *
+	 * - wp_delete_user: every acting call (user deletion has no undo).
+	 * - wp_restore_snapshot: an actual restore only; previews stay free.
+	 * - wp_activate_snippet: PHP scope only; other scopes keep their verdict.
+	 *
+	 * @param string $tool Tool name.
+	 * @param array  $args Validated arguments.
+	 * @return bool
+	 */
+	public static function requires_interaction( $tool, $args ) {
+		$catalog = function_exists( 'bt_mcp_get_tool_catalog' ) ? bt_mcp_get_tool_catalog() : array();
+		if ( empty( $catalog[ $tool ]['requires_interaction'] ) ) {
+			return false;
+		}
+		$args = is_array( $args ) ? $args : array();
+		if ( 'wp_restore_snapshot' === $tool ) {
+			return ! self::is_preview( $tool, $args );
+		}
+		if ( 'wp_activate_snippet' === $tool ) {
+			return self::snippet_is_php( $args );
+		}
+		return true;
+	}
+
+	/**
+	 * Whether activating a snippet runs PHP. Mirrors the scope lookup in
+	 * rule_b6: a missing snippet or an unavailable provider is not PHP (the
+	 * handler refuses those without acting).
+	 *
+	 * @param array $args Validated arguments.
+	 * @return bool
+	 */
+	private static function snippet_is_php( $args ) {
+		if ( ! class_exists( 'BT_MCP_Snippets_Adapter' ) || '' !== BT_MCP_Snippets_Adapter::unavailable_reason() ) {
+			return false;
+		}
+		$snippet = BT_MCP_Snippets_Adapter::find( isset( $args['id'] ) ? (int) $args['id'] : 0 );
+		if ( ! is_object( $snippet ) || ! isset( $snippet->scope ) ) {
+			return false;
+		}
+		return 'php' === BT_MCP_Snippets_Adapter::type_for_scope( (string) $snippet->scope );
+	}
+
+	/**
+	 * Classify one call.
+	 *
+	 * @param string $tool Tool name.
+	 * @param array  $args Validated arguments.
+	 * @return array {verdict, rule, reason}
+	 */
+	public static function classify( $tool, $args ) {
+		$args = is_array( $args ) ? $args : array();
+		unset( $args['approval_token'] );
+		if ( self::is_preview( $tool, $args ) ) {
+			return self::run( 'preview', 'Preview (dry_run) changes nothing.' );
+		}
+		if ( self::ability_bridged( $tool ) ) {
+			// Risk comes from the ability's own annotations, per call.
+			if ( ! self::load_ability_bridge() ) {
+				return self::park( 'AU', 'The Abilities bridge did not load, so the ability is treated as destructive.' );
+			}
+			return bt_mcp_abilities_verdict( $args );
+		}
+		switch ( $tool ) {
+			case 'wp_delete_user':
+				return self::park( 'A1', 'Deleting a user removes an account and decides the fate of their content.' );
+			case 'wp_restore_snapshot':
+				return self::park( 'A2', 'A snapshot restore rewrites the whole site.' );
+			case 'wp_update_user':
+				return self::rule_b1( $args );
+			case 'wp_create_user':
+				return self::rule_b2( $args );
+			case 'wp_update_site_settings':
+				return self::rule_b3( $args );
+			case 'wp_rest_write':
+				return self::rule_b4( $args );
+			case 'wp_run_cron_event':
+				return self::rule_b5( $args );
+			case 'wp_activate_snippet':
+				return self::rule_b6( $args );
+			case 'wp_update_plugin':
+				return self::rule_b7( 'plugin', isset( $args['plugin'] ) ? (string) $args['plugin'] : '' );
+			case 'wp_update_theme':
+				return self::rule_b7( 'theme', isset( $args['stylesheet'] ) ? (string) $args['stylesheet'] : '' );
+			case 'wp_delete_post':
+			case 'wp_delete_page':
+			case 'wp_delete_media':
+			case 'wp_delete_cpt_item':
+			case 'wp_delete_block':
+			case 'wp_delete_comment':
+				return self::rule_force( $tool, $args );
+			case 'wp_delete_menu':
+				return self::rule_u7( $args );
+			case 'wp_delete_category':
+			case 'wp_delete_tag':
+			case 'wp_delete_term':
+				return self::rule_terms( $tool, $args );
+			case 'wp_delete_term_meta':
+			case 'wp_delete_post_meta':
+				return self::rule_meta( $tool, $args );
+		}
+		$rules = self::rules();
+		if ( isset( $rules[ $tool ] ) ) {
+			return self::run( $rules[ $tool ][0][0], 'Runs: restorable from the undo ledger.' );
+		}
+		return self::run( 'C', 'Runs automatically.' );
+	}
+
+	/** @return array */
+	private static function run( $rule, $reason ) {
+		return array( 'verdict' => 'run', 'rule' => $rule, 'reason' => $reason );
+	}
+
+	/** @return array */
+	private static function park( $rule, $reason ) {
+		return array( 'verdict' => 'park', 'rule' => $rule, 'reason' => $reason );
+	}
+
+	/**
+	 * Whether a role slug carries a privileged capability (resolved by caps,
+	 * not by name, so a custom role holding manage_options counts).
+	 *
+	 * @param string $slug Role slug.
+	 * @return bool
+	 */
+	public static function role_privileged( $slug ) {
+		$slug = sanitize_key( (string) $slug );
+		if ( 'administrator' === $slug ) {
+			return true;
+		}
+		$role = function_exists( 'get_role' ) ? get_role( $slug ) : null;
+		if ( ! $role ) {
+			// Unknown role: the handler refuses it, but never call it safe here.
+			return true;
+		}
+		$caps = isset( $role->capabilities ) && is_array( $role->capabilities ) ? $role->capabilities : array();
+		foreach ( self::PRIVILEGED_CAPS as $cap ) {
+			if ( ! empty( $caps[ $cap ] ) ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * @param array $roles Role slugs.
+	 * @return bool
+	 */
+	private static function any_privileged( $roles ) {
+		foreach ( (array) $roles as $role ) {
+			if ( is_scalar( $role ) && self::role_privileged( (string) $role ) ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * B1 wp_update_user.
+	 *
+	 * @param array $args Args.
+	 * @return array
+	 */
+	private static function rule_b1( $args ) {
+		if ( isset( $args['password'] ) && '' !== $args['password'] ) {
+			return self::park( 'B1', 'Changing a password can lock the owner out.' );
+		}
+		foreach ( array( 'email', 'user_email' ) as $key ) {
+			if ( isset( $args[ $key ] ) && '' !== $args[ $key ] ) {
+				return self::park( 'B1', 'Changing an account email moves password resets to a new inbox.' );
+			}
+		}
+		$touched = false;
+		$wanted  = array();
+		foreach ( array( 'role', 'roles', 'add_roles', 'remove_roles' ) as $key ) {
+			if ( isset( $args[ $key ] ) && '' !== $args[ $key ] && array() !== $args[ $key ] ) {
+				$touched = true;
+				$wanted  = array_merge( $wanted, is_array( $args[ $key ] ) ? array_values( $args[ $key ] ) : array( $args[ $key ] ) );
+			}
+		}
+		if ( ! $touched ) {
+			return self::run( 'B1', 'Profile fields only.' );
+		}
+		$id     = isset( $args['id'] ) ? $args['id'] : ( isset( $args['user_id'] ) ? $args['user_id'] : 0 );
+		$user   = is_scalar( $id ) && (int) $id > 0 ? get_userdata( (int) $id ) : false;
+		$before = $user && isset( $user->roles ) ? (array) $user->roles : array();
+		if ( self::any_privileged( $before ) || self::any_privileged( $wanted ) ) {
+			return self::park( 'B1', 'A role change that grants or removes a privileged role.' );
+		}
+		return self::run( 'B1', 'Non-privileged role change.' );
+	}
+
+	/**
+	 * B2 wp_create_user: the resolved role, including the site default.
+	 *
+	 * @param array $args Args.
+	 * @return array
+	 */
+	private static function rule_b2( $args ) {
+		$roles = array();
+		foreach ( array( 'role', 'roles' ) as $key ) {
+			if ( isset( $args[ $key ] ) && '' !== $args[ $key ] && array() !== $args[ $key ] ) {
+				$roles = is_array( $args[ $key ] ) ? array_values( $args[ $key ] ) : array( $args[ $key ] );
+				break;
+			}
+		}
+		if ( ! $roles ) {
+			$roles = array( (string) get_option( 'default_role', 'subscriber' ) );
+		}
+		if ( self::any_privileged( $roles ) ) {
+			return self::park( 'B2', 'Creating an account with a privileged role.' );
+		}
+		return self::run( 'B2', 'Non-privileged role.' );
+	}
+
+	/**
+	 * B3 wp_update_site_settings: admin_email top level or nested.
+	 *
+	 * @param array $args Args.
+	 * @return array
+	 */
+	private static function rule_b3( $args ) {
+		$nested = isset( $args['settings'] ) && is_array( $args['settings'] ) && array_key_exists( 'admin_email', $args['settings'] );
+		if ( array_key_exists( 'admin_email', $args ) || $nested ) {
+			return self::park( 'B3', 'Changing the admin email moves site notices and recovery mail.' );
+		}
+		return self::run( 'B3', 'Allowlisted settings other than admin_email.' );
+	}
+
+	/**
+	 * B4 wp_rest_write: DELETE with force truthy.
+	 *
+	 * @param array $args Args.
+	 * @return array
+	 */
+	private static function rule_b4( $args ) {
+		$method = isset( $args['method'] ) && is_scalar( $args['method'] ) ? strtoupper( trim( (string) $args['method'] ) ) : 'POST';
+		if ( 'DELETE' === $method ) {
+			foreach ( array( 'params', 'query', 'body' ) as $key ) {
+				if ( isset( $args[ $key ] ) && is_array( $args[ $key ] ) && array_key_exists( 'force', $args[ $key ] ) && self::truthy( $args[ $key ]['force'] ) ) {
+					return self::park( 'B4', 'A forced REST delete skips the trash.' );
+				}
+			}
+			if ( array_key_exists( 'force', $args ) && self::truthy( $args['force'] ) ) {
+				return self::park( 'B4', 'A forced REST delete skips the trash.' );
+			}
+		}
+		return self::run( 'B4', 'Non-forced REST write.' );
+	}
+
+	/**
+	 * B5 wp_run_cron_event: hook allowlist.
+	 *
+	 * @param array $args Args.
+	 * @return array
+	 */
+	private static function rule_b5( $args ) {
+		$hook = isset( $args['hook'] ) && is_string( $args['hook'] ) ? trim( $args['hook'] ) : '';
+		if ( in_array( $hook, self::CRON_ALLOWLIST, true ) ) {
+			return self::run( 'B5', 'Core maintenance hook.' );
+		}
+		return self::park( 'B5', 'A non-core cron hook can do anything its plugin wired it to.' );
+	}
+
+	/**
+	 * Function names that are also everyday words: a string literal equal
+	 * to one only counts when it sits in a callback position.
+	 */
+	const SNIPPET_PLAIN_WORDS = array( 'file', 'mail', 'copy', 'link', 'touch', 'dir', 'system', 'exec', 'glob', 'rename', 'constant', 'extract', 'assert', 'fopen', 'file_get_contents' );
+
+	/**
+	 * Destructive patterns for the B6 static scan (regex over the raw PHP
+	 * source, comments and strings included).
+	 *
+	 * @return array Label => regex.
+	 */
+	public static function snippet_patterns() {
+		return array(
+			'wpdb destructive query' => '/\$wpdb\s*->\s*(query|delete|insert|update|replace)\b[^;]*|\$GLOBALS\s*\[\s*[\'"]wpdb[\'"]\s*\]\s*->\s*(query|delete|insert|update|replace)\b[^;]*|\b(DROP|TRUNCATE|ALTER)\s+TABLE\b|\bDELETE\s+FROM\b|\bUPDATE\s+[^\s;]*options\b|\bINSERT\s+INTO\b/i',
+			'wp_filesystem write'    => '/\$wp_filesystem\s*->\s*(put_contents|mkdir|copy|move|delete|chmod|chown|chgrp|rmdir|touch)\s*\(/i',
+			'dangerous class'        => '/\bnew\s+(SplFileObject|SplTempFileObject|SoapClient|mysqli|PDO|SQLite3|Redis|Memcache[d]?|ZipArchive|Phar(?:Data)?|CURLFile|WP_Filesystem\w*)\s*\(/i',
+			'wp_delete_*'            => '/\bwp_delete_[a-z_]+\s*\(/i',
+			'wp_mail'                => '/\bwp_mail\s*\(/i',
+			'unlink'                 => '/\bunlink\s*\(/i',
+			'eval'                   => '/\beval\s*\(/i',
+			'create_function'        => '/\bcreate_function\s*\(/i',
+			'wp_insert_user'         => '/\bwp_insert_user\s*\(/i',
+			'wp_update_user'         => '/\bwp_update_user\s*\(/i',
+			'add_role'               => '/\badd_role\s*\(/i',
+			'set_role'               => '/->\s*set_role\s*\(|\bset_role\s*\(/i',
+			'add_cap'                => '/->\s*add_cap\s*\(|\badd_cap\s*\(/i',
+			'backtick shell'         => '/`/',
+			'reflection call'        => '/\bReflection(Function|Method|Class)\b|\bClosure\s*::\s*fromCallable\b|\bWP_REST_Request\b/i',
+			// Second Shift's own settings: a snippet must not flip the mode or
+			// forge the YOLO ack (the admin screen is the only write path).
+			'second shift settings'  => '/bt_?mcp|bt-mcp|yolo_ack/i',
+		);
+	}
+
+	/**
+	 * Functions a PHP snippet may not call (or name as a string callback)
+	 * without the owner's approval. Matched on real call tokens, so a
+	 * leading backslash, odd spacing or case does not hide them.
+	 *
+	 * @return array Lowercase function => label.
+	 */
+	public static function snippet_functions() {
+		$groups = array(
+			'shell command'       => array( 'exec', 'system', 'shell_exec', 'passthru', 'proc_open', 'popen', 'pcntl_exec', 'pcntl_fork', 'proc_nice', 'proc_terminate', 'dl', 'putenv', 'mail', 'ini_set', 'ini_alter', 'set_include_path' ),
+			'code execution'      => array( 'eval', 'assert', 'create_function', 'call_user_func', 'call_user_func_array', 'forward_static_call', 'forward_static_call_array', 'register_tick_function', 'extract', 'parse_str', 'unserialize', 'maybe_unserialize', 'constant', 'get_defined_vars', 'mb_ereg_replace', 'mb_eregi_replace', 'rest_do_request', 'rest_get_server' ),
+			'obfuscation'         => array( 'base64_decode', 'gzinflate', 'gzuncompress', 'gzdecode', 'str_rot13', 'convert_uudecode' ),
+			'file write'          => array( 'file_put_contents', 'fopen', 'fwrite', 'fputs', 'fputcsv', 'ftruncate', 'flock', 'tmpfile', 'tempnam', 'rename', 'copy', 'move_uploaded_file', 'mkdir', 'rmdir', 'chmod', 'chown', 'chgrp', 'touch', 'symlink', 'link', 'unlink', 'wp_delete_file', 'wp_upload_bits', 'insert_with_markers', 'save_mod_rewrite_rules', 'request_filesystem_credentials', 'wp_filesystem', 'wp_handle_upload', 'wp_handle_sideload', 'media_handle_sideload', 'download_url', 'unzip_file', 'copy_dir' ),
+			'file read'           => array( 'file_get_contents', 'file', 'readfile', 'fpassthru', 'fread', 'fgets', 'fgetc', 'fscanf', 'highlight_file', 'show_source', 'php_strip_whitespace', 'parse_ini_file', 'phpinfo', 'getenv', 'scandir', 'glob', 'opendir', 'readdir', 'dir' ),
+			'network'             => array( 'fsockopen', 'pfsockopen', 'stream_socket_client', 'stream_context_create', 'socket_create', 'socket_connect', 'get_headers', 'curl_exec', 'curl_multi_exec' ),
+			'option write'        => array( 'update_option', 'add_option', 'delete_option', 'update_site_option', 'add_site_option', 'delete_site_option', 'update_network_option', 'add_network_option', 'delete_network_option', 'wp_load_alloptions', 'wp_cache_set', 'wp_cache_replace', 'wp_cache_delete', 'wp_cache_flush', 'set_site_transient' ),
+			'user or role write'  => array( 'wp_insert_user', 'wp_update_user', 'wp_create_user', 'wp_set_password', 'wp_set_auth_cookie', 'wp_set_current_user', 'wp_signon', 'grant_super_admin', 'revoke_super_admin', 'update_user_meta', 'add_user_meta', 'delete_user_meta', 'update_user_option', 'update_metadata', 'add_metadata', 'add_role', 'remove_role', 'set_role', 'add_cap', 'remove_cap', 'wp_generate_auth_cookie', 'wp_set_auth_cookie' ),
+			'plugin or theme'     => array( 'activate_plugin', 'activate_plugins', 'deactivate_plugins', 'delete_plugins', 'delete_theme', 'switch_theme', 'wp_update_plugins', 'wp_update_themes' ),
+		);
+		$out = array();
+		foreach ( $groups as $label => $names ) {
+			foreach ( $names as $fn ) {
+				if ( ! isset( $out[ $fn ] ) ) {
+					$out[ $fn ] = $label;
+				}
+			}
+		}
+		return $out;
+	}
+
+	/**
+	 * Hook names a snippet may not hook or unhook: option reads and writes
+	 * (the mode lives in an option), capability and login decisions, and
+	 * Second Shift's own hooks.
+	 *
+	 * @return string Regex.
+	 */
+	private static function snippet_hook_regex() {
+		return '/^(pre_)?(site_)?option_|^default_(site_)?option_|^pre_(site_)?option|^(pre_)?update_(site_)?option|^(add|delete|added|deleted|updated)_(site_)?option|alloptions|^pre_cache_alloptions|user_has_cap|map_meta_cap|role_has_cap|determine_current_user|authenticate|auth_cookie|^set_(logged_in_)?auth_cookie|rest_authentication_errors|rest_pre_dispatch|^wp_login|bt_?mcp|bt-mcp|yolo/i';
+	}
+
+	/**
+	 * Functions that take a callback, with the callback's argument position.
+	 * The callback must be a closure, an arrow function, a literal name (the
+	 * literal scan checks it) or an array callable; anything computed parks.
+	 *
+	 * @return array Lowercase function => argument index.
+	 */
+	private static function snippet_callback_args() {
+		return array(
+			'array_map' => 0, 'array_filter' => 1, 'array_reduce' => 1, 'array_walk' => 1, 'array_walk_recursive' => 1,
+			'usort' => 1, 'uasort' => 1, 'uksort' => 1, 'iterator_apply' => 1, 'preg_replace_callback' => 1,
+			'preg_replace_callback_array' => 0,
+			'register_shutdown_function' => 0, 'set_error_handler' => 0, 'set_exception_handler' => 0, 'spl_autoload_register' => 0,
+			'ob_start' => 0, 'add_filter' => 1, 'add_action' => 1, 'add_shortcode' => 1, 'wp_schedule_single_event' => 1,
+			'array_udiff' => 2, 'array_udiff_assoc' => 2, 'array_udiff_uassoc' => 2,
+			'array_uintersect' => 2, 'array_uintersect_assoc' => 2, 'array_uintersect_uassoc' => 2,
+			'array_diff_uassoc' => 1, 'array_diff_ukey' => 1, 'array_intersect_ukey' => 1, 'array_intersect_uassoc' => 1,
+			'header_register_callback' => 0,
+		);
+	}
+
+	/**
+	 * Scan a preg_replace_callback_array() pattern=>callback map for string
+	 * callbacks that name a banned function, or computed values. $t is the
+	 * stripped token list from scan_tokens(), $j the index of the map's
+	 * opening '[' or 'array'.
+	 *
+	 * @param array $t Tokens.
+	 * @param int   $j Map start index.
+	 * @return string[] Labels.
+	 */
+	private static function scan_callback_map( $t, $j ) {
+		$hits  = array();
+		$fns   = self::snippet_functions();
+		$n     = count( $t );
+		$k     = $j;
+		if ( T_ARRAY === $t[ $k ][0] ) {
+			++$k;
+		}
+		if ( $k >= $n || ! in_array( $t[ $k ][1], array( '(', '[' ), true ) ) {
+			return array( 'computed callback' );
+		}
+		$depth = 1;
+		$arrow = false;
+		for ( $k = $k + 1; $k < $n && $depth > 0; $k++ ) {
+			$c = $t[ $k ][1];
+			if ( in_array( $c, array( '(', '[' ), true ) ) {
+				++$depth;
+				continue;
+			}
+			if ( in_array( $c, array( ')', ']' ), true ) ) {
+				--$depth;
+				continue;
+			}
+			if ( 1 !== $depth ) {
+				continue;
+			}
+			if ( T_DOUBLE_ARROW === $t[ $k ][0] ) {
+				$arrow = true;
+				continue;
+			}
+			if ( ',' === $c && 0 === $t[ $k ][0] ) {
+				$arrow = false;
+				continue;
+			}
+			if ( ! $arrow ) {
+				continue;
+			}
+			$arrow = false;
+			$id    = $t[ $k ][0];
+			if ( T_FUNCTION === $id || ( defined( 'T_FN' ) && constant( 'T_FN' ) === $id ) || T_STATIC === $id ) {
+				continue;
+			}
+			if ( T_ARRAY === $id || '[' === $c ) {
+				continue;
+			}
+			if ( T_CONSTANT_ENCAPSED_STRING === $id ) {
+				$joined = self::literal_text( $c );
+				while ( $k + 2 < $n && '.' === $t[ $k + 1 ][1] && T_CONSTANT_ENCAPSED_STRING === $t[ $k + 2 ][0] ) {
+					$k     += 2;
+					$joined .= self::literal_text( $t[ $k ][1] );
+				}
+				$cbn = strtolower( ltrim( trim( $joined ), '\\' ) );
+				if ( isset( $fns[ $cbn ] ) ) {
+					$hits[] = $fns[ $cbn ] . ' (as a callback)';
+				}
+				continue;
+			}
+			if ( T_STRING === $id && in_array( strtolower( $c ), array( 'null', 'true', 'false' ), true ) ) {
+				continue;
+			}
+			$hits[] = 'computed callback';
+		}
+		return array_values( array_unique( $hits ) );
+	}
+
+	/**
+	 * Classes whose instantiation inside a snippet is a primitive in itself
+	 * (file handles, database or network clients, archives, the WP
+	 * filesystem): parked for review even with no further call.
+	 *
+	 * @return string[] Lowercase short class names.
+	 */
+	private static function snippet_dangerous_classes() {
+		return array(
+			'splfileobject', 'spltempfileobject', 'soapclient', 'soapheader',
+			'mysqli', 'pdo', 'sqlite3', 'redis', 'memcache', 'memcached',
+			'ziparchive', 'phar', 'phardata', 'curlfile',
+			'wp_filesystem_base', 'wp_filesystem_direct', 'wp_filesystem_ssh2',
+			'wp_filesystem_ftpext', 'wp_filesystem_ftpsockets',
+		);
+	}
+
+	/**
+	 * Normalise code for the regex passes: decode chr(N) for printable
+	 * ASCII, and join string literals split across '.' concatenation, so
+	 * 'UPD' . 'ATE' and 'bt' . chr(95) . 'mcp' read as one word. Only the
+	 * regex passes use this; the token pass already joins literals itself.
+	 *
+	 * @param string $code Code.
+	 * @return string
+	 */
+	private static function normalize_code( $code ) {
+		$code = (string) $code;
+		$code = preg_replace_callback(
+			'/\bchr\s*\(\s*(\d{1,3})\s*\)/',
+			static function ( $m ) {
+				$n = (int) $m[1];
+				return ( $n >= 32 && $n <= 126 ) ? chr( $n ) : $m[0];
+			},
+			$code
+		);
+		for ( $k = 0; $k < 8; $k++ ) {
+			$next = preg_replace( '/\'((?:[^\'\\\\]|\\\\.)*)\'\s*\.\s*\'((?:[^\'\\\\]|\\\\.)*)\'/', "'$1$2'", (string) $code );
+			$next = preg_replace( '/"((?:[^"\\\\$]|\\\\.)*)"\s*\.\s*"((?:[^"\\\\$]|\\\\.)*)"/', '"$1$2"', (string) $next );
+			if ( null === $next || $next === $code ) {
+				break;
+			}
+			$code = $next;
+		}
+		return (string) $code;
+	}
+
+	/**
+	 * Index of the first token of argument $pos of the call whose name is at
+	 * $i (the '(' is at $i + 1), or -1.
+	 *
+	 * @param array $t   Tokens.
+	 * @param int   $i   Name index.
+	 * @param int   $pos Argument index.
+	 * @return int
+	 */
+	private static function arg_start( $t, $i, $pos ) {
+		$n     = count( $t );
+		$depth = 0;
+		$seen  = 0;
+		for ( $j = $i + 2; $j < $n; $j++ ) {
+			if ( $seen === $pos && 0 === $depth ) {
+				return ')' === $t[ $j ][1] ? -1 : $j;
+			}
+			$c = $t[ $j ][1];
+			if ( in_array( $c, array( '(', '[', '{' ), true ) || ( is_int( $t[ $j ][0] ) && in_array( $t[ $j ][0], array( T_CURLY_OPEN, T_DOLLAR_OPEN_CURLY_BRACES ), true ) ) ) {
+				++$depth;
+			} elseif ( in_array( $c, array( ')', ']', '}' ), true ) ) {
+				if ( 0 === $depth ) {
+					return -1;
+				}
+				--$depth;
+			} elseif ( ',' === $c && 0 === $depth ) {
+				++$seen;
+				// Next token starts the following argument.
+				if ( $seen === $pos ) {
+					return $j + 1 < $n ? $j + 1 : -1;
+				}
+			}
+		}
+		return -1;
+	}
+
+	/**
+	 * Undo PHP string-literal quoting (good enough for name matching).
+	 *
+	 * @param string $lit Literal token text.
+	 * @return string
+	 */
+	private static function literal_text( $lit ) {
+		$q    = substr( $lit, 0, 1 );
+		$body = substr( $lit, 1, -1 );
+		return '"' === $q ? stripcslashes( $body ) : str_replace( array( "\\'", '\\\\' ), array( "'", '\\' ), $body );
+	}
+
+	/**
+	 * Token walk of PHP code: real calls to listed functions, dynamic calls
+	 * (variable functions, string or expression callees, dynamic methods),
+	 * variable variables, include/require, eval, backticks, dynamic or
+	 * dangerous hooks, dynamic define(), and string literals (joined across
+	 * '.' concatenation) that name a listed function or Second Shift's own
+	 * settings.
+	 *
+	 * @param array $raw token_get_all() output.
+	 * @return string[] Labels.
+	 */
+	private static function scan_tokens( $raw ) {
+		$skip = array( T_WHITESPACE, T_COMMENT, T_DOC_COMMENT, T_OPEN_TAG, T_INLINE_HTML );
+		$t    = array();
+		foreach ( $raw as $tok ) {
+			if ( is_array( $tok ) ) {
+				if ( in_array( $tok[0], $skip, true ) ) {
+					continue;
+				}
+				$t[] = array( $tok[0], $tok[1] );
+			} else {
+				$t[] = array( 0, $tok );
+			}
+		}
+		$fns     = self::snippet_functions();
+		$names   = array( T_STRING );
+		$members = array( T_OBJECT_OPERATOR, T_DOUBLE_COLON, T_FUNCTION, T_NEW, T_CONST );
+		foreach ( array( 'T_NAME_FULLY_QUALIFIED', 'T_NAME_QUALIFIED', 'T_NAME_RELATIVE' ) as $c ) {
+			if ( defined( $c ) ) {
+				$names[] = constant( $c );
+			}
+		}
+		if ( defined( 'T_NULLSAFE_OBJECT_OPERATOR' ) ) {
+			$members[] = constant( 'T_NULLSAFE_OBJECT_OPERATOR' );
+		}
+		$code_ops = array( T_EVAL => 'code execution', T_INCLUDE => 'include/require', T_INCLUDE_ONCE => 'include/require', T_REQUIRE => 'include/require', T_REQUIRE_ONCE => 'include/require' );
+		$hits     = array();
+		$n        = count( $t );
+		for ( $i = 0; $i < $n; $i++ ) {
+			list( $id, $text ) = $t[ $i ];
+			$prev = $i > 0 ? $t[ $i - 1 ] : array( 0, '' );
+			$next = $i + 1 < $n ? $t[ $i + 1 ][1] : '';
+			if ( isset( $code_ops[ $id ] ) ) {
+				$hits[] = $code_ops[ $id ];
+				continue;
+			}
+			if ( '`' === $text && 0 === $id ) {
+				$hits[] = 'shell command';
+				continue;
+			}
+			if ( '$' === $text && 0 === $id ) {
+				$hits[] = 'variable variable';
+				continue;
+			}
+			if ( T_NEW === $id && $i + 1 < $n && in_array( $t[ $i + 1 ][0], $names, true ) ) {
+				$chunks = explode( '\\', (string) $t[ $i + 1 ][1] );
+				$short  = strtolower( (string) end( $chunks ) );
+				if ( in_array( $short, self::snippet_dangerous_classes(), true ) ) {
+					$hits[] = 'dangerous class';
+					continue;
+				}
+			}
+			if ( T_NEW === $id && $i + 1 < $n && ( T_VARIABLE === $t[ $i + 1 ][0] || '(' === $t[ $i + 1 ][1] ) ) {
+				$hits[] = 'dynamic class';
+				continue;
+			}
+			if ( T_CONSTANT_ENCAPSED_STRING === $id ) {
+				// Join 'sys' . 'tem' chains, then check the whole literal.
+				$joined = self::literal_text( $text );
+				while ( $i + 2 < $n && '.' === $t[ $i + 1 ][1] && T_CONSTANT_ENCAPSED_STRING === $t[ $i + 2 ][0] ) {
+					$i     += 2;
+					$joined .= self::literal_text( $t[ $i ][1] );
+				}
+				$name = strtolower( ltrim( trim( $joined ), '\\' ) );
+				if ( isset( $fns[ $name ] ) && ! in_array( $name, self::SNIPPET_PLAIN_WORDS, true ) ) {
+					$hits[] = $fns[ $name ] . ' (named as a string)';
+				}
+				if ( preg_match( '/bt_?mcp|bt-mcp|yolo_ack/i', $joined ) ) {
+					$hits[] = 'second shift settings';
+				}
+				if ( $i + 1 < $n && '(' === $t[ $i + 1 ][1] ) {
+					$hits[] = 'dynamic call';
+				}
+				continue;
+			}
+			if ( '(' !== $next ) {
+				continue;
+			}
+			if ( T_VARIABLE === $id ) {
+				$hits[] = in_array( $prev[0], $members, true ) ? 'dynamic method call' : 'variable function call';
+				continue;
+			}
+			if ( 0 === $id && ( ')' === $text || ']' === $text || '}' === $text ) ) {
+				$hits[] = 'dynamic call';
+				continue;
+			}
+			if ( ! in_array( $id, $names, true ) || in_array( $prev[0], $members, true ) ) {
+				continue;
+			}
+			$parts = explode( '\\', strtolower( $text ) );
+			$name  = (string) end( $parts );
+			if ( isset( $fns[ $name ] ) ) {
+				$hits[] = $fns[ $name ];
+			}
+			$arg = $i + 2 < $n ? $t[ $i + 2 ] : array( 0, '' );
+			$lit = T_CONSTANT_ENCAPSED_STRING === $arg[0] && $i + 3 < $n && in_array( $t[ $i + 3 ][1], array( ',', ')' ), true );
+			if ( in_array( $name, array( 'add_filter', 'add_action', 'remove_filter', 'remove_action', 'remove_all_filters', 'remove_all_actions', 'apply_filters', 'do_action' ), true ) ) {
+				if ( ! $lit ) {
+					$hits[] = 'dynamic hook name';
+				} elseif ( preg_match( self::snippet_hook_regex(), self::literal_text( $arg[1] ) ) ) {
+					$hits[] = 'option, login or capability hook';
+				}
+			}
+			if ( 'define' === $name && ! $lit ) {
+				$hits[] = 'dynamic define';
+			}
+			$cbs = self::snippet_callback_args();
+			if ( isset( $cbs[ $name ] ) ) {
+				$j = self::arg_start( $t, $i, $cbs[ $name ] );
+				if ( $j >= 0 ) {
+					$cb   = $t[ $j ];
+					$after = $j + 1 < $n ? $t[ $j + 1 ][1] : '';
+					$fn    = T_FUNCTION === $cb[0] || ( defined( 'T_FN' ) && constant( 'T_FN' ) === $cb[0] ) || T_STATIC === $cb[0];
+					$arr   = T_ARRAY === $cb[0] || '[' === $cb[1];
+					$str   = T_CONSTANT_ENCAPSED_STRING === $cb[0] && in_array( $after, array( ',', ')' ), true );
+					$named = T_STRING === $cb[0] && ( in_array( strtolower( $cb[1] ), array( 'null', 'true', 'false' ), true ) || '(' === $after );
+					if ( ! $fn && ! $arr && ! $str && ! $named ) {
+						$hits[] = 'computed callback';
+					}
+					if ( $str ) {
+						$cbn = strtolower( ltrim( self::literal_text( $cb[1] ), '\\' ) );
+						if ( isset( $fns[ $cbn ] ) ) {
+							$hits[] = $fns[ $cbn ] . ' (as a callback)';
+						}
+					}
+					if ( 'preg_replace_callback_array' === $name && $arr ) {
+						foreach ( self::scan_callback_map( $t, $j ) as $hit ) {
+							$hits[] = $hit;
+						}
+					}
+				}
+			}
+		}
+		return $hits;
+	}
+
+	/**
+	 * Static scan of snippet code. Returns the matched labels, or null when
+	 * the code cannot be parsed (which parks too). PHP is tokenised; HTML is
+	 * tokenised as a PHP template (Code Snippets can run PHP inside content
+	 * snippets) and also checked for script, frames, forms, handlers and
+	 * off-site resources; JS for network, eval, cookie and admin-endpoint
+	 * use; CSS for imports, off-site url() and script-capable properties.
+	 *
+	 * @param string $code Code.
+	 * @param string $type php, html, js or css.
+	 * @return string[]|null
+	 */
+	public static function scan_snippet( $code, $type = 'php' ) {
+		$code = (string) $code;
+		$type = in_array( $type, array( 'php', 'html', 'js', 'css' ), true ) ? $type : 'php';
+		$hits = array();
+		$inline = '';
+		if ( 'php' === $type || 'html' === $type ) {
+			try {
+				$raw = token_get_all( ( 'php' === $type ? "<?php\n" : '' ) . $code, TOKEN_PARSE );
+			} catch ( Throwable $e ) {
+				return null;
+			}
+			$hits = self::scan_tokens( $raw );
+			if ( 'php' === $type ) {
+				foreach ( $raw as $tok ) {
+					if ( is_array( $tok ) && T_INLINE_HTML === $tok[0] ) {
+						$inline .= $tok[1];
+					}
+				}
+			}
+		}
+		// Comment-stripped copy for the regex subjects below. The token
+		// scan above already ignores T_COMMENT/T_DOC_COMMENT, but the
+		// patterns below run on raw text: without stripping, a keyword
+		// sitting in a comment (or after the real payload) would flag a
+		// snippet whose code is clean. Stripping is token-exact for PHP
+		// (and the PHP sections of HTML); inline HTML the PHP tag emits
+		// additionally loses <!-- --> comments, which cannot execute.
+		// JS/CSS have no exact tokenizer here, so their regex subjects
+		// stay verbatim rather than risk a naive strip eating a URL or
+		// a regex literal and hiding a real hit.
+		$stripped = null;
+		if ( ( 'php' === $type || 'html' === $type ) && isset( $raw ) && is_array( $raw ) ) {
+			$stripped = '';
+			foreach ( $raw as $tok ) {
+				if ( is_array( $tok ) && in_array( $tok[0], array( T_COMMENT, T_DOC_COMMENT ), true ) ) {
+					continue;
+				}
+				$stripped .= is_array( $tok ) ? $tok[1] : $tok;
+			}
+		}
+		// The normalised copy joins 'UPD' . 'ATE' and decodes chr(95), so
+		// concat-split keywords and settings names still match.
+		$base     = null !== $stripped ? $stripped : $code;
+		$norm     = self::normalize_code( $base );
+		$subjects = array( $base );
+		if ( $norm !== $base ) {
+			$subjects[] = $norm;
+		}
+		$patterns = 'php' === $type ? self::snippet_patterns() : array_merge( self::web_patterns( $type ), array( 'second shift settings' => '/bt_?mcp|bt-mcp|yolo_ack/i' ) );
+		if ( 'html' === $type && preg_match( '/<\?/', $code ) ) {
+			$patterns += self::snippet_patterns();
+		}
+		foreach ( $subjects as $subject ) {
+			foreach ( $patterns as $label => $regex ) {
+				$m = preg_match( $regex, $subject );
+				if ( false === $m ) {
+					return null;
+				}
+				if ( $m ) {
+					$hits[] = $label;
+				}
+			}
+		}
+		if ( '' !== trim( $inline ) ) {
+			// A PHP snippet that closes the tag can emit HTML/JS that runs
+			// in visitors' browsers: scan the inline part as HTML too.
+			// HTML comments are inert markup, so they are stripped first
+			// (non-greedy: a commented-out script tag must not flag).
+			$inline_subjects = array( preg_replace( '/<!--.*?-->/s', '', $inline ) );
+			$inline_norm     = self::normalize_code( $inline_subjects[0] );
+			if ( $inline_norm !== $inline_subjects[0] ) {
+				$inline_subjects[] = $inline_norm;
+			}
+			$html_patterns = array_merge( self::web_patterns( 'html' ), array( 'second shift settings' => '/bt_?mcp|bt-mcp|yolo_ack/i' ) );
+			foreach ( $inline_subjects as $subject ) {
+				foreach ( $html_patterns as $label => $regex ) {
+					$m = preg_match( $regex, $subject );
+					if ( false === $m ) {
+						return null;
+					}
+					if ( $m ) {
+						$hits[] = $label;
+					}
+				}
+			}
+		}
+		$site = strtolower( (string) wp_parse_url( home_url(), PHP_URL_HOST ) );
+		if ( 'php' === $type || 'html' === $type ) {
+			// Remote calls to a host other than this site.
+			foreach ( $subjects as $subject ) {
+				if ( preg_match_all( '/\b(wp_remote_[a-z_]+|wp_safe_remote_[a-z_]+|curl_[a-z_]+|download_url)\s*\(([^;]*)/i', $subject, $m, PREG_SET_ORDER ) ) {
+					foreach ( $m as $call ) {
+						$host = '';
+						if ( preg_match( '#https?://([^/\'"\s:]+)#i', $call[2], $h ) ) {
+							$host = strtolower( $h[1] );
+						}
+						if ( '' === $host || $host !== $site ) {
+							$hits[] = 'remote call to a non-site host';
+							break;
+						}
+					}
+				}
+			}
+		}
+		// Off-site resources the browser would load (or post to), including
+		// inline HTML a PHP snippet emits after closing the PHP tag.
+		$offsite_subjects = array();
+		if ( 'php' !== $type ) {
+			$offsite_subjects = $subjects;
+			$res_type = $type;
+		} elseif ( '' !== trim( $inline ) ) {
+			$offsite_subjects = $inline_subjects;
+			$res_type = 'html';
+		}
+		if ( $offsite_subjects ) {
+			// Off-site resources the browser would load (or post to).
+			$res = array(
+				'css'  => '/(?:url\s*\(|@import)\s*[\'"]?\s*(?:https?:)?\/\/([^\/\'"\s:)]+)/i',
+				'html' => '/(?:\b(?:src|action|formaction|data|poster|srcset)\s*=\s*[\'"]?|url\s*\(\s*[\'"]?|@import\s+[\'"]?)\s*(?:https?:)?\/\/([^\/\'"\s:)>]+)/i',
+				'js'   => '/[\'"`]\s*(?:https?:|wss?:)?\/\/([^\/\'"`\s:)>]+)/i',
+			);
+			foreach ( $offsite_subjects as $subject ) {
+				if ( preg_match_all( $res[ $res_type ], $subject, $m ) ) {
+					foreach ( $m[1] as $host ) {
+						if ( strtolower( $host ) !== $site ) {
+							$hits[] = 'off-site resource';
+							break;
+						}
+					}
+				}
+			}
+		}
+		return array_values( array_unique( $hits ) );
+	}
+
+	/**
+	 * Patterns for JS, CSS and HTML snippets (code that runs in visitors'
+	 * and admins' browsers, with their cookies and nonces).
+	 *
+	 * @param string $type js, css or html.
+	 * @return array Label => regex.
+	 */
+	public static function web_patterns( $type ) {
+		$js = array(
+			'network request'         => '/\b(fetch|XMLHttpRequest|sendBeacon|WebSocket|EventSource|importScripts|RTCPeerConnection)\b|\$\s*\.\s*(ajax|post|get|getJSON|getScript|load)\s*\(|\bjQuery\s*\.\s*(ajax|post|get|getJSON|getScript)\s*\(|\.\s*load\s*\(\s*[\'"`]|\bwp\s*\.\s*(apiFetch|ajax)\b|\bimport\s*\(|\bnew\s+Image\b|\.\s*src\s*=|\blocation(\.href)?\s*=|\bwindow\s*\.\s*open\s*\(|\.\s*submit\s*\(/i',
+			'script execution'        => '/\beval\s*\(|(?-i:\bFunction\s*\()|\bnew\s+Function\b|\bset(Timeout|Interval)\s*\(\s*[\'"`]|\bdocument\s*\.\s*write|\binnerHTML\b|\bouterHTML\b|insertAdjacentHTML|createElement\s*\(\s*[\'"`](script|iframe|form|object|embed)|createContextualFragment|\bjavascript\s*:/i',
+			'cookie or storage'       => '/document\s*\.\s*cookie|localStorage|sessionStorage|indexedDB|navigator\s*\.\s*credentials|\bcookieStore\b/i',
+			'admin or REST endpoint'  => '/admin-ajax|admin-post|options(-general)?\.php|wp-admin|wp-json|rest_route|_wpnonce|wpApiSettings|X-WP-Nonce|wp-login/i',
+		);
+		$css = array(
+			'script-capable css'      => '/expression\s*\(|behavior\s*:|-moz-binding|javascript\s*:|vbscript\s*:/i',
+			'css import'              => '/@import/i',
+		);
+		$html = array(
+			'script or embed tag'     => '/<\s*(script|iframe|frame|frameset|object|embed|applet|base|form|meta|link|svg|math|portal)\b/i',
+			'inline event handler'    => '/<[^>]*\son[a-z]+\s*=/i',
+			'script url'              => '/(javascript|vbscript|data\s*:\s*text\/html)\s*:/i',
+			'shortcode php'           => '/\[\s*code_snippet\b[^\]]*\bphp\s*=/i',
+		);
+		if ( 'js' === $type ) {
+			return $js;
+		}
+		if ( 'css' === $type ) {
+			return $css;
+		}
+		return $html + $css + array(
+			'script execution'       => $js['script execution'],
+			'admin or REST endpoint' => $js['admin or REST endpoint'],
+		);
+	}
+
+	/**
+	 * B6 wp_activate_snippet: every snippet type is scanned (PHP, HTML,
+	 * JS, CSS); a hit or a scan that cannot parse parks.
+	 *
+	 * @param array $args Args.
+	 * @return array
+	 */
+	private static function rule_b6( $args ) {
+		if ( ! class_exists( 'BT_MCP_Snippets_Adapter' ) && defined( 'BT_MCP_DIR' ) && file_exists( BT_MCP_DIR . 'includes/tools/class-bt-mcp-handlers-snippets.php' ) ) {
+			require_once BT_MCP_DIR . 'includes/tools/class-bt-mcp-handlers-snippets.php';
+		}
+		if ( ! class_exists( 'BT_MCP_Snippets_Adapter' ) || '' !== BT_MCP_Snippets_Adapter::unavailable_reason() ) {
+			// The handler refuses with snippets_unavailable; nothing can run.
+			return self::run( 'B6', 'Code Snippets unavailable; the handler refuses.' );
+		}
+		$raw     = isset( $args['id'] ) ? $args['id'] : null;
+		$id      = is_int( $raw ) ? $raw : ( is_string( $raw ) && ctype_digit( trim( $raw ) ) ? (int) trim( $raw ) : 0 );
+		$snippet = $id > 0 ? BT_MCP_Snippets_Adapter::find( $id ) : null;
+		if ( ! $snippet ) {
+			return self::run( 'B6', 'No such snippet; the handler refuses.' );
+		}
+		$type = (string) BT_MCP_Snippets_Adapter::type_for_scope( (string) $snippet->scope );
+		if ( 'cond' === $type ) {
+			return self::run( 'B6', 'Condition snippet; the handler refuses.' );
+		}
+		$label = in_array( $type, array( 'php', 'html', 'js', 'css' ), true ) ? strtoupper( $type ) : 'PHP';
+		$hits  = self::scan_snippet( (string) $snippet->code, $type );
+		if ( null === $hits ) {
+			return self::park( 'B6', 'The ' . $label . ' snippet scan could not parse the code.' );
+		}
+		if ( $hits ) {
+			return self::park( 'B6', $label . ' snippet uses: ' . implode( ', ', $hits ) . '.' );
+		}
+		return self::run( 'B6', 'Clean ' . $label . ' snippet (health check stays on).' );
+	}
+
+	/**
+	 * B7 updates: a covering snapshot inside the effective window.
+	 *
+	 * @param string $kind   plugin or theme.
+	 * @param string $target Plugin file or stylesheet.
+	 * @return array
+	 */
+	private static function rule_b7( $kind, $target ) {
+		if ( ! function_exists( 'bt_mcp_snapshot_provider' ) && defined( 'BT_MCP_DIR' ) && file_exists( BT_MCP_DIR . 'includes/tools/class-bt-mcp-handlers-snapshots.php' ) ) {
+			require_once BT_MCP_DIR . 'includes/tools/class-bt-mcp-handlers-snapshots.php';
+		}
+		if ( ! function_exists( 'bt_mcp_snapshot_provider' ) ) {
+			return self::park( 'B7', 'No snapshot provider code is loaded, so no snapshot can cover this update.' );
+		}
+		$provider = bt_mcp_snapshot_provider();
+		$features = $provider->features();
+		if ( empty( $features['full_snapshots'] ) ) {
+			return self::park( 'B7', 'Core-only site (no UpdraftPlus): an update has no full snapshot to roll back to.' );
+		}
+		$window = BT_MCP_Capabilities::effective_snapshot_window();
+		if ( $window <= 0 ) {
+			$window = 1440;
+		}
+		$ok = bt_mcp_snapshot_gate_check( $provider, $kind, $target, $window );
+		if ( true === $ok ) {
+			return self::run( 'B7', 'A covering snapshot exists.' );
+		}
+		return self::park( 'B7', 'No finished snapshot inside ' . $window . ' minutes covers this update. Run wp_create_snapshot with for_update first and the update will run without approval.' );
+	}
+
+	/**
+	 * U1-U6: force deletes.
+	 *
+	 * @param string $tool Tool.
+	 * @param array  $args Args.
+	 * @return array
+	 */
+	private static function rule_force( $tool, $args ) {
+		$map  = array(
+			'wp_delete_post'     => 'U1',
+			'wp_delete_page'     => 'U2',
+			'wp_delete_media'    => 'U3',
+			'wp_delete_cpt_item' => 'U4',
+			'wp_delete_block'    => 'U5',
+			'wp_delete_comment'  => 'U6',
+		);
+		$rule = $map[ $tool ];
+		if ( array_key_exists( 'force', $args ) && self::truthy( $args['force'] ) ) {
+			return self::park( $rule, 'Permanent delete (force). A trash delete runs now: repeat with force: false if trash is enough.' );
+		}
+		$days = defined( 'EMPTY_TRASH_DAYS' ) ? (int) EMPTY_TRASH_DAYS : 30;
+		if ( $days <= 0 ) {
+			// Every handler's trash path refuses (bt_mcp_trash_disabled).
+			return self::run( $rule, 'Trash is disabled (EMPTY_TRASH_DAYS is 0): the handler refuses a non-forced delete and changes nothing.' );
+		}
+		// Non-forced deletes that core still makes permanent park like force.
+		if ( 'U3' === $rule && ! ( defined( 'MEDIA_TRASH' ) && MEDIA_TRASH ) ) {
+			return self::park( 'U3', 'Permanent delete: media trash is off on this site (MEDIA_TRASH), so WordPress deletes the attachment for good even with force: false.' );
+		}
+		if ( 'U6' === $rule ) {
+			$status = self::comment_status( $args );
+			if ( 'trash' === $status || 'spam' === $status ) {
+				return self::park( 'U6', 'Permanent delete: the comment is already in ' . $status . ', and WordPress deletes a ' . $status . ' comment for good even with force: false.' );
+			}
+		}
+		return self::run( $rule, 'Trash delete.' );
+	}
+
+	/**
+	 * Raw comment_approved of the comment a U6 call targets ('' when absent),
+	 * resolved the way the handler resolves it (id, then comment_id).
+	 *
+	 * @param array $args Args.
+	 * @return string
+	 */
+	private static function comment_status( $args ) {
+		if ( ! function_exists( 'get_comment' ) ) {
+			return '';
+		}
+		foreach ( array( 'id', 'comment_id' ) as $key ) {
+			if ( isset( $args[ $key ] ) && is_numeric( $args[ $key ] ) && absint( $args[ $key ] ) > 0 ) {
+				$comment = get_comment( absint( $args[ $key ] ) );
+				return $comment ? (string) $comment->comment_approved : '';
+			}
+		}
+		return '';
+	}
+
+	/**
+	 * U7 wp_delete_menu: item-count cap.
+	 *
+	 * @param array $args Args.
+	 * @return array
+	 */
+	private static function rule_u7( $args ) {
+		$raw = isset( $args['menu_id'] ) ? $args['menu_id'] : ( isset( $args['id'] ) ? $args['id'] : 0 );
+		$id  = is_scalar( $raw ) ? absint( $raw ) : 0;
+		if ( $id > 0 && function_exists( 'wp_get_nav_menu_object' ) ) {
+			$menu = wp_get_nav_menu_object( $id );
+			if ( $menu && (int) $menu->count > self::MENU_ITEMS_MAX ) {
+				return self::park( 'U7', 'The menu has ' . (int) $menu->count . ' items (over ' . self::MENU_ITEMS_MAX . ').' );
+			}
+		}
+		return self::run( 'U7', 'Restorable from the undo ledger.' );
+	}
+
+	/**
+	 * U10-U12 term deletes: count cap.
+	 *
+	 * @param string $tool Tool.
+	 * @param array  $args Args.
+	 * @return array
+	 */
+	private static function rule_terms( $tool, $args ) {
+		$rule = array(
+			'wp_delete_category' => 'U10',
+			'wp_delete_tag'      => 'U11',
+			'wp_delete_term'     => 'U12',
+		)[ $tool ];
+		// Resolved the way the handler resolves it (id aliases or slug).
+		$term = function_exists( 'bt_mcp_capture_term_target' ) ? bt_mcp_capture_term_target( $args, $tool ) : null;
+		if ( $term ) {
+			if ( (int) $term->count > self::TERM_COUNT_MAX ) {
+				return self::park( $rule, 'The term is on ' . (int) $term->count . ' objects (over ' . self::TERM_COUNT_MAX . ').' );
+			}
+		}
+		return self::run( $rule, 'Restorable from the undo ledger.' );
+	}
+
+	/**
+	 * U14-U15 meta deletes: all rows of a large key.
+	 *
+	 * @param string $tool Tool.
+	 * @param array  $args Args.
+	 * @return array
+	 */
+	private static function rule_meta( $tool, $args ) {
+		$rule = 'wp_delete_term_meta' === $tool ? 'U14' : 'U15';
+		if ( array_key_exists( 'value', $args ) && null !== $args['value'] ) {
+			return self::run( $rule, 'One value of the key.' );
+		}
+		$key = isset( $args['key'] ) && is_scalar( $args['key'] ) ? (string) $args['key'] : '';
+		if ( '' === $key ) {
+			return self::run( $rule, 'No key; the handler refuses.' );
+		}
+		if ( 'U14' === $rule ) {
+			$term = function_exists( 'bt_mcp_capture_term_target' ) ? bt_mcp_capture_term_target( $args, $tool ) : null;
+			$rows = $term && function_exists( 'get_term_meta' ) ? get_term_meta( (int) $term->term_id, $key, false ) : array();
+		} else {
+			$raw  = isset( $args['post_id'] ) ? $args['post_id'] : ( isset( $args['id'] ) ? $args['id'] : 0 );
+			$rows = is_scalar( $raw ) && function_exists( 'get_post_meta' ) ? get_post_meta( (int) $raw, $key, false ) : array();
+		}
+		if ( count( (array) $rows ) > self::META_ROWS_MAX ) {
+			return self::park( $rule, 'Deleting every row of a key with ' . count( (array) $rows ) . ' rows (over ' . self::META_ROWS_MAX . ').' );
+		}
+		return self::run( $rule, 'Restorable from the undo ledger.' );
+	}
+}

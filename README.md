@@ -1,0 +1,97 @@
+# Second Shift MCP
+
+A GPL WordPress MCP server. It exposes **176 tools** through **3 wire tools**,
+with Application-Password-only authentication, per-call capability checks, a
+Smart mode approval queue, and an audit log.
+
+- Plugin code: [`plugin/`](plugin/) (slug `bt-mcp`, route `/wp-json/bt-mcp/mcp`)
+- Version: **1.0.0**
+- License: GPL-2.0-or-later ([LICENSE](LICENSE), [ATTRIBUTION.md](ATTRIBUTION.md))
+
+## What it is
+
+Second Shift connects an AI client to WordPress without handing it 176 tools
+at once. The client sees three tools:
+
+- `bt-mcp-search-tools` — find catalog tools by keyword or domain
+- `bt-mcp-get-tool-info` — read one tool's arguments and risk
+- `bt-mcp-execute-tool` — run one tool, through the capability gates and audit log
+
+Every catalog tool checks WordPress capabilities for the current user. Dangerous
+tools (users, plugins, themes, settings, raw REST, cron) also require the pinned
+admin user and, in Smart mode, the owner's approval. Every call writes an audit
+row; refused calls are audited too.
+
+It sends no telemetry and makes no OAuth or `/.well-known` claims. Cookies and
+OAuth tokens are refused: only Application Passwords are accepted.
+
+## Requirements
+
+- WordPress 6.9 or newer
+- PHP 7.4 or newer
+- The official WordPress [MCP Adapter](https://wordpress.org/plugins/mcp-adapter/)
+  plugin, 0.7.1 or newer (GPL-2.0-or-later), for transport
+
+## Setup
+
+1. Install and activate the **MCP Adapter** plugin.
+2. Copy or zip `plugin/` and install it in WordPress (folder name `bt-mcp`),
+   then activate it. The activating user becomes the pinned connecting and
+   admin user until you change it.
+3. Open **Settings → Second Shift MCP** (stored under `bt-mcp`). Create or pick
+   a dedicated connecting user, set its user ID and the admin user ID (must
+   have `manage_options`), and optionally pin one Application Password UUID.
+4. Create an Application Password for the connecting user (Users → Profile).
+5. Connect your MCP client to:
+
+   ```
+   https://<your-site>/wp-json/bt-mcp/mcp
+   ```
+
+   with HTTP Basic auth: WordPress username plus the Application Password.
+6. Choose a mode on the settings page. **Smart** is the default: reads run,
+   normal writes run, and destructive calls park for owner approval.
+
+## Test suite
+
+The `phpwasm/` directory holds the runner, stub, and test files. They run the
+plugin under real PHP 8.3 in `@php-wasm` with stubbed WordPress.
+
+```bash
+cd phpwasm
+npm i @php-wasm/node
+bash run-full-suite.sh
+```
+
+Run one suite with `node runner.js` (B3 SEO), `node media-runner.js`,
+`node appearance-runner.js`, `node b8-runner.js`, `node b9-runner.js`, or any
+other `*-runner.js`. The runners default to `../plugin`; set `BT_MCP_PLUGIN`
+to test another checkout. `mustfix-runner.js` needs a local copy of the
+mcp-adapter source (`BT_MCP_ADAPTER_SITE`); it prints `SKIP` when that is not
+set. See `phpwasm/README-HARNESS.txt` for details.
+
+Audit records for each build batch are kept in `B1-AUDIT.md` … `B9-AUDIT.md`
+and `FULL-SUITE-VERIFY.md` as proof of what was tested.
+
+## Layout
+
+- `plugin/` — the WordPress plugin source (75 files, 73 PHP files)
+- `phpwasm/` — the php-wasm test harness
+- `B*-AUDIT.md`, `FULL-SUITE-VERIFY.md` — per-batch audit records
+- `ATTRIBUTION.md` — the borrow ledger for every upstream source
+- `CHANGELOG.md` — release history
+
+## License and attribution
+
+This program is free software, released under the GNU General Public License,
+version 2 or (at your option) any later version (`GPL-2.0-or-later`). See
+[LICENSE](LICENSE).
+
+It borrows from and builds on GPL WordPress MCP work:
+
+- **Royal MCP** — WordPress Plugin (Copyright © 2025 Royal Plugins), GPL-2.0-or-later
+- **Easy MCP AI** — GPL-2.0-or-later
+- **WordPress MCP Adapter** — GPL-2.0-or-later (the transport dependency)
+
+See [ATTRIBUTION.md](ATTRIBUTION.md) for the file-by-file ledger and the
+specific files borrowed, rewritten, or used as behaviour references.

@@ -1,0 +1,363 @@
+<?php
+/**
+ * BT-MCP audit log: one row per tool call, success or denial.
+ *
+ * Personal v1 storage: a small custom table (no token tables, no post-type
+ * clutter). Retention capped at BT_MCP_AUDIT_RETENTION_DAYS; prune runs on
+ * twice-daily cron. Readable from the BT-MCP settings screen.
+ *
+ * @package BT_MCP
+ * @license GPL-2.0-or-later
+ */
+
+if ( ! defined( 'ABSPATH' ) ) {
+	exit;
+}
+
+class BT_MCP_Audit {
+
+	/**
+	 * Table name (without prefix placeholder resolved at call time).
+	 *
+	 * @return string
+	 */
+	public static function table() {
+		global $wpdb;
+		return $wpdb->prefix . 'bt_mcp_audit';
+	}
+
+	/**
+	 * Create the audit table. Safe to run on every activation.
+	 */
+	public static function create_table() {
+		global $wpdb;
+		$table          = self::table();
+		$charset_collate = $wpdb->get_charset_collate();
+		$sql            = "CREATE TABLE {$table} (
+			id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+			logged_at datetime NOT NULL,
+			user_id bigint(20) unsigned NOT NULL DEFAULT 0,
+			tool_name varchar(120) NOT NULL DEFAULT '',
+			args_hash char(64) NOT NULL DEFAULT '',
+			result varchar(20) NOT NULL DEFAULT '',
+			detail varchar(255) NOT NULL DEFAULT '',
+			target varchar(190) NOT NULL DEFAULT '',
+			ip varchar(64) NOT NULL DEFAULT '',
+			PRIMARY KEY  (id),
+			KEY tool_name (tool_name),
+			KEY logged_at (logged_at)
+		) {$charset_collate};";
+		require_once ABSPATH . 'wp-admin/includes/upgrade.php';
+		dbDelta( $sql );
+	}
+
+	/**
+	 * Hash the arguments. wp_json_encode() returns false on invalid UTF-8, which
+	 * would make every such call hash alike, so fall back to serialize().
+	 *
+	 * The hashed input is canonicalized first: array keys are sorted (PHP
+	 * arrays and wp_json_encode preserve insertion order, so the same
+	 * arguments in a different order would otherwise hash differently),
+	 * every string value is truncated to 1 kB, and the encoded form is
+	 * capped at 4 kB. A post's full content must never change what lands
+	 * in the audit row: only a bounded prefix feeds the hash.
+	 *
+	 * @param array $args Tool arguments.
+	 * @return string
+	 */
+	private static function hash_args( $args ) {
+		$json = wp_json_encode( self::hash_canonical( (array) $args ) );
+		if ( false === $json || null === $json ) {
+			$json = serialize( (array) $args ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.serialize_serialize -- hashing only.
+		}
+		$json = (string) $json;
+		if ( strlen( $json ) > 4096 ) {
+			$json = substr( $json, 0, 4096 );
+		}
+		return hash( 'sha256', $json );
+	}
+
+	/**
+	 * Canonical form of the hashed arguments: sorted keys, truncated
+	 * strings, bounded depth. Anything unexpected (resources, closures,
+	 * runaway nesting) collapses to a short marker instead of breaking
+	 * the encode or smuggling unbounded bytes into the hash input.
+	 *
+	 * @param mixed $value Value.
+	 * @param int   $depth Nesting depth.
+	 * @return mixed
+	 */
+	private static function hash_canonical( $value, $depth = 0 ) {
+		if ( $depth > 20 ) {
+			return '[...]';
+		}
+		if ( is_string( $value ) ) {
+			return strlen( $value ) > 1024 ? substr( $value, 0, 1024 ) : $value;
+		}
+		if ( is_array( $value ) ) {
+			ksort( $value );
+			foreach ( $value as $key => $item ) {
+				$value[ $key ] = self::hash_canonical( $item, $depth + 1 );
+			}
+			return $value;
+		}
+		if ( is_object( $value ) ) {
+			return self::hash_canonical( (array) $value, $depth + 1 );
+		}
+		if ( is_resource( $value ) ) {
+			return '[resource]';
+		}
+		return $value;
+	}
+
+	/**
+	 * Short, redacted description of what a call touched, e.g.
+	 * "id=12", "plugin=akismet/akismet.php", "method=POST route=/wp/v2/posts".
+	 * Only identifier-like arguments are read; values, passwords, content and
+	 * anything unlisted are never copied.
+	 *
+	 * @param array $args Tool arguments.
+	 * @return string At most 190 characters.
+	 */
+	public static function target_summary( $args ) {
+		$keys  = array( 'method', 'route', 'id', 'user_id', 'post_id', 'term_id', 'comment_id', 'plugin', 'theme', 'stylesheet', 'template', 'slug', 'taxonomy', 'key', 'hook', 'event', 'structure', 'url', 'nonce', 'pre', 'ability' );
+		$parts = array();
+		foreach ( $keys as $key ) {
+			if ( ! isset( $args[ $key ] ) || ! is_scalar( $args[ $key ] ) || is_bool( $args[ $key ] ) ) {
+				continue;
+			}
+			$value = preg_replace( '/[^ -~]/', '', (string) $args[ $key ] );
+			if ( 'url' === $key ) {
+				// Never log userinfo or a query string (signed-URL secrets).
+				$value = preg_replace( '#^([a-z][a-z0-9+.\-]*://)[^/@]*@#i', '$1', (string) $value );
+				$value = preg_replace( '/[?#].*$/', '', (string) $value );
+			}
+			$parts[] = $key . '=' . substr( (string) $value, 0, 80 );
+		}
+		return substr( implode( ' ', $parts ), 0, 190 );
+	}
+
+	/**
+	 * Build the row.
+	 *
+	 * @param string $tool_name Tool name.
+	 * @param array  $args      Arguments.
+	 * @param string $result    Result.
+	 * @param string $detail    Detail.
+	 * @return array
+	 */
+	private static function row( $tool_name, $args, $result, $detail ) {
+		return array(
+			'logged_at' => current_time( 'mysql' ),
+			'user_id'   => is_user_logged_in() ? (int) get_current_user_id() : 0,
+			'tool_name' => substr( (string) $tool_name, 0, 120 ),
+			'args_hash' => self::hash_args( $args ),
+			'result'    => substr( (string) $result, 0, 20 ),
+			'detail'    => substr( (string) $detail, 0, 255 ),
+			'target'    => self::target_summary( (array) $args ),
+			'ip'        => substr( self::client_ip(), 0, 64 ),
+		);
+	}
+
+	/**
+	 * Insert a row, tolerating a table that predates the target column.
+	 *
+	 * @param array $row Row.
+	 * @return int Row id, or 0 when the insert failed.
+	 */
+	private static function insert_row( $row ) {
+		global $wpdb;
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery — audit table is ours.
+		$ok = $wpdb->insert( self::table(), $row );
+		if ( false === $ok ) {
+			unset( $row['target'] );
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery — audit table is ours.
+			$ok = $wpdb->insert( self::table(), $row );
+		}
+		return ( false === $ok ) ? 0 : (int) $wpdb->insert_id;
+	}
+
+	/**
+	 * Record one tool call. Never throws — audit failure must not break the call.
+	 *
+	 * @param string $tool_name Tool name.
+	 * @param array  $args      Tool arguments (stored as SHA-256 hash, not cleartext).
+	 * @param string $result    'ok' or 'denied' or 'error'.
+	 * @param string $detail    Short detail (capability, error code, handler stub note).
+	 * @return int Row id (0 if the insert failed).
+	 */
+	public static function log( $tool_name, $args, $result, $detail = '' ) {
+		return self::insert_row( self::row( $tool_name, $args, $result, $detail ) );
+	}
+
+	/**
+	 * Write an 'attempt' row BEFORE a dangerous handler runs, so a fatal,
+	 * timeout or OOM mid-call still leaves a record.
+	 *
+	 * @param string $tool_name Tool name.
+	 * @param array  $args      Arguments.
+	 * @return int Row id (0 if the insert failed).
+	 */
+	public static function begin( $tool_name, $args ) {
+		return self::insert_row( self::row( $tool_name, $args, 'attempt', '' ) );
+	}
+
+	/**
+	 * Close an attempt row with its outcome; falls back to a fresh row when the
+	 * attempt row could not be written or updated.
+	 *
+	 * @param int    $id        Row id from begin().
+	 * @param string $tool_name Tool name.
+	 * @param array  $args      Arguments.
+	 * @param string $result    'ok' or 'error'.
+	 * @param string $detail    Detail.
+	 */
+	public static function finish( $id, $tool_name, $args, $result, $detail = '' ) {
+		global $wpdb;
+		$id = (int) $id;
+		if ( $id > 0 && method_exists( $wpdb, 'update' ) ) {
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery — audit table is ours.
+			$ok = $wpdb->update(
+				self::table(),
+				array(
+					'result' => substr( (string) $result, 0, 20 ),
+					'detail' => substr( (string) $detail, 0, 255 ),
+				),
+				array( 'id' => $id )
+			);
+			if ( false !== $ok ) {
+				return;
+			}
+		}
+		self::log( $tool_name, $args, $result, $detail );
+	}
+
+	/**
+	 * Best-effort client IP (log only, never auth). REMOTE_ADDR only:
+	 * X-Forwarded-For is client-controlled and would let a caller write any
+	 * address into the forensic record.
+	 *
+	 * @return string
+	 */
+	private static function client_ip() {
+		if ( ! empty( $_SERVER['REMOTE_ADDR'] ) ) {
+			return (string) $_SERVER['REMOTE_ADDR'];
+		}
+		return '';
+	}
+
+	/**
+	 * Recent rows for the admin screen.
+	 *
+	 * @param int $limit Row count.
+	 * @return array
+	 */
+	public static function recent( $limit = 100 ) {
+		global $wpdb;
+		$table = self::table();
+		$limit = max( 1, min( 500, (int) $limit ) );
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery — audit table is ours.
+		return $wpdb->get_results( $wpdb->prepare( "SELECT * FROM {$table} ORDER BY id DESC LIMIT %d", $limit ), ARRAY_A );
+	}
+
+	/**
+	 * WHERE clause and values for the allowlisted audit filters.
+	 *
+	 * Only these keys are ever read, and every value is bound with prepare();
+	 * a filter name outside this list is ignored, not interpolated.
+	 *
+	 * @param array $filters user_id, tool_name, result, since, until, before_id.
+	 * @return array Keys: sql, values.
+	 */
+	private static function where( $filters ) {
+		$clauses = array();
+		$values  = array();
+		foreach ( (array) $filters as $key => $value ) {
+			if ( 'user_id' === $key ) {
+				$clauses[] = 'user_id = %d';
+				$values[]  = (int) $value;
+			} elseif ( 'tool_name' === $key ) {
+				$clauses[] = 'tool_name = %s';
+				$values[]  = (string) $value;
+			} elseif ( 'result' === $key ) {
+				$clauses[] = 'result = %s';
+				$values[]  = (string) $value;
+			} elseif ( 'since' === $key ) {
+				$clauses[] = 'logged_at >= %s';
+				$values[]  = (string) $value;
+			} elseif ( 'until' === $key ) {
+				$clauses[] = 'logged_at <= %s';
+				$values[]  = (string) $value;
+			} elseif ( 'before_id' === $key ) {
+				$clauses[] = 'id <= %d';
+				$values[]  = (int) $value;
+			}
+		}
+		return array(
+			'sql'    => $clauses ? ' WHERE ' . implode( ' AND ', $clauses ) : '',
+			'values' => $values,
+		);
+	}
+
+	/**
+	 * One page of audit rows, newest first, with allowlisted filters.
+	 *
+	 * @param array $filters user_id, tool_name, result, since, until, before_id.
+	 * @param int   $limit   Rows.
+	 * @param int   $offset  Rows to skip.
+	 * @return array
+	 */
+	public static function query( $filters, $limit = 50, $offset = 0 ) {
+		global $wpdb;
+		$table  = self::table();
+		$limit  = max( 1, min( 500, (int) $limit ) );
+		$offset = max( 0, (int) $offset );
+		$where  = self::where( $filters );
+		$sql    = "SELECT * FROM {$table}" . $where['sql'] . ' ORDER BY id DESC LIMIT %d OFFSET %d';
+		$values = array_merge( $where['values'], array( $limit, $offset ) );
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.PreparedSQL.NotPrepared — placeholders are built from the allowlist above and bound here.
+		return $wpdb->get_results( $wpdb->prepare( $sql, $values ), ARRAY_A );
+	}
+
+	/**
+	 * Row count for the same filters.
+	 *
+	 * @param array $filters Filters.
+	 * @return int
+	 */
+	public static function count( $filters ) {
+		global $wpdb;
+		$table  = self::table();
+		$where  = self::where( $filters );
+		$sql    = "SELECT COUNT(*) FROM {$table}" . $where['sql'];
+		if ( ! $where['values'] ) {
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.PreparedSQL.NotPrepared — no user input in this branch.
+			return (int) $wpdb->get_var( $sql );
+		}
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.PreparedSQL.NotPrepared — placeholders from the allowlist, bound here.
+		return (int) $wpdb->get_var( $wpdb->prepare( $sql, $where['values'] ) );
+	}
+
+	/**
+	 * Highest row id, for the audit tool's paging snapshot.
+	 *
+	 * @return int
+	 */
+	public static function max_id() {
+		global $wpdb;
+		$table = self::table();
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.PreparedSQL.NotPrepared — table name is ours, no user input.
+		return (int) $wpdb->get_var( "SELECT MAX(id) FROM {$table}" );
+	}
+
+	/**
+	 * Delete rows older than the retention window.
+	 */
+	public static function prune() {
+		global $wpdb;
+		$table = self::table();
+		$cutoff = gmdate( 'Y-m-d H:i:s', time() - ( BT_MCP_AUDIT_RETENTION_DAYS * DAY_IN_SECONDS ) );
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery — audit table is ours.
+		$wpdb->query( $wpdb->prepare( "DELETE FROM {$table} WHERE logged_at < %s", $cutoff ) );
+	}
+}
