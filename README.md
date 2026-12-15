@@ -1,5 +1,9 @@
 # Second Shift MCP
 
+[![License: GPL v2+](https://img.shields.io/badge/License-GPL_v2+-blue.svg)](LICENSE)
+[![WordPress 6.9+](https://img.shields.io/badge/WordPress-6.9%2B-21759B.svg)](https://wordpress.org/)
+[![PHP 7.4+](https://img.shields.io/badge/PHP-7.4%2B-777BB4.svg)](https://www.php.net/)
+
 ![Second Shift](docs/social-preview.png)
 
 A GPL WordPress MCP server. It exposes **176 tools** through **3 wire tools**,
