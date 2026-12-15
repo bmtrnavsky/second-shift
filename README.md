@@ -1,5 +1,7 @@
 # Second Shift MCP
 
+![Second Shift](docs/social-preview.png)
+
 A GPL WordPress MCP server. It exposes **176 tools** through **3 wire tools**,
 with Application-Password-only authentication, per-call capability checks, a
 Smart mode approval queue, and an audit log.
@@ -51,6 +53,14 @@ OAuth tokens are refused: only Application Passwords are accepted.
    with HTTP Basic auth: WordPress username plus the Application Password.
 6. Choose a mode on the settings page. **Smart** is the default: reads run,
    normal writes run, and destructive calls park for owner approval.
+
+## MCP clients
+
+Any MCP client that speaks Streamable HTTP works. Point it at the site URL
+above with HTTP Basic auth (WordPress username plus Application Password).
+Clients that only speak stdio can use a small bridge that translates stdio
+to the plugin endpoint and builds the Basic header in memory from
+environment variables, never from command-line arguments.
 
 ## Test suite
 
