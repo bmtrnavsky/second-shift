@@ -66,6 +66,7 @@ function reset_state() {
 	$GLOBALS['ids_denied']    = array();
 	$GLOBALS['gate_deny']     = array();
 	$GLOBALS['gate_calls']    = array();
+	$GLOBALS['private_calls'] = array();
 	$GLOBALS['user_id']       = 1;
 	$GLOBALS['admin_id']      = 1;
 	$GLOBALS['active']        = 'blocksy';
@@ -1023,4 +1024,20 @@ function test_widgets() {
 
 	$r = bt_mcp_handle_wp_create_widget( array( 'id_base' => 'block', 'sidebar' => 'sidebar-1', 'sidebar_id' => 'x' ) );
 	ok( 'bt_mcp_unsupported_arg' === err_code( $r ), 'widgets: unknown argument refused' );
+
+	// Plugin Check forbids the core-private wp_get_sidebars_widgets(); the tools
+	// read the stored option instead, and array_version must never act as a sidebar.
+	ok( array() === $GLOBALS['private_calls'], 'widgets: core-private wp_get_sidebars_widgets() never called' );
+
+	$before = bt_mcp_handle_wp_list_sidebars( array() );
+	$GLOBALS['sidebars']['array_version'] = 3;
+	$after  = bt_mcp_handle_wp_list_sidebars( array() );
+	ok( $before['count'] === $after['count'], 'widgets: array_version is not counted as a sidebar' );
+
+	$r = bt_mcp_handle_wp_list_widgets( array() );
+	ok( ! in_array( 'array_version', array_column( $r['sidebars'], 'id' ), true ), 'widgets: widget list has no array_version row' );
+
+	$r = bt_mcp_handle_wp_create_widget( array( 'id_base' => 'block', 'sidebar' => 'array_version' ) );
+	ok( 'bt_mcp_bad_sidebar' === err_code( $r ), 'widgets: create in array_version refused' );
+	unset( $GLOBALS['sidebars']['array_version'] );
 }

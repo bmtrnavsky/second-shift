@@ -213,6 +213,7 @@ $GLOBALS['requirements_fail'] = array();
 $GLOBALS['passes']         = 0;
 $GLOBALS['fails']          = 0;
 $GLOBALS['rest_calls']     = array();
+$GLOBALS['private_calls']  = array();
 $GLOBALS['post_types']     = array();
 $GLOBALS['taxonomies']     = array();
 $GLOBALS['terms']          = array();
@@ -312,6 +313,9 @@ function current_user_can( $cap, $id = null ) {
 
 /* options + theme mods */
 function get_option( $name, $default = false ) {
+	if ( 'sidebars_widgets' === $name ) {
+		return $GLOBALS['sidebars'];
+	}
 	return array_key_exists( $name, $GLOBALS['options'] ) ? $GLOBALS['options'][ $name ] : $default;
 }
 function update_option( $name, $value ) {
@@ -789,6 +793,7 @@ function current_theme_supports( $feature ) {
 	return 'widgets' === $feature ? (bool) $GLOBALS['widget_support'] : false;
 }
 function wp_get_sidebars_widgets() {
+	$GLOBALS['private_calls'][] = __FUNCTION__;
 	return $GLOBALS['sidebars'];
 }
 function wp_set_sidebars_widgets( $sidebars ) {

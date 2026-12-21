@@ -103,7 +103,8 @@ function bt_mcp_appearance_sidebar_id( $raw ) {
 		return new WP_Error( 'bt_mcp_missing_args', 'sidebar is required (a sidebar id from wp_list_sidebars).', array( 'status' => 400 ) );
 	}
 	$sidebar = trim( $raw );
-	$known   = wp_get_sidebars_widgets();
+	// The stored option, not core-private wp_get_sidebars_widgets() (Plugin Check forbids it); array_version is refused below.
+	$known   = get_option( 'sidebars_widgets', array() );
 	if ( 'array_version' === $sidebar ) {
 		return new WP_Error( 'bt_mcp_bad_sidebar', 'array_version is not a sidebar. Use wp_list_sidebars for the ids on this site.', array( 'status' => 404 ) );
 	}
@@ -620,7 +621,7 @@ function bt_mcp_handle_wp_list_widgets( $args ) {
 	}
 
 	$sidebars = array();
-	foreach ( array_keys( (array) wp_get_sidebars_widgets() ) as $sidebar_id ) {
+	foreach ( array_keys( (array) get_option( 'sidebars_widgets', array() ) ) as $sidebar_id ) {
 		$sidebar_id = (string) $sidebar_id;
 		if ( isset( $grouped[ $sidebar_id ] ) ) {
 			$sidebars[] = array(
@@ -705,7 +706,7 @@ function bt_mcp_handle_wp_list_sidebars( $args ) {
 	}
 
 	global $wp_registered_sidebars;
-	$assigned = (array) wp_get_sidebars_widgets();
+	$assigned = (array) get_option( 'sidebars_widgets', array() );
 	$items    = array();
 
 	foreach ( (array) $wp_registered_sidebars as $id => $sidebar ) {
