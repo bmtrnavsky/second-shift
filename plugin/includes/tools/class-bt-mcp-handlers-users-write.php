@@ -360,7 +360,7 @@ function bt_mcp_handle_wp_delete_user( $args ) {
 	if ( bt_mcp_users_flag( $args, 'network', false ) ) {
 		return new WP_Error(
 			'bt_mcp_network_unsupported',
-			'A network-wide delete needs a super-admin identity model BT-MCP does not implement (PORT-PLAN stop condition 6). Use wp-admin Network Admin -> Users.',
+			'A network-wide delete needs a super-admin identity model Second Shift MCP does not implement (PORT-PLAN stop condition 6). Use wp-admin Network Admin -> Users.',
 			array( 'status' => 403 )
 		);
 	}

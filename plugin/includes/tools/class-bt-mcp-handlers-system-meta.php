@@ -226,7 +226,7 @@ function bt_mcp_handle_wp_list_disabled_tools( $args ) {
 		'mechanism' => 'admin-user-pin',
 		'count'     => 0,
 		'tools'     => array(),
-		'note'      => 'BT-MCP has no on/off switch and this tool cannot switch anything on. Catalog-dangerous tools are not disabled; they are pinned to the single admin user (option bt_mcp_admin_user), so every other user is refused with 403 bt_mcp_admin_only.',
+		'note'      => 'Second Shift MCP has no on/off switch and this tool cannot switch anything on. Catalog-dangerous tools are not disabled; they are pinned to the single admin user (option bt_mcp_admin_user), so every other user is refused with 403 bt_mcp_admin_only.',
 	);
 
 	if ( current_user_can( 'manage_options' ) && bt_mcp_system_flag( $args, 'include_gated', true ) ) {
@@ -268,7 +268,7 @@ function bt_mcp_handle_wp_get_skill( $args ) {
 
 	$name = isset( $args['name'] ) && is_scalar( $args['name'] ) ? trim( (string) $args['name'] ) : '';
 	if ( '' !== $name && 'bt-mcp' !== $name ) {
-		return new WP_Error( 'bt_mcp_unknown_skill', 'No skill named "' . $name . '". Available: bt-mcp. BT-MCP ships no skill files (unlike Easy MCP AI); wp_get_skill describes the plugin and its tool surface.', array( 'status' => 404 ) );
+		return new WP_Error( 'bt_mcp_unknown_skill', 'No skill named "' . $name . '". Available: bt-mcp. Second Shift MCP ships no skill files (unlike Easy MCP AI); wp_get_skill describes the plugin and its tool surface.', array( 'status' => 404 ) );
 	}
 
 	$catalog = bt_mcp_get_tool_catalog();

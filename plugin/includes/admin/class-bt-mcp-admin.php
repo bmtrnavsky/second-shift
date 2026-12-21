@@ -19,7 +19,7 @@ class BT_MCP_Admin {
 	}
 
 	public static function menu() {
-		add_options_page( 'BT-MCP', 'BT-MCP', 'manage_options', 'bt-mcp', array( __CLASS__, 'page' ) );
+		add_options_page( 'Second Shift MCP', 'Second Shift MCP', 'manage_options', 'bt-mcp', array( __CLASS__, 'page' ) );
 	}
 
 	/**
@@ -79,10 +79,10 @@ class BT_MCP_Admin {
 			// phpcs:enable WordPress.Security.NonceVerification.Missing
 			$result = self::apply_mode( $mode, $window, $yolo, $expiry, $full );
 			if ( is_wp_error( $result ) ) {
-				add_settings_error( 'bt_mcp', $result->get_error_code(), 'BT-MCP mode NOT saved: ' . $result->get_error_message(), 'error' );
+				add_settings_error( 'bt_mcp', $result->get_error_code(), 'Second Shift MCP mode NOT saved: ' . $result->get_error_message(), 'error' );
 				return;
 			}
-			add_settings_error( 'bt_mcp', 'saved', 'BT-MCP mode saved.', 'success' );
+			add_settings_error( 'bt_mcp', 'saved', 'Second Shift MCP mode saved.', 'success' );
 			return;
 		}
 		if ( ! isset( $_POST['bt_mcp_save'] ) || ! current_user_can( 'manage_options' ) ) {
@@ -102,10 +102,10 @@ class BT_MCP_Admin {
 		// phpcs:enable WordPress.Security.NonceVerification.Missing
 		$result = self::apply_pins( $connecting, $admin, $uuid );
 		if ( is_wp_error( $result ) ) {
-			add_settings_error( 'bt_mcp', $result->get_error_code(), 'BT-MCP settings NOT saved: ' . $result->get_error_message(), 'error' );
+			add_settings_error( 'bt_mcp', $result->get_error_code(), 'Second Shift MCP settings NOT saved: ' . $result->get_error_message(), 'error' );
 			return;
 		}
-		add_settings_error( 'bt_mcp', 'saved', 'BT-MCP settings saved.', 'success' );
+		add_settings_error( 'bt_mcp', 'saved', 'Second Shift MCP settings saved.', 'success' );
 	}
 
 	/**
@@ -306,7 +306,7 @@ class BT_MCP_Admin {
 		}
 		return array(
 			'title' => 'Snapshots: recommended',
-			'body'  => 'Updates already work: WordPress keeps its own rollback copy of a plugin or theme while updating it. For full-site snapshots and one-call restore, install UpdraftPlus (free); BT-MCP detects it automatically.',
+			'body'  => 'Updates already work: WordPress keeps its own rollback copy of a plugin or theme while updating it. For full-site snapshots and one-call restore, install UpdraftPlus (free); Second Shift MCP detects it automatically.',
 		);
 	}
 
@@ -344,7 +344,7 @@ class BT_MCP_Admin {
 
 		$checks['adapter'] = array(
 			'ok'   => class_exists( 'WP\\MCP\\Core\\McpAdapter' ),
-			'note' => class_exists( 'WP\\MCP\\Core\\McpAdapter' ) ? 'mcp-adapter present.' : 'mcp-adapter NOT active — no server, so BT-MCP is unreachable (abilities are registered but not public).',
+			'note' => class_exists( 'WP\\MCP\\Core\\McpAdapter' ) ? 'mcp-adapter present.' : 'mcp-adapter NOT active — no server, so Second Shift MCP is unreachable (abilities are registered but not public).',
 		);
 		$checks['abilities'] = array(
 			'ok'   => function_exists( 'wp_register_ability' ),
@@ -363,7 +363,7 @@ class BT_MCP_Admin {
 		}
 		$checks['well_known'] = array(
 			'ok'   => ! $well_known,
-			'note' => $well_known ? 'Something claims /.well-known rewrite rules (likely Royal/Easy OAuth) — deactivate vendors on this site.' : 'No /.well-known rewrite claims detected. BT-MCP registers none.',
+			'note' => $well_known ? 'Something claims /.well-known rewrite rules (likely Royal/Easy OAuth) — deactivate vendors on this site.' : 'No /.well-known rewrite claims detected. Second Shift MCP registers none.',
 		);
 
 		$pinned = (int) get_option( 'bt_mcp_connecting_user', 0 );

@@ -77,7 +77,7 @@ function bt_mcp_snapshot_start( $provider, $entities, $label, $purpose, $for_upd
 function bt_mcp_snapshot_mismatch( $nonce ) {
 	return new WP_Error(
 		'bt_mcp_write_mismatch',
-		'Backup ' . $nonce . ' was scheduled and will still run (a backup only adds data), but the BT-MCP ledger did not read back as written, so BT-MCP cannot track it. Check wp_list_snapshots once it finishes.',
+		'Backup ' . $nonce . ' was scheduled and will still run (a backup only adds data), but the Second Shift MCP ledger did not read back as written, so Second Shift MCP cannot track it. Check wp_list_snapshots once it finishes.',
 		array( 'status' => 500 )
 	);
 }
@@ -132,7 +132,7 @@ function bt_mcp_handle_wp_create_snapshot( $args ) {
 	if ( is_wp_error( $entities ) ) {
 		return $entities;
 	}
-	$label = 'BT-MCP snapshot';
+	$label = 'Second Shift MCP snapshot';
 	if ( isset( $args['label'] ) && '' !== $args['label'] ) {
 		if ( ! is_string( $args['label'] ) ) {
 			return new WP_Error( 'bt_mcp_bad_type', 'label must be text.', array( 'status' => 400 ) );
@@ -285,7 +285,7 @@ function bt_mcp_handle_wp_restore_snapshot( $args ) {
 			'plan'                 => array(
 				'1. Snapshot ' . implode( ', ', $pre_entities ) . ' first (the pre-restore snapshot).',
 				'2. Once it is finished, schedule the restore in its own cron request.',
-				'3. Maintenance mode on, restore ' . implode( ', ', $entities ) . ' (the BT-MCP audit table is left untouched), maintenance mode off.',
+				'3. Maintenance mode on, restore ' . implode( ', ', $entities ) . ' (the Second Shift MCP audit table is left untouched), maintenance mode off.',
 				'4. If the restore fails, restore the pre-restore snapshot automatically.',
 			),
 			'next_step'            => 'safe' === $mode
@@ -318,7 +318,7 @@ function bt_mcp_handle_wp_restore_snapshot( $args ) {
 		$started = bt_mcp_snapshot_start(
 			$provider,
 			$pre_entities,
-			'BT-MCP pre-restore for ' . $nonce,
+			'Second Shift MCP pre-restore for ' . $nonce,
 			'pre_restore',
 			null,
 			array(
@@ -411,7 +411,7 @@ function bt_mcp_handle_wp_restore_snapshot( $args ) {
 			'automatic'         => true,
 			'pre_restore_nonce' => $pre_nonce,
 			'entities'          => $pre_entities,
-			'how'               => 'If the restore fails, BT-MCP restores ' . $pre_nonce . ' automatically. To undo a restore that succeeded, run wp_restore_snapshot with nonce ' . $pre_nonce . '.',
+			'how'               => 'If the restore fails, Second Shift MCP restores ' . $pre_nonce . ' automatically. To undo a restore that succeeded, run wp_restore_snapshot with nonce ' . $pre_nonce . '.',
 		),
 		'ledger_sha256'     => $write['sha256'],
 		'verified'          => true,

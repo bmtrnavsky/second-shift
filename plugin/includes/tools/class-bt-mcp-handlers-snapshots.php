@@ -381,11 +381,11 @@ class BT_MCP_Snapshot_Provider_UpdraftPlus implements BT_MCP_Snapshot_Provider {
 
 	public function start_backup( $entities, $label ) {
 		if ( ! method_exists( $this->up, 'backup_time_nonce' ) ) {
-			return new WP_Error( 'bt_mcp_snapshot_unsupported', 'This UpdraftPlus version has no backup_time_nonce(), so BT-MCP cannot start a backup it can track. Nothing was started.', array( 'status' => 500 ) );
+			return new WP_Error( 'bt_mcp_snapshot_unsupported', 'This UpdraftPlus version has no backup_time_nonce(), so Second Shift MCP cannot start a backup it can track. Nothing was started.', array( 'status' => 500 ) );
 		}
 		$nonce = strtolower( (string) $this->up->backup_time_nonce() );
 		if ( ! preg_match( '/^[0-9a-f]{6,32}$/', $nonce ) ) {
-			return new WP_Error( 'bt_mcp_snapshot_unsupported', 'UpdraftPlus returned a backup id BT-MCP does not recognise. Nothing was started.', array( 'status' => 500 ) );
+			return new WP_Error( 'bt_mcp_snapshot_unsupported', 'UpdraftPlus returned a backup id Second Shift MCP does not recognise. Nothing was started.', array( 'status' => 500 ) );
 		}
 		$hook  = $this->hook( $entities );
 		$opts  = array(
@@ -422,7 +422,7 @@ class BT_MCP_Snapshot_Provider_UpdraftPlus implements BT_MCP_Snapshot_Provider {
 
 	public function restore( $nonce, $entities, $skip_tables ) {
 		if ( ! method_exists( $this->up, 'initiate_restore_job' ) || ! method_exists( $this->up, 'jobdata_set_multi' ) ) {
-			return new WP_Error( 'bt_mcp_snapshot_unsupported', 'This UpdraftPlus version has no restore job API BT-MCP can drive.', array( 'status' => 500 ) );
+			return new WP_Error( 'bt_mcp_snapshot_unsupported', 'This UpdraftPlus version has no restore job API Second Shift MCP can drive.', array( 'status' => 500 ) );
 		}
 		$ts = $this->timestamp_of( $nonce );
 		if ( $ts <= 0 && class_exists( 'UpdraftPlus_Backup_History' ) && method_exists( 'UpdraftPlus_Backup_History', 'rebuild' ) ) {
@@ -1189,7 +1189,7 @@ function bt_mcp_handle_wp_get_snapshot( $args ) {
 		$out['jobstatus']  = $job['jobstatus'];
 		$out['updated_at'] = $job['updated_at'];
 	} elseif ( 'gone' === $state ) {
-		$out['detail'] = 'BT-MCP started this backup, but it is no longer in the provider history and no job or start event exists: the provider\'s retention deleted it, or it never ran.';
+		$out['detail'] = 'Second Shift MCP started this backup, but it is no longer in the provider history and no job or start event exists: the provider\'s retention deleted it, or it never ran.';
 	} else {
 		$set                = $sets[ $nonce ];
 		$out                = array_merge( $out, bt_mcp_snapshot_public_row( $nonce, $set, $row ) );

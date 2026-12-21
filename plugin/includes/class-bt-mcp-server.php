@@ -87,7 +87,7 @@ class BT_MCP_Server {
 		$pinned = (int) get_option( 'bt_mcp_connecting_user', 0 );
 		if ( $pinned <= 0 ) {
 			// Fail closed: no pinned identity means nobody is allowed (N-37a).
-			return self::deny( 'bt_mcp_no_connecting_user', 'No connecting user is pinned. Set one under Settings > BT-MCP.', 403, $request );
+			return self::deny( 'bt_mcp_no_connecting_user', 'No connecting user is pinned. Set one under Settings > Second Shift MCP.', 403, $request );
 		}
 		if ( (int) get_current_user_id() !== $pinned ) {
 			return self::deny( 'bt_mcp_wrong_user', 'This MCP server is pinned to its designated connecting user.', 403, $request );
@@ -98,7 +98,7 @@ class BT_MCP_Server {
 		// function (WP < 5.7) there is no way to tell, so it fails closed.
 		$uuid = function_exists( 'rest_get_authenticated_app_password' ) ? rest_get_authenticated_app_password() : null;
 		if ( ! is_string( $uuid ) || '' === $uuid ) {
-			return self::deny( 'bt_mcp_app_password_required', 'BT-MCP accepts only Application Password authentication (no cookie session, no OAuth token).', 401, $request );
+			return self::deny( 'bt_mcp_app_password_required', 'Second Shift MCP accepts only Application Password authentication (no cookie session, no OAuth token).', 401, $request );
 		}
 		$pinned_uuid = strtolower( trim( (string) get_option( 'bt_mcp_app_password_uuid', '' ) ) );
 		if ( '' !== $pinned_uuid && ! hash_equals( $pinned_uuid, strtolower( $uuid ) ) ) {
@@ -167,7 +167,7 @@ class BT_MCP_Server {
 		wp_register_ability_category(
 			'bt-mcp',
 			array(
-				'label'       => 'BT-MCP',
+				'label'       => 'Second Shift MCP',
 				'description' => 'Personal MCP tool catalog: search, inspect, and execute tools.',
 			)
 		);
@@ -201,7 +201,7 @@ class BT_MCP_Server {
 		wp_register_ability(
 			'bt-mcp/search-tools',
 			array(
-				'label'               => 'Search BT-MCP tools',
+				'label'               => 'Search Second Shift MCP tools',
 				'description'         => 'Search the 176-tool catalog by keyword and/or domain. Dangerous tools are hidden unless include_dangerous is true. A keyword search also returns matching WordPress Abilities from any plugin (abilities: name, via wp_run_ability, risk).',
 				'input_schema'        => array(
 					'type'       => 'object',
@@ -220,7 +220,7 @@ class BT_MCP_Server {
 		wp_register_ability(
 			'bt-mcp/get-tool-info',
 			array(
-				'label'               => 'Get BT-MCP tool info',
+				'label'               => 'Get Second Shift MCP tool info',
 				'description'         => 'Full definition, capability, danger flag, borrow source, and port status for one catalog tool.',
 				'input_schema'        => array(
 					'type'       => 'object',
@@ -239,7 +239,7 @@ class BT_MCP_Server {
 		wp_register_ability(
 			'bt-mcp/execute-tool',
 			array(
-				'label'               => 'Execute BT-MCP tool',
+				'label'               => 'Execute Second Shift MCP tool',
 				'description'         => 'Run one catalog tool by name. Enforces the tool capability plus the admin-user gate for dangerous tools. Smart mode (default) runs everything except the truly destructive calls, which park for the owner and return 202 bt_mcp_approval_pending at once (do not retry; poll wp_get_approval). Every write is audit-logged before it runs and its before-state is saved (undo_id); transport denials are logged too, rate-limited.',
 				'input_schema'        => array(
 					'type'       => 'object',
@@ -315,7 +315,7 @@ class BT_MCP_Server {
 		if ( is_wp_error( $result ) ) {
 			self::$server_status = (string) $result->get_error_code();
 			// Never silent: a missing server must reach the PHP log even with WP_DEBUG off (A-1).
-			error_log( 'BT-MCP: create_server failed: ' . $result->get_error_code() . ' ' . $result->get_error_message() ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
+			error_log( 'Second Shift MCP: create_server failed: ' . $result->get_error_code() . ' ' . $result->get_error_message() ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
 			return $result;
 		}
 		self::$server_status = true;

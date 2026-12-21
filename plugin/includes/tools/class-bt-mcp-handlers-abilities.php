@@ -74,7 +74,7 @@ function bt_mcp_abilities_available() {
  */
 function bt_mcp_abilities_guard() {
 	if ( ! bt_mcp_abilities_enabled() ) {
-		return new WP_Error( 'bt_mcp_bridge_disabled', 'The Abilities bridge is switched off in Settings > BT-MCP. Nothing was run.', array( 'status' => 403, 'executed' => false ) );
+		return new WP_Error( 'bt_mcp_bridge_disabled', 'The Abilities bridge is switched off in Settings > Second Shift MCP. Nothing was run.', array( 'status' => 403, 'executed' => false ) );
 	}
 	if ( ! bt_mcp_abilities_available() ) {
 		return new WP_Error( 'bt_mcp_abilities_unavailable', 'This site has no WordPress Abilities API (needs WordPress 6.9 or later). Nothing was run.', array( 'status' => 501, 'executed' => false ) );

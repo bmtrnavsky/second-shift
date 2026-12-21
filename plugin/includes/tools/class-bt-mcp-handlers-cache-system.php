@@ -341,7 +341,7 @@ function bt_mcp_handle_wp_clear_cache( $args ) {
 	if ( $include_cdn ) {
 		return new WP_Error(
 			'bt_mcp_not_supported',
-			'include_cdn is not available in BT-MCP: no CDN adapter is ported. Clear the CDN zone in the host panel instead. Pure page/object caches are cleared without it.',
+			'include_cdn is not available in Second Shift MCP: no CDN adapter is ported. Clear the CDN zone in the host panel instead. Pure page/object caches are cleared without it.',
 			array( 'status' => 400 )
 		);
 	}
@@ -527,7 +527,7 @@ function bt_mcp_handle_wp_clear_cache( $args ) {
 	if ( 'site' === $scope ) {
 		$reply['cooldown_seconds'] = BT_MCP_SYSTEM_CACHE_COOLDOWN;
 		$reply['not_covered']      = array(
-			'hostinger-cdn'     => 'Observed, not purged: the Hostinger CDN (and any Cloudflare-style zone) has no adapter in BT-MCP. Purge it in the host panel if a change is still stale after the origin cache is clear.',
+			'hostinger-cdn'     => 'Observed, not purged: the Hostinger CDN (and any Cloudflare-style zone) has no adapter in Second Shift MCP. Purge it in the host panel if a change is still stale after the origin cache is clear.',
 			'other-page-caches' => 'Only LiteSpeed Cache and the object cache are ported. WP Rocket, W3TC, Cloudflare APO and the rest are not read or called.',
 		);
 	}

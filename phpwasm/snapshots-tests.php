@@ -816,7 +816,7 @@ function test_job_persistence() {
 	eq( bt_mcp_snap_run_cron(), array( 'updraft_backupnow_backup_database' ), 'cron runs the backupnow event' );
 	$job = get_site_option( 'updraft_jobdata_' . $nonce );
 	ok( is_array( $job ) && 'begun' === $job['jobstatus'], 'job data persisted under the nonce after boot' );
-	eq( $job['label'], 'BT-MCP snapshot', 'label reached the job' );
+	eq( $job['label'], 'Second Shift MCP snapshot', 'label reached the job' );
 	$g = run( 'wp_get_snapshot', array( 'nonce' => $nonce ) );
 	eq( $g['state'], 'in_progress', 'booted job reads in_progress' );
 	eq( $g['jobstatus'], 'begun', 'jobstatus from job data' );

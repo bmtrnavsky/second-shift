@@ -536,7 +536,7 @@ function bt_mcp_handle_wp_run_cron_event( $args ) {
 		return new WP_Error( 'bt_mcp_invalid_arg', 'hook must be at most 200 characters with no control characters.', array( 'status' => 400 ) );
 	}
 	if ( 0 === strpos( $hook, 'bt_mcp_' ) ) {
-		return new WP_Error( 'bt_mcp_own_hook', 'Refused: ' . $hook . ' belongs to BT-MCP (the audit prune). Its schedule runs on its own.', array( 'status' => 400 ) );
+		return new WP_Error( 'bt_mcp_own_hook', 'Refused: ' . $hook . ' belongs to Second Shift MCP (the audit prune). Its schedule runs on its own.', array( 'status' => 400 ) );
 	}
 
 	$matches = array();

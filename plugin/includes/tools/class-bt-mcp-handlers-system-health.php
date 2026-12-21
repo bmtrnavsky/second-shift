@@ -332,8 +332,8 @@ function bt_mcp_system_diagnostics( $probe ) {
 		'well_known_clear',
 		$well_known ? 'WARN' : 'PASS',
 		'/.well-known routes',
-		$well_known ? 'Rewrite rules claim /.well-known: ' . implode( ', ', array_slice( $well_known, 0, 5 ) ) . '. BT-MCP registers none; another plugin does.' : 'No rewrite rule claims /.well-known. BT-MCP registers none by design.',
-		$well_known ? 'Identify the plugin owning those rules; BT-MCP will not add its own.' : ''
+		$well_known ? 'Rewrite rules claim /.well-known: ' . implode( ', ', array_slice( $well_known, 0, 5 ) ) . '. Second Shift MCP registers none; another plugin does.' : 'No rewrite rule claims /.well-known. Second Shift MCP registers none by design.',
+		$well_known ? 'Identify the plugin owning those rules; Second Shift MCP will not add its own.' : ''
 	);
 
 	global $wpdb;

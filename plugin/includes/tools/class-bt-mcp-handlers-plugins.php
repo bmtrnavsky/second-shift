@@ -77,7 +77,7 @@ function bt_mcp_plugins_reject_unknown_args( $args, $allowed, $tool ) {
 		$tool,
 		'for',
 		array( 'package', 'url', 'zip', 'slug', 'version' ),
-		' Installing or refreshing from a URL, zip, third-party slug or specific version is not available: BT-MCP only acts on the update offer WordPress already stored for an installed plugin.'
+		' Installing or refreshing from a URL, zip, third-party slug or specific version is not available: Second Shift MCP only acts on the update offer WordPress already stored for an installed plugin.'
 	);
 }
 

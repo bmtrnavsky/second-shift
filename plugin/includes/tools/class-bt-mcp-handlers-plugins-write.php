@@ -102,7 +102,7 @@ function bt_mcp_handle_wp_activate_plugin( $args ) {
 		return new WP_Error( 'bt_mcp_forbidden', 'You cannot activate this plugin.', array( 'status' => 403 ) );
 	}
 	if ( is_multisite() && function_exists( 'is_network_only_plugin' ) && is_network_only_plugin( $plugin ) ) {
-		return new WP_Error( 'bt_mcp_network_unsupported', 'This plugin can only be activated network-wide, which needs a super-admin identity model BT-MCP does not implement. Activate it in wp-admin Network Admin -> Plugins.', array( 'status' => 403 ) );
+		return new WP_Error( 'bt_mcp_network_unsupported', 'This plugin can only be activated network-wide, which needs a super-admin identity model Second Shift MCP does not implement. Activate it in wp-admin Network Admin -> Plugins.', array( 'status' => 403 ) );
 	}
 
 	$header   = bt_mcp_plugins_header( $plugin );
@@ -189,7 +189,7 @@ function bt_mcp_handle_wp_deactivate_plugin( $args ) {
 		return $plugin;
 	}
 	if ( $plugin === bt_mcp_plugins_own() ) {
-		return new WP_Error( 'bt_mcp_self_deactivate', 'Refusing to deactivate BT-MCP itself: the request in flight would be cut off. Deactivate it in wp-admin.', array( 'status' => 400 ) );
+		return new WP_Error( 'bt_mcp_self_deactivate', 'Refusing to deactivate Second Shift MCP itself: the request in flight would be cut off. Deactivate it in wp-admin.', array( 'status' => 400 ) );
 	}
 	if ( ! current_user_can( 'activate_plugin', $plugin ) ) {
 		return new WP_Error( 'bt_mcp_forbidden', 'You cannot deactivate this plugin.', array( 'status' => 403 ) );
@@ -263,7 +263,7 @@ function bt_mcp_handle_wp_update_plugin( $args ) {
 		return $plugin;
 	}
 	if ( $plugin === bt_mcp_plugins_own() ) {
-		return new WP_Error( 'bt_mcp_self_update', 'BT-MCP cannot update itself over MCP: replacing its own files mid-request would cut off this connection. Update it in wp-admin.', array( 'status' => 400 ) );
+		return new WP_Error( 'bt_mcp_self_update', 'Second Shift MCP cannot update itself over MCP: replacing its own files mid-request would cut off this connection. Update it in wp-admin.', array( 'status' => 400 ) );
 	}
 	if ( ! current_user_can( 'update_plugins' ) ) {
 		return new WP_Error( 'bt_mcp_forbidden', 'You cannot update plugins on this site.', array( 'status' => 403 ) );

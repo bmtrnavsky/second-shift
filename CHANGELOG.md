@@ -15,6 +15,10 @@
   gone (not permitted) and tags were added.
 - Test harness: the widget stubs record any call to the private function, plus
   `array_version` assertions.
+- Every user-visible name now reads `Second Shift MCP` (Settings menu and
+  notices, ability and tool labels, server denials, snapshot labels and notes,
+  readme). Slugs, hooks, options, error codes, class and file names and the
+  `/wp-json/bt-mcp/mcp` route are unchanged.
 
 ## 1.0.0 — first public release (2026-12-15)
 
