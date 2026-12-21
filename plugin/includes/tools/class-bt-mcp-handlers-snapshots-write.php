@@ -429,7 +429,7 @@ function bt_mcp_handle_wp_restore_snapshot( $args ) {
 function bt_mcp_snapshot_maintenance( $on ) {
 	$file = ABSPATH . '.maintenance';
 	if ( $on ) {
-		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents -- runs in cron with no WP_Filesystem credentials; same file core's upgrader writes.
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents, PluginCheck.CodeAnalysis.WriteFile.ABSPATHDetected -- runs in cron with no WP_Filesystem credentials; same file core's upgrader writes.
 		return false !== file_put_contents( $file, '<?php $upgrading = ' . time() . '; ?>' );
 	}
 	if ( file_exists( $file ) ) {

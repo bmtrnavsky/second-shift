@@ -276,6 +276,7 @@ class BT_MCP_Snippets_Adapter {
 		}
 		$updated = self::find( $id );
 		if ( $updated ) {
+			// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Code Snippets' own action, fired the way its editor does.
 			do_action( 'code_snippets/update_snippet', $updated, $table );
 		}
 		return true;
@@ -684,7 +685,7 @@ function bt_mcp_snippets_probe( $scope ) {
 			array(
 				'timeout'     => 10,
 				'redirection' => 3,
-				'sslverify'   => apply_filters( 'https_local_ssl_verify', false ),
+				'sslverify'   => apply_filters( 'https_local_ssl_verify', false ), // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- core's own filter.
 				'headers'     => array( 'Cache-Control' => 'no-cache' ),
 			)
 		);

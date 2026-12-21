@@ -3923,7 +3923,7 @@ function bt_mcp_plugins_option_rows( $slug ) {
 	$values[] = $wpdb->esc_like( 'bt_mcp_' ) . '%';
 	$values[] = BT_MCP_PLUGINS_MAX_ROWS + 1;
 	$sql      = "SELECT option_name, option_value FROM {$wpdb->options} WHERE (" . implode( ' OR ', $clauses ) . ") AND option_name NOT LIKE %s ORDER BY option_name ASC LIMIT %d";
-	// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared -- placeholders are built above and bound here; the table name is core's.
+	// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- placeholders are built above and bound here; the table name is core's.
 	$rows = $wpdb->get_results( $wpdb->prepare( $sql, $values ) );
 	if ( null === $rows && ! empty( $wpdb->last_error ) ) {
 		return new WP_Error( 'bt_mcp_query_failed', 'The options table could not be read for this slug.', array( 'status' => 500 ) );
@@ -5033,6 +5033,7 @@ class BT_MCP_Snapshot_Provider_UpdraftPlus implements BT_MCP_Snapshot_Provider {
 		if ( $files && count( $files ) < count( $all ) ) {
 			$opts['restrict_files_to_override'] = $files;
 		}
+		// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- UpdraftPlus's own filter, applied the way its Backup Now does.
 		$opts = apply_filters( 'updraft_backupnow_options', $opts, array() );
 		// The backup runs in its own cron request: calling the backupnow action
 		// here would hold this MCP request open for the whole backup.
@@ -5118,6 +5119,7 @@ class BT_MCP_Snapshot_Provider_UpdraftPlus implements BT_MCP_Snapshot_Provider {
 			// restorer from this global, as its admin restore sets it; left
 			// unset, the db entity dies on a null use_wpdb() call.
 			$restorer                        = new Updraft_Restorer( new Updraft_Restorer_Skin(), $backup_set, false, $restore_options );
+			// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound -- UpdraftPlus reads its restorer from this global name.
 			$GLOBALS['updraftplus_restorer'] = $restorer;
 			$result                          = $restorer->perform_restore( $to_restore, $restore_options );
 			$restorer->post_restore_clean_up( $result, false );
@@ -5403,14 +5405,14 @@ function bt_mcp_snapshot_kick( $force ) {
 	$lock = sprintf( '%.22F', microtime( true ) );
 	set_transient( 'doing_cron', $lock );
 	$request = apply_filters(
-		'cron_request',
+		'cron_request', // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- core's own filter; this mirrors spawn_cron().
 		array(
 			'url'  => add_query_arg( 'doing_wp_cron', $lock, site_url( 'wp-cron.php' ) ),
 			'key'  => $lock,
 			'args' => array(
 				'timeout'   => 0.01,
 				'blocking'  => false,
-				'sslverify' => apply_filters( 'https_local_ssl_verify', false ),
+				'sslverify' => apply_filters( 'https_local_ssl_verify', false ), // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- core's own filter.
 			),
 		),
 		$lock
@@ -11196,7 +11198,7 @@ class BT_MCP_Undo {
 	public static function site_bytes() {
 		global $wpdb;
 		$table = self::table();
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.PreparedSQL.NotPrepared -- our table, no input.
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $table is $wpdb->prefix plus a constant; fixed query, no input; the byte cap must see live rows.
 		return (int) $wpdb->get_var( "SELECT SUM(bytes) FROM {$table} WHERE status <> 'expired'" );
 	}
 
@@ -11264,7 +11266,7 @@ class BT_MCP_Undo {
 			$enc      = wp_json_encode( self::redact( $result['previous'] ) );
 			$previous = false === $enc ? '' : (string) $enc;
 		}
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- our table.
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- our table; $wpdb->update() escapes every value; a write is never cached.
 		$wpdb->update(
 			self::table(),
 			array(
@@ -11284,7 +11286,7 @@ class BT_MCP_Undo {
 	public static function row( $id ) {
 		global $wpdb;
 		$table = self::table();
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.PreparedSQL.NotPrepared -- our table, bound id.
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $table is $wpdb->prefix plus a constant; values are bound by prepare(); ledger state is read live, never cached.
 		$row = $wpdb->get_row( $wpdb->prepare( "SELECT * FROM {$table} WHERE id = %d", (int) $id ), ARRAY_A );
 		return is_array( $row ) ? $row : null;
 	}
@@ -11322,7 +11324,7 @@ class BT_MCP_Undo {
 		global $wpdb;
 		$table = self::table();
 		$now   = gmdate( 'Y-m-d H:i:s' );
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- our table.
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $table is $wpdb->prefix plus a constant; values are bound by prepare(); a write is never cached.
 		$wpdb->query( $wpdb->prepare( "DELETE FROM {$table} WHERE expires_at < %s", $now ) );
 	}
 }
@@ -11759,8 +11761,8 @@ function bt_mcp_capture_menu_item( $args ) {
 				'post_status'    => 'any',
 				'posts_per_page' => 500,
 				'fields'         => 'ids',
-				'meta_key'       => '_menu_item_menu_item_parent', // phpcs:ignore WordPress.DB.SlowDBQuery.slow_query_meta_key
-				'meta_value'     => (string) $id, // phpcs:ignore WordPress.DB.SlowDBQuery.slow_query_meta_value
+				'meta_key'       => '_menu_item_menu_item_parent', // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- children of one menu item, capped at 500; the core nav-menu pattern.
+				'meta_value'     => (string) $id, // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_value -- children of one menu item, capped at 500; the core nav-menu pattern.
 			)
 		) as $child ) {
 			$children[] = (int) ( is_object( $child ) ? $child->ID : $child );
@@ -12623,7 +12625,7 @@ class BT_MCP_Queue {
 	private static function find( $where, $vals ) {
 		global $wpdb;
 		$table = self::table();
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.PreparedSQL.NotPrepared -- our table, bound values.
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $table is $wpdb->prefix plus a constant; $where is a fixed clause from this class (all callers pass literals) whose placeholders bind $vals; queue rows are read live.
 		$row = $wpdb->get_row( $wpdb->prepare( "SELECT * FROM {$table} WHERE {$where} ORDER BY id DESC LIMIT 1", $vals ), ARRAY_A );
 		return is_array( $row ) ? $row : null;
 	}
@@ -12650,13 +12652,13 @@ class BT_MCP_Queue {
 	 */
 	private static function update( $id, $data ) {
 		global $wpdb;
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- our table.
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- our table; $wpdb->update() escapes every value; a write is never cached.
 		$ok = $wpdb->update( self::table(), $data, array( 'id' => (int) $id ) );
 		if ( false === $ok ) {
 			return false;
 		}
 		$table = self::table();
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.PreparedSQL.NotPrepared -- our table, bound id.
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $table is $wpdb->prefix plus a constant; values are bound by prepare(); queue state is read live, never cached.
 		$back = $wpdb->get_row( $wpdb->prepare( "SELECT * FROM {$table} WHERE id = %d", (int) $id ), ARRAY_A );
 		if ( ! is_array( $back ) ) {
 			return false;
@@ -12679,7 +12681,7 @@ class BT_MCP_Queue {
 		global $wpdb;
 		self::sweep();
 		$table = self::table();
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.PreparedSQL.NotPrepared -- our table, bound limit.
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $table is $wpdb->prefix plus a constant; values are bound by prepare(); queue state is read live, never cached.
 		$rows = $wpdb->get_results( $wpdb->prepare( "SELECT * FROM {$table} WHERE status IN ('pending','stale') ORDER BY id ASC LIMIT %d", max( 1, (int) $limit ) ), ARRAY_A );
 		return is_array( $rows ) ? $rows : array();
 	}
@@ -12692,7 +12694,7 @@ class BT_MCP_Queue {
 	public static function pending_count() {
 		global $wpdb;
 		$table = self::table();
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.PreparedSQL.NotPrepared -- our table, no input.
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $table is $wpdb->prefix plus a constant; fixed query, no input; the count is read live.
 		return (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$table} WHERE status IN ('pending','stale')" );
 	}
 
@@ -12705,12 +12707,12 @@ class BT_MCP_Queue {
 		global $wpdb;
 		$table = self::table();
 		$now   = gmdate( 'Y-m-d H:i:s' );
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- our table.
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $table is $wpdb->prefix plus a constant; values are bound by prepare(); a write is never cached.
 		$wpdb->query( $wpdb->prepare( "UPDATE {$table} SET status = 'expired', args_enc = '' WHERE status IN ('pending','stale','approved') AND expires_at < %s", $now ) );
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- our table.
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $table is $wpdb->prefix plus a constant; values are bound by prepare(); a write is never cached.
 		$wpdb->query( $wpdb->prepare( "UPDATE {$table} SET status = 'failed', args_enc = '', result = 'interrupted' WHERE status = 'executing' AND expires_at < %s", $now ) );
 		$cutoff = gmdate( 'Y-m-d H:i:s', time() - self::RETENTION_DAYS * DAY_IN_SECONDS );
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- our table.
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $table is $wpdb->prefix plus a constant; values are bound by prepare(); a write is never cached.
 		$wpdb->query( $wpdb->prepare( "DELETE FROM {$table} WHERE created_at < %s", $cutoff ) );
 	}
 
@@ -12838,7 +12840,7 @@ class BT_MCP_Queue {
 	public static function noted( $limit = 50 ) {
 		global $wpdb;
 		$table = self::table();
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- our table.
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $table is $wpdb->prefix plus a constant; values are bound by prepare(); queue state is read live, never cached.
 		return (array) $wpdb->get_results( $wpdb->prepare( "SELECT * FROM {$table} WHERE status = 'noted' ORDER BY id DESC LIMIT %d", max( 1, (int) $limit ) ), ARRAY_A );
 	}
 
@@ -12862,7 +12864,7 @@ class BT_MCP_Queue {
 			return null;
 		}
 		$table = self::table();
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- our table, bound id.
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $table is $wpdb->prefix plus a constant; values are bound by prepare(); a write is never cached.
 		$n = $wpdb->query( $wpdb->prepare( "UPDATE {$table} SET status = 'executing' WHERE id = %d AND status = 'approved'", (int) $row['id'] ) );
 		if ( 1 !== (int) $n ) {
 			return null;
@@ -12891,7 +12893,7 @@ class BT_MCP_Queue {
 		$table = self::table();
 		$fresh = self::target_sha( $tool, $args );
 		if ( ! hash_equals( (string) $row['before_sha'], $fresh ) ) {
-			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- our table, bound id.
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $table is $wpdb->prefix plus a constant; values are bound by prepare(); a write is never cached.
 			$n = $wpdb->query( $wpdb->prepare( "UPDATE {$table} SET status = 'stale' WHERE id = %d AND status IN ('pending','stale')", (int) $row['id'] ) );
 			if ( 1 !== (int) $n ) {
 				return self::lost_race( $row );
@@ -12903,7 +12905,7 @@ class BT_MCP_Queue {
 		// above and this write are not atomic, so two token uses racing
 		// each other (or racing a screen approve) must not both run the
 		// call. Only the winner (one affected row) proceeds.
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- our table, bound values.
+		// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $table is $wpdb->prefix plus a constant; values are bound by prepare(); a write is never cached.
 		$n = $wpdb->query(
 			$wpdb->prepare(
 				"UPDATE {$table} SET status = 'executed', args_enc = '', decided_by = %d, decided_at = %s, result = 'executed through the interactive approval_token' WHERE id = %d AND status IN ('pending','stale')",
@@ -12912,6 +12914,7 @@ class BT_MCP_Queue {
 				(int) $row['id']
 			)
 		);
+		// phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
 		if ( 1 !== (int) $n ) {
 			return self::lost_race( $row );
 		}
@@ -13083,7 +13086,7 @@ class BT_MCP_Queue {
 		$until = gmdate( 'Y-m-d H:i:s', time() + self::APPROVED_HOURS * HOUR_IN_SECONDS );
 		$tries = (int) $row['attempts'] + 1;
 		if ( $retry ) {
-			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- our table, bound values.
+			// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $table is $wpdb->prefix plus a constant; values are bound by prepare(); a write is never cached.
 			$n = $wpdb->query(
 				$wpdb->prepare(
 					"UPDATE {$table} SET status = 'executing', decided_by = %d, decided_at = %s, attempts = %d, expires_at = %s WHERE id = %d AND status = 'failed' AND attempts = %d AND args_enc <> ''",
@@ -13095,8 +13098,9 @@ class BT_MCP_Queue {
 					(int) $row['attempts']
 				)
 			);
+			// phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
 		} else {
-			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- our table, bound values.
+			// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $table is $wpdb->prefix plus a constant; values are bound by prepare(); a write is never cached.
 			$n = $wpdb->query(
 				$wpdb->prepare(
 					"UPDATE {$table} SET status = 'executing', decided_by = %d, decided_at = %s, attempts = %d, expires_at = %s WHERE id = %d AND status IN ('pending','stale')",
@@ -13107,6 +13111,7 @@ class BT_MCP_Queue {
 					(int) $row['id']
 				)
 			);
+			// phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
 		}
 		if ( false === $n ) {
 			BT_MCP_Audit::log( 'bt-mcp/queue-approve', array( 'id' => (string) $approval_id ), 'error', 'bt_mcp_write_mismatch' );

@@ -200,6 +200,7 @@ class BT_MCP_Presets {
 		if ( '' === $secret ) {
 			$secret = hash( 'sha256', microtime( true ) . '|' . $user_id . '|' . wp_salt( 'auth' ) );
 		}
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- seat table is ours; $wpdb->insert() escapes every value.
 		$ok = $wpdb->insert(
 			self::table(),
 			array(
@@ -250,6 +251,7 @@ class BT_MCP_Presets {
 		if ( ! $row ) {
 			return new WP_Error( 'bt_mcp_bad_seat', 'No such seat record. Nothing was revoked.', array( 'status' => 404 ) );
 		}
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- seat table is ours; $wpdb->update() escapes every value; a write is never cached.
 		$ok = $wpdb->update( self::table(), array( 'revoked' => 1 ), array( 'id' => $id ) );
 		if ( false === $ok ) {
 			return new WP_Error( 'bt_mcp_preset_store_failed', 'The seat record could not be revoked. Nothing was revoked.', array( 'status' => 500 ) );
@@ -298,6 +300,7 @@ class BT_MCP_Presets {
 			return new WP_Error( 'bt_mcp_no_connecting_user', 'No pinned connecting user to migrate.', array( 'status' => 400 ) );
 		}
 		$preset = $connecting === (int) BT_MCP_Capabilities::admin_user_id() ? 'admin' : 'editor';
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- seat table is ours; $wpdb->insert() escapes every value.
 		$ok     = $wpdb->insert(
 			self::table(),
 			array(

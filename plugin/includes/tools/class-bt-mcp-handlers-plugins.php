@@ -428,7 +428,7 @@ function bt_mcp_plugins_option_rows( $slug ) {
 	$values[] = $wpdb->esc_like( 'bt_mcp_' ) . '%';
 	$values[] = BT_MCP_PLUGINS_MAX_ROWS + 1;
 	$sql      = "SELECT option_name, option_value FROM {$wpdb->options} WHERE (" . implode( ' OR ', $clauses ) . ") AND option_name NOT LIKE %s ORDER BY option_name ASC LIMIT %d";
-	// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared -- placeholders are built above and bound here; the table name is core's.
+	// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- placeholders are built above and bound here; the table name is core's.
 	$rows = $wpdb->get_results( $wpdb->prepare( $sql, $values ) );
 	if ( null === $rows && ! empty( $wpdb->last_error ) ) {
 		return new WP_Error( 'bt_mcp_query_failed', 'The options table could not be read for this slug.', array( 'status' => 500 ) );

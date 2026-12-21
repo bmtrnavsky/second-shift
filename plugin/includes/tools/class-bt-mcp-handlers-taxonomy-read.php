@@ -144,7 +144,7 @@ function bt_mcp_tax_query_args( $tax, $args, $allow_meta, $allowed_orderby ) {
 
 	foreach ( array(
 		'include'           => true,
-		'exclude'           => false,
+		'exclude'           => false, // phpcs:ignore WordPressVIPMinimum.Performance.WPQueryParams.PostNotIn_exclude -- a get_terms() argument, not a posts query.
 		'exclude_tree'      => false,
 		'term_taxonomy_id'  => false,
 	) as $key => $non_empty ) {
@@ -277,6 +277,7 @@ function bt_mcp_tax_meta_filter_args( $args, $tax ) {
 		);
 	}
 
+	// phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- caller-requested term meta filter, validated above.
 	$out = array( 'meta_key' => $key );
 
 	if ( null !== $compare && '' !== $compare ) {
@@ -301,6 +302,7 @@ function bt_mcp_tax_meta_filter_args( $args, $tax ) {
 		if ( in_array( $compare, array( 'BETWEEN', 'NOT BETWEEN' ), true ) && 2 !== count( preg_split( '/[,\s]+/', trim( $value ) ) ) ) {
 			return new WP_Error( 'bt_mcp_bad_arg', 'meta_compare ' . $compare . ' needs exactly two comma-separated values in meta_value, for example "10,20".', array( 'status' => 400 ) );
 		}
+		// phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_value -- caller-requested term meta filter, validated above.
 		$out['meta_value'] = $value;
 	} elseif ( null !== $compare && ! in_array( $compare, array( 'EXISTS', 'NOT EXISTS' ), true ) ) {
 		return new WP_Error( 'bt_mcp_bad_arg', 'meta_compare ' . $compare . ' needs a meta_value: without one WordPress ignores the operator and matches every term with the key.', array( 'status' => 400 ) );

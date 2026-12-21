@@ -398,6 +398,7 @@ class BT_MCP_Snapshot_Provider_UpdraftPlus implements BT_MCP_Snapshot_Provider {
 		if ( $files && count( $files ) < count( $all ) ) {
 			$opts['restrict_files_to_override'] = $files;
 		}
+		// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- UpdraftPlus's own filter, applied the way its Backup Now does.
 		$opts = apply_filters( 'updraft_backupnow_options', $opts, array() );
 		// The backup runs in its own cron request: calling the backupnow action
 		// here would hold this MCP request open for the whole backup.
@@ -483,6 +484,7 @@ class BT_MCP_Snapshot_Provider_UpdraftPlus implements BT_MCP_Snapshot_Provider {
 			// restorer from this global, as its admin restore sets it; left
 			// unset, the db entity dies on a null use_wpdb() call.
 			$restorer                        = new Updraft_Restorer( new Updraft_Restorer_Skin(), $backup_set, false, $restore_options );
+			// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound -- UpdraftPlus reads its restorer from this global name.
 			$GLOBALS['updraftplus_restorer'] = $restorer;
 			$result                          = $restorer->perform_restore( $to_restore, $restore_options );
 			$restorer->post_restore_clean_up( $result, false );
@@ -768,14 +770,14 @@ function bt_mcp_snapshot_kick( $force ) {
 	$lock = sprintf( '%.22F', microtime( true ) );
 	set_transient( 'doing_cron', $lock );
 	$request = apply_filters(
-		'cron_request',
+		'cron_request', // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- core's own filter; this mirrors spawn_cron().
 		array(
 			'url'  => add_query_arg( 'doing_wp_cron', $lock, site_url( 'wp-cron.php' ) ),
 			'key'  => $lock,
 			'args' => array(
 				'timeout'   => 0.01,
 				'blocking'  => false,
-				'sslverify' => apply_filters( 'https_local_ssl_verify', false ),
+				'sslverify' => apply_filters( 'https_local_ssl_verify', false ), // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- core's own filter.
 			),
 		),
 		$lock

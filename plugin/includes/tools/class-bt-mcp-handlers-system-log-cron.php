@@ -626,6 +626,7 @@ function bt_mcp_handle_wp_run_cron_event( $args ) {
 	add_filter( 'wp_doing_cron', '__return_true', PHP_INT_MAX );
 	wp_set_current_user( 0 );
 	try {
+		// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.DynamicHooknameFound -- runs a stored cron event's own hook on demand, as wp-cron does.
 		do_action_ref_array( $hook, $stored );
 	} catch ( Throwable $e ) {
 		$error = get_class( $e ) . ': ' . $e->getMessage();

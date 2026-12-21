@@ -469,6 +469,7 @@ function bt_mcp_blockspec_blocksy_set( $slug, $enable ) {
 	}
 	update_option( BT_MCP_BLOCKSY_EXTENSIONS_OPTION, array_values( array_unique( $active ) ) );
 	if ( function_exists( 'do_action' ) ) {
+		// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Blocksy's own cache-refresh action, fired on purpose.
 		do_action( 'blocksy:dynamic-css:refresh-caches' );
 	}
 	return true;

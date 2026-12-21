@@ -582,8 +582,8 @@ function bt_mcp_handle_wp_delete_media( $args ) {
 			'post_status'    => 'any',
 			'posts_per_page' => BT_MCP_MEDIA_MAX_PAGE,
 			'fields'         => 'ids',
-			'meta_key'       => '_thumbnail_id',
-			'meta_value'     => $attachment_id,
+			'meta_key'       => '_thumbnail_id', // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- posts that feature this attachment; capped at BT_MCP_MEDIA_MAX_PAGE.
+			'meta_value'     => $attachment_id, // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_value -- posts that feature this attachment; capped at BT_MCP_MEDIA_MAX_PAGE.
 		)
 	);
 	foreach ( $users as $user_post_id ) {

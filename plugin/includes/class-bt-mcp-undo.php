@@ -233,7 +233,7 @@ class BT_MCP_Undo {
 	public static function site_bytes() {
 		global $wpdb;
 		$table = self::table();
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.PreparedSQL.NotPrepared -- our table, no input.
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $table is $wpdb->prefix plus a constant; fixed query, no input; the byte cap must see live rows.
 		return (int) $wpdb->get_var( "SELECT SUM(bytes) FROM {$table} WHERE status <> 'expired'" );
 	}
 
@@ -301,7 +301,7 @@ class BT_MCP_Undo {
 			$enc      = wp_json_encode( self::redact( $result['previous'] ) );
 			$previous = false === $enc ? '' : (string) $enc;
 		}
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- our table.
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- our table; $wpdb->update() escapes every value; a write is never cached.
 		$wpdb->update(
 			self::table(),
 			array(
@@ -321,7 +321,7 @@ class BT_MCP_Undo {
 	public static function row( $id ) {
 		global $wpdb;
 		$table = self::table();
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.PreparedSQL.NotPrepared -- our table, bound id.
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $table is $wpdb->prefix plus a constant; values are bound by prepare(); ledger state is read live, never cached.
 		$row = $wpdb->get_row( $wpdb->prepare( "SELECT * FROM {$table} WHERE id = %d", (int) $id ), ARRAY_A );
 		return is_array( $row ) ? $row : null;
 	}
@@ -359,7 +359,7 @@ class BT_MCP_Undo {
 		global $wpdb;
 		$table = self::table();
 		$now   = gmdate( 'Y-m-d H:i:s' );
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- our table.
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $table is $wpdb->prefix plus a constant; values are bound by prepare(); a write is never cached.
 		$wpdb->query( $wpdb->prepare( "DELETE FROM {$table} WHERE expires_at < %s", $now ) );
 	}
 }
@@ -796,8 +796,8 @@ function bt_mcp_capture_menu_item( $args ) {
 				'post_status'    => 'any',
 				'posts_per_page' => 500,
 				'fields'         => 'ids',
-				'meta_key'       => '_menu_item_menu_item_parent', // phpcs:ignore WordPress.DB.SlowDBQuery.slow_query_meta_key
-				'meta_value'     => (string) $id, // phpcs:ignore WordPress.DB.SlowDBQuery.slow_query_meta_value
+				'meta_key'       => '_menu_item_menu_item_parent', // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- children of one menu item, capped at 500; the core nav-menu pattern.
+				'meta_value'     => (string) $id, // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_value -- children of one menu item, capped at 500; the core nav-menu pattern.
 			)
 		) as $child ) {
 			$children[] = (int) ( is_object( $child ) ? $child->ID : $child );

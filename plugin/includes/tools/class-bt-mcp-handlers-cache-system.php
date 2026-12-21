@@ -138,6 +138,7 @@ function bt_mcp_cache_purge_litespeed( $scope, $post_ids, $rows, $dry_run ) {
 			);
 		}
 		if ( has_action( 'litespeed_purge' ) ) {
+			// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- LiteSpeed Cache's own purge action, fired on purpose.
 			do_action( 'litespeed_purge', '*' );
 			return bt_mcp_cache_layer( 'litespeed-cache', $label, 'page', 'cleared', array( 'detail' => 'LiteSpeed Cache cleared this site\'s page cache.' ) );
 		}
@@ -151,6 +152,7 @@ function bt_mcp_cache_purge_litespeed( $scope, $post_ids, $rows, $dry_run ) {
 	$post_done = false;
 	if ( 'posts' === $scope && has_action( 'litespeed_purge_post' ) ) {
 		foreach ( $post_ids as $post_id ) {
+			// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- LiteSpeed Cache's own purge action, fired on purpose.
 			do_action( 'litespeed_purge_post', (int) $post_id );
 		}
 		$post_done = true;
@@ -159,6 +161,7 @@ function bt_mcp_cache_purge_litespeed( $scope, $post_ids, $rows, $dry_run ) {
 	$url_done = false;
 	if ( has_action( 'litespeed_purge_url' ) ) {
 		foreach ( $rows as $row ) {
+			// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- LiteSpeed Cache's own purge action, fired on purpose.
 			do_action( 'litespeed_purge_url', bt_mcp_cache_url_path( $row['url'] ) );
 		}
 		$url_done = true;

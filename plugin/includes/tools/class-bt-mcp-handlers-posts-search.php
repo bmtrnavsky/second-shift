@@ -102,7 +102,7 @@ function bt_mcp_handle_wp_list_posts( $args ) {
 		$query_args['post__in'] = array_map( 'absint', array_slice( $args['include'], 0, 100 ) );
 	}
 	if ( isset( $args['exclude'] ) && is_array( $args['exclude'] ) ) {
-		$query_args['post__not_in'] = array_map( 'absint', array_slice( $args['exclude'], 0, 100 ) );
+		$query_args['post__not_in'] = array_map( 'absint', array_slice( $args['exclude'], 0, 100 ) ); // phpcs:ignore WordPressVIPMinimum.Performance.WPQueryParams.PostNotIn_post__not_in -- caller-requested exclude list, capped at 100 ids.
 	}
 	if ( isset( $args['slug'] ) && is_array( $args['slug'] ) ) {
 		$query_args['post_name__in'] = array_map( 'sanitize_title', array_slice( $args['slug'], 0, 50 ) );
@@ -140,8 +140,10 @@ function bt_mcp_handle_wp_list_posts( $args ) {
 		if ( is_protected_meta( $meta_key, 'post' ) && ! current_user_can( 'edit_others_posts' ) ) {
 			return new WP_Error( 'bt_mcp_protected_meta', 'Filtering on a protected meta key needs edit_others_posts.', array( 'status' => 403 ) );
 		}
+		// phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- caller-requested meta filter; protected keys are gated above; capped by posts_per_page.
 		$query_args['meta_key'] = $meta_key;
 		if ( isset( $args['meta_value'] ) ) {
+			// phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_value -- caller-requested meta filter; protected keys are gated above; capped by posts_per_page.
 			$query_args['meta_value'] = sanitize_text_field( (string) $args['meta_value'] );
 		}
 		$compare = isset( $args['meta_compare'] ) ? strtoupper( (string) $args['meta_compare'] ) : '=';

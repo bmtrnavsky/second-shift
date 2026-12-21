@@ -338,11 +338,12 @@ function bt_mcp_system_diagnostics( $probe ) {
 
 	global $wpdb;
 	$table = method_exists( 'BT_MCP_Audit', 'table' ) ? BT_MCP_Audit::table() : $wpdb->prefix . 'bt_mcp_audit';
+	// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- health check: is the audit table there right now; the name is bound by prepare().
 	$found = $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) );
 	if ( $found !== $table ) {
 		$checks[] = bt_mcp_system_check( 'audit_table', 'FAIL', 'Audit table', 'The table ' . $table . ' does not exist, so tool calls are not being recorded.', 'Deactivate and reactivate the plugin to run the table installer.' );
 	} else {
-		$rows     = (int) $wpdb->get_var( 'SELECT COUNT(*) FROM ' . $table ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- table name is ours; a count needs no prepare.
+		$rows     = (int) $wpdb->get_var( 'SELECT COUNT(*) FROM ' . $table ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter -- table name is $wpdb->prefix plus a constant; a count needs no prepare.
 		$checks[] = bt_mcp_system_check( 'audit_table', 'PASS', 'Audit table', 'The audit table exists with ' . $rows . ' row(s).' );
 	}
 

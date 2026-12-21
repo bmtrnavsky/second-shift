@@ -12,11 +12,11 @@ if ( ! defined( 'WP_UNINSTALL_PLUGIN' ) ) {
 
 global $wpdb;
 $table = $wpdb->prefix . 'bt_mcp_audit';
-// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.SchemaChange
+// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.SchemaChange, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- uninstall drops our own table; the name is $wpdb->prefix plus a constant.
 $wpdb->query( "DROP TABLE IF EXISTS {$table}" );
 foreach ( array( 'bt_mcp_undo', 'bt_mcp_pending' ) as $smart_table ) {
 	$smart_table = $wpdb->prefix . $smart_table;
-	// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.SchemaChange
+	// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.SchemaChange, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- uninstall drops our own table; the name is $wpdb->prefix plus a constant.
 	$wpdb->query( "DROP TABLE IF EXISTS {$smart_table}" );
 }
 delete_option( 'bt_mcp_connecting_user' );
