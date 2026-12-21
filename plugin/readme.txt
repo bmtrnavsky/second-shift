@@ -1,10 +1,10 @@
 === Second Shift MCP ===
 Contributors: bradtrnavsky
-Tags: mcp, ai, wordpress
+Tags: mcp, ai, model context protocol, ai agent, automation
 Requires at least: 6.9
-Tested up to: 7.13
+Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.0.0
+Stable tag: 1.0.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/old-licenses/gpl-2.0.txt
 
@@ -51,6 +51,11 @@ analytics reads travel only between your server and the hosts you
 configured.
 
 == Changelog ==
+
+= 1.0.1 =
+WordPress.org Plugin Check fixes: the widget tools read the stored sidebars
+option instead of a core-private function, database ignore annotations now
+parse, readme tags and Tested up to corrected. See CHANGELOG.md.
 
 = 1.0.0 =
 First public release. Renamed from BT-MCP to Second Shift MCP. Fixes the

@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.0.1 — WordPress.org Plugin Check fixes (2026-12-21)
+
+- Widget tools (`wp_list_sidebars`, `wp_list_widgets`, and sidebar validation in
+  create/update) read the stored `sidebars_widgets` option instead of the
+  core-private `wp_get_sidebars_widgets()`. Plugin Check forbids that function.
+  The `sidebars_widgets` display filter no longer applies to these reads;
+  writes are unchanged.
+- Database ignore annotations in the audit log used an em dash where PHPCS
+  needs ` -- `, so most were never honoured. They are fixed and list every
+  sniff on their statement. The seat-table reads in presets are annotated too.
+  No query changed.
+- readme: `Tested up to: 7.2` (was the invalid `7.13`); the `wordpress` tag is
+  gone (not permitted) and tags were added.
+- Test harness: the widget stubs record any call to the private function, plus
+  `array_version` assertions.
+
 ## 1.0.0 — first public release (2026-12-15)
 
 - Public release as Second Shift MCP, from the live 0.2.1 plugin code (176-tool
