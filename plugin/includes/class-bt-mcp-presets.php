@@ -245,6 +245,7 @@ class BT_MCP_Presets {
 			return new WP_Error( 'bt_mcp_confirm_required', 'Tick the are-you-sure confirmation to revoke this seat. Nothing was revoked.', array( 'status' => 409 ) );
 		}
 		global $wpdb;
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- self::table() is $wpdb->prefix plus a constant; the id is bound by prepare(); seat rows are read live.
 		$row = $wpdb->get_row( $wpdb->prepare( 'SELECT * FROM ' . self::table() . ' WHERE id = %d', $id ), ARRAY_A );
 		if ( ! $row ) {
 			return new WP_Error( 'bt_mcp_bad_seat', 'No such seat record. Nothing was revoked.', array( 'status' => 404 ) );
@@ -264,6 +265,7 @@ class BT_MCP_Presets {
 	 */
 	public static function list_seats() {
 		global $wpdb;
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- self::table() is $wpdb->prefix plus a constant; fixed query, no input; seat rows are read live.
 		$rows = $wpdb->get_results( 'SELECT id, user_id, preset, created_by, created_at, revoked FROM ' . self::table() . ' WHERE revoked = 0 ORDER BY id DESC', ARRAY_A );
 		if ( ! is_array( $rows ) ) {
 			return array();
@@ -286,6 +288,7 @@ class BT_MCP_Presets {
 	 */
 	public static function migrate_existing() {
 		global $wpdb;
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- self::table() is $wpdb->prefix plus a constant; fixed query, no input; seat rows are read live.
 		$have = (int) $wpdb->get_var( 'SELECT COUNT(*) FROM ' . self::table() );
 		if ( $have > 0 ) {
 			return array( 'migrated' => false, 'reason' => 'table-not-empty' );

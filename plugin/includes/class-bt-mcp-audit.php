@@ -167,11 +167,11 @@ class BT_MCP_Audit {
 	 */
 	private static function insert_row( $row ) {
 		global $wpdb;
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery — audit table is ours.
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- audit table is ours.
 		$ok = $wpdb->insert( self::table(), $row );
 		if ( false === $ok ) {
 			unset( $row['target'] );
-			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery — audit table is ours.
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- audit table is ours.
 			$ok = $wpdb->insert( self::table(), $row );
 		}
 		return ( false === $ok ) ? 0 : (int) $wpdb->insert_id;
@@ -216,7 +216,7 @@ class BT_MCP_Audit {
 		global $wpdb;
 		$id = (int) $id;
 		if ( $id > 0 && method_exists( $wpdb, 'update' ) ) {
-			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery — audit table is ours.
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- audit table is ours; a write is never cached.
 			$ok = $wpdb->update(
 				self::table(),
 				array(
@@ -256,7 +256,7 @@ class BT_MCP_Audit {
 		global $wpdb;
 		$table = self::table();
 		$limit = max( 1, min( 500, (int) $limit ) );
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery — audit table is ours.
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $table is $wpdb->prefix plus a constant; the limit is bound by prepare(); audit reads must be live.
 		return $wpdb->get_results( $wpdb->prepare( "SELECT * FROM {$table} ORDER BY id DESC LIMIT %d", $limit ), ARRAY_A );
 	}
 
@@ -315,7 +315,7 @@ class BT_MCP_Audit {
 		$where  = self::where( $filters );
 		$sql    = "SELECT * FROM {$table}" . $where['sql'] . ' ORDER BY id DESC LIMIT %d OFFSET %d';
 		$values = array_merge( $where['values'], array( $limit, $offset ) );
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.PreparedSQL.NotPrepared — placeholders are built from the allowlist above and bound here.
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $sql is the prefixed table plus fixed clauses from the where() allowlist; every value is bound by prepare() here.
 		return $wpdb->get_results( $wpdb->prepare( $sql, $values ), ARRAY_A );
 	}
 
@@ -331,10 +331,10 @@ class BT_MCP_Audit {
 		$where  = self::where( $filters );
 		$sql    = "SELECT COUNT(*) FROM {$table}" . $where['sql'];
 		if ( ! $where['values'] ) {
-			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.PreparedSQL.NotPrepared — no user input in this branch.
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $sql is the prefixed table only; this branch has no values to bind.
 			return (int) $wpdb->get_var( $sql );
 		}
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.PreparedSQL.NotPrepared — placeholders from the allowlist, bound here.
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $sql is the prefixed table plus fixed clauses from the where() allowlist; every value is bound by prepare() here.
 		return (int) $wpdb->get_var( $wpdb->prepare( $sql, $where['values'] ) );
 	}
 
@@ -346,7 +346,7 @@ class BT_MCP_Audit {
 	public static function max_id() {
 		global $wpdb;
 		$table = self::table();
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.PreparedSQL.NotPrepared — table name is ours, no user input.
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $table is $wpdb->prefix plus a constant; no input.
 		return (int) $wpdb->get_var( "SELECT MAX(id) FROM {$table}" );
 	}
 
@@ -357,7 +357,7 @@ class BT_MCP_Audit {
 		global $wpdb;
 		$table = self::table();
 		$cutoff = gmdate( 'Y-m-d H:i:s', time() - ( BT_MCP_AUDIT_RETENTION_DAYS * DAY_IN_SECONDS ) );
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery — audit table is ours.
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $table is $wpdb->prefix plus a constant; the cutoff is bound by prepare().
 		$wpdb->query( $wpdb->prepare( "DELETE FROM {$table} WHERE logged_at < %s", $cutoff ) );
 	}
 }
