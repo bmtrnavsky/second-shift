@@ -9601,7 +9601,7 @@ class BT_MCP_Audit {
 	 */
 	private static function client_ip() {
 		if ( ! empty( $_SERVER['REMOTE_ADDR'] ) ) {
-			return (string) $_SERVER['REMOTE_ADDR'];
+			return sanitize_text_field( wp_unslash( $_SERVER['REMOTE_ADDR'] ) );
 		}
 		return '';
 	}

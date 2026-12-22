@@ -31,7 +31,7 @@ class BT_MCP_Admin {
 		if ( isset( $_POST['bt_mcp_preset_assign'] ) && current_user_can( 'manage_options' ) ) {
 			check_admin_referer( 'bt_mcp_preset_assign' );
 			// phpcs:disable WordPress.Security.NonceVerification.Missing -- verified by check_admin_referer() above.
-			$raw_user = isset( $_POST['bt_mcp_preset_user'] ) ? trim( (string) wp_unslash( $_POST['bt_mcp_preset_user'] ) ) : '';
+			$raw_user = isset( $_POST['bt_mcp_preset_user'] ) ? sanitize_text_field( wp_unslash( $_POST['bt_mcp_preset_user'] ) ) : '';
 			$preset   = isset( $_POST['bt_mcp_preset'] ) ? sanitize_key( wp_unslash( $_POST['bt_mcp_preset'] ) ) : '';
 			$confirm  = ! empty( $_POST['bt_mcp_preset_confirm'] );
 			// phpcs:enable WordPress.Security.NonceVerification.Missing
@@ -46,7 +46,7 @@ class BT_MCP_Admin {
 		if ( isset( $_POST['bt_mcp_preset_revoke'] ) && current_user_can( 'manage_options' ) ) {
 			check_admin_referer( 'bt_mcp_preset_revoke' );
 			// phpcs:disable WordPress.Security.NonceVerification.Missing -- verified by check_admin_referer() above.
-			$raw_id  = isset( $_POST['bt_mcp_preset_seat'] ) ? trim( (string) wp_unslash( $_POST['bt_mcp_preset_seat'] ) ) : '';
+			$raw_id  = isset( $_POST['bt_mcp_preset_seat'] ) ? sanitize_text_field( wp_unslash( $_POST['bt_mcp_preset_seat'] ) ) : '';
 			$confirm = ! empty( $_POST['bt_mcp_preset_revoke_confirm'] );
 			// phpcs:enable WordPress.Security.NonceVerification.Missing
 			$result = BT_MCP_Presets::revoke( preg_match( '/^\d+$/', $raw_id ) ? absint( $raw_id ) : 0, $confirm );
@@ -72,9 +72,9 @@ class BT_MCP_Admin {
 			check_admin_referer( 'bt_mcp_save_mode' );
 			// phpcs:disable WordPress.Security.NonceVerification.Missing -- verified by check_admin_referer() above.
 			$mode   = isset( $_POST['bt_mcp_mode'] ) ? sanitize_key( wp_unslash( $_POST['bt_mcp_mode'] ) ) : '';
-			$window = isset( $_POST['bt_mcp_snapshot_before_update'] ) ? trim( (string) wp_unslash( $_POST['bt_mcp_snapshot_before_update'] ) ) : '0';
+			$window = isset( $_POST['bt_mcp_snapshot_before_update'] ) ? sanitize_text_field( wp_unslash( $_POST['bt_mcp_snapshot_before_update'] ) ) : '0';
 			$yolo   = ! empty( $_POST['bt_mcp_yolo_confirm'] );
-			$expiry = isset( $_POST['bt_mcp_queue_expiry_hours'] ) ? trim( (string) wp_unslash( $_POST['bt_mcp_queue_expiry_hours'] ) ) : null;
+			$expiry = isset( $_POST['bt_mcp_queue_expiry_hours'] ) ? sanitize_text_field( wp_unslash( $_POST['bt_mcp_queue_expiry_hours'] ) ) : null;
 			$full   = ! empty( $_POST['bt_mcp_admin_autonomy'] );
 			// phpcs:enable WordPress.Security.NonceVerification.Missing
 			$result = self::apply_mode( $mode, $window, $yolo, $expiry, $full );
@@ -93,7 +93,7 @@ class BT_MCP_Admin {
 		// absint( wp_unslash() ), but only for a plain digit string: absint() would
 		// silently turn "-3" into user 3 and "5abc" into user 5.
 		$id_field   = static function ( $key ) {
-			$raw = isset( $_POST[ $key ] ) ? trim( (string) wp_unslash( $_POST[ $key ] ) ) : '';
+			$raw = isset( $_POST[ $key ] ) ? sanitize_text_field( wp_unslash( $_POST[ $key ] ) ) : '';
 			return preg_match( '/^\d+$/', $raw ) ? absint( $raw ) : 0;
 		};
 		$connecting = $id_field( 'bt_mcp_connecting_user' );
@@ -322,9 +322,9 @@ class BT_MCP_Admin {
 
 		$auth = '';
 		if ( ! empty( $_SERVER['HTTP_AUTHORIZATION'] ) ) {
-			$auth = (string) $_SERVER['HTTP_AUTHORIZATION'];
+			$auth = sanitize_text_field( wp_unslash( $_SERVER['HTTP_AUTHORIZATION'] ) );
 		} elseif ( ! empty( $_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ) ) {
-			$auth = (string) $_SERVER['REDIRECT_HTTP_AUTHORIZATION'];
+			$auth = sanitize_text_field( wp_unslash( $_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ) );
 		} elseif ( function_exists( 'apache_request_headers' ) ) {
 			$h = apache_request_headers();
 			foreach ( $h as $k => $v ) {

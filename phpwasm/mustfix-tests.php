@@ -344,4 +344,24 @@ $_POST = array( 'bt_mcp_save' => '1', 'bt_mcp_connecting_user' => '1' );
 BT_MCP_Admin::save();
 ok( 1 === $GLOBALS['opts']['bt_mcp_admin_user'], 'M-3 admin field omitted -> defaults to connecting user (then validated)' );
 
+// 1.0.2: client_ip() sanitizes REMOTE_ADDR (Plugin Check InputNotSanitized / MissingUnslash).
+$ip_row = static function ( $addr ) {
+	fresh();
+	if ( null === $addr ) {
+		unset( $_SERVER['REMOTE_ADDR'] );
+	} else {
+		$_SERVER['REMOTE_ADDR'] = $addr;
+	}
+	BT_MCP_Audit::log( 'bt-mcp/ip-test', array(), 'ok', '' );
+	$rows = audit_rows( 'bt-mcp/ip-test' );
+	return 1 === count( $rows ) ? (string) $rows[0]['ip'] : 'NO-ROW';
+};
+$got = $ip_row( '203.0.113.9' );
+ok( '203.0.113.9' === $got, '1.0.2 audit: a plain REMOTE_ADDR is logged unchanged', $got );
+$got = $ip_row( '<b>203.0.113.9</b>' );
+ok( '203.0.113.9' === $got, '1.0.2 audit: REMOTE_ADDR goes through sanitize_text_field()', $got );
+$got = $ip_row( null );
+ok( '' === $got, '1.0.2 audit: no REMOTE_ADDR logs an empty ip', $got );
+unset( $_SERVER['REMOTE_ADDR'] );
+
 echo 'RESULT passes=' . $GLOBALS['passes'] . ' fails=' . $GLOBALS['fails'] . "\n";
