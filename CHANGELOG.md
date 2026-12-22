@@ -18,6 +18,11 @@
   the core-pattern `.maintenance` write.
 - Test harness: 3 mustfix assertions pin the sanitized client IP.
 
+- Uninstall now also drops the `bt_mcp_tokens` table and deletes the
+  remaining `bt_mcp_*` options it writes: `bt_mcp_feedback`,
+  `bt_mcp_cache_site_purge_at`, `bt_mcp_queue_disabled`, and the dynamic
+  `bt_mcp_appr_*`, `bt_mcp_undo_post_*`, `bt_mcp_precise_backups_*` rows.
+
 ## 1.0.1 — WordPress.org Plugin Check fixes (2026-12-21)
 
 - Widget tools (`wp_list_sidebars`, `wp_list_widgets`, and sidebar validation in
