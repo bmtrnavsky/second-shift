@@ -4,7 +4,7 @@ Tags: mcp, ai, model context protocol, ai agent, automation
 Requires at least: 6.9
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.0.1
+Stable tag: 1.0.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/old-licenses/gpl-2.0.txt
 
@@ -51,6 +51,11 @@ analytics reads travel only between your server and the hosts you
 configured.
 
 == Changelog ==
+
+= 1.0.2 =
+Plugin Check clean (0 errors, 0 warnings): admin form and server-header
+reads are sanitized, uninstall globals are prefixed, and every remaining
+database and third-party-hook line carries a documented ignore. See CHANGELOG.md.
 
 = 1.0.1 =
 WordPress.org Plugin Check fixes: the widget tools read the stored sidebars

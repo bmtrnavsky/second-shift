@@ -11,7 +11,7 @@ with Application-Password-only authentication, per-call capability checks, a
 Smart mode approval queue, and an audit log.
 
 - Plugin code: [`plugin/`](plugin/) (slug `bt-mcp`, route `/wp-json/bt-mcp/mcp`)
-- Version: **1.0.1**
+- Version: **1.0.2**
 - License: GPL-2.0-or-later ([LICENSE](LICENSE), [ATTRIBUTION.md](ATTRIBUTION.md))
 
 ## What it is

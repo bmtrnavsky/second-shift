@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.0.2 — Plugin Check clean (2026-12-21)
+
+- Admin settings forms and the Authorization-header preflight read their
+  input through `sanitize_text_field( wp_unslash() )`; the strict digit and
+  range checks are unchanged. The audit log's client IP is read the same way.
+  Edge: an admin value wrapped in HTML tags (e.g. `<b>5</b>`) is now cleaned
+  to `5` before the digit check instead of being refused.
+- uninstall.php globals are prefixed (`$bt_mcp_table`, `$bt_mcp_smart_table`).
+- Every `$wpdb` call on the plugin's own tables lists all the sniffs it
+  trips, with a reason; multi-line statements use disable/enable pairs.
+  No query changed.
+- Fixed two ignore comments that named a non-existent sniff
+  (`slow_query_meta_*` → `slow_db_query_meta_*`), and annotated the
+  deliberate meta queries, third-party hook names (LiteSpeed, UpdraftPlus,
+  Code Snippets, Blocksy, core cron/SSL filters), the VIP exclude params, and
+  the core-pattern `.maintenance` write.
+- Test harness: 3 mustfix assertions pin the sanitized client IP.
+
 ## 1.0.1 — WordPress.org Plugin Check fixes (2026-12-21)
 
 - Widget tools (`wp_list_sidebars`, `wp_list_widgets`, and sidebar validation in
