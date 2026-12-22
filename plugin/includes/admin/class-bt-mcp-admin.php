@@ -329,7 +329,7 @@ class BT_MCP_Admin {
 			$h = apache_request_headers();
 			foreach ( $h as $k => $v ) {
 				if ( 'authorization' === strtolower( (string) $k ) ) {
-					$auth = (string) $v;
+					$auth = sanitize_text_field( (string) $v );
 					break;
 				}
 			}

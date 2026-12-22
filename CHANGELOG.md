@@ -23,6 +23,11 @@
   `bt_mcp_cache_site_purge_at`, `bt_mcp_queue_disabled`, and the dynamic
   `bt_mcp_appr_*`, `bt_mcp_undo_post_*`, `bt_mcp_precise_backups_*` rows.
 
+- On multisite, uninstall now runs the same table drops, option deletes and
+  cron cleanup on every site (`get_sites()` + `switch_to_blog()`), not just
+  the main site. The `apache_request_headers()` authorization fallback is
+  sanitized like the two header reads above it.
+
 ## 1.0.1 — WordPress.org Plugin Check fixes (2026-12-21)
 
 - Widget tools (`wp_list_sidebars`, `wp_list_widgets`, and sidebar validation in
