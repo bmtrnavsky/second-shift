@@ -712,8 +712,9 @@ function test_no_execution() {
 	eq( substr_count( $code, 'Code_Snippets\save_snippet( $snippet )' ), 1, 'save_snippet called exactly once (create)' );
 	ok( false !== strpos( $code, "\$snippet->active = false;\n\t\t\$saved           = \\Code_Snippets\\save_snippet( \$snippet );" ), 'save_snippet only after forcing inactive' );
 	eq( preg_match_all( '/\\\\Code_Snippets\\\\/', substr( $code, strpos( $code, 'function bt_mcp_snippets_gate' ) ) ), 0, 'handlers never name Code Snippets directly; only the adapter does' );
-	$uninstall = file_get_contents( $GLOBALS['plugin_root'] . '/uninstall.php' );
-	ok( false !== strpos( $uninstall, "delete_option( 'bt_mcp_snippet_backups' );" ), 'uninstall removes backups' );
+	// Uninstall moved into BT_MCP_Lifecycle (shared with the tests): the
+	// backups key must still be on its delete list.
+	ok( in_array( 'bt_mcp_snippet_backups', BT_MCP_Lifecycle::OPTIONS, true ), 'uninstall removes backups' );
 }
 
 /* ------------------------------------------------------------------ */

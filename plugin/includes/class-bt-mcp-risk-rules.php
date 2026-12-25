@@ -173,6 +173,11 @@ class BT_MCP_Risk {
 			// unless dry_run is false. A bridge that cannot load previews.
 			return self::load_ability_bridge() ? bt_mcp_abilities_is_preview( (array) $args ) : true;
 		}
+		// An explicit dry_run true is a preview even for tools that default
+		// to acting, so no undo row is captured for a dry run.
+		if ( array_key_exists( 'dry_run', $args ) && self::truthy( $args['dry_run'] ) ) {
+			return true;
+		}
 		if ( empty( $catalog[ $tool ]['dry_run_default'] ) ) {
 			return false;
 		}

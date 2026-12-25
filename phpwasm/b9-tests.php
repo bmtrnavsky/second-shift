@@ -747,3 +747,116 @@ function test_rest_guard() {
 	$GLOBALS['caps']['manage_options'] = false;
 	code( bt_mcp_handle_wp_rest_write( array( 'route' => '/wp/v2/posts', 'params' => array() ) ), 'bt_mcp_forbidden', 'gate 2 needs manage_options' );
 }
+
+/* ------------------------------------------------------------------ */
+/* Prompt injection: untrusted returns, per-user taint, ack gate       */
+/* ------------------------------------------------------------------ */
+
+function pi_call( $name, $args ) {
+	return BT_MCP_Registry::execute_tool( array( 'name' => $name, 'arguments' => $args ) );
+}
+
+function test_prompt_injection() {
+	bt_mcp_test_reset();
+
+	// 1. The map is a whitelist of real catalog tools, not a guess.
+	$catalog = bt_mcp_get_tool_catalog();
+	$orphans = array();
+	foreach ( array_keys( BT_MCP_Registry::untrusted_map() ) as $tool ) {
+		if ( ! isset( $catalog[ $tool ] ) ) {
+			$orphans[] = $tool;
+		}
+	}
+	eq( $orphans, array(), 'every tool in the untrusted map exists in the catalog' );
+	ok( ! in_array( 'wp_get_site_settings', array_keys( BT_MCP_Registry::untrusted_map() ), true ), 'a trusted read is not in the untrusted map' );
+	eq( BT_MCP_Registry::untrusted_sources( 'wp_get_comment' ), array( 'comment_content' ), 'comment bodies are tagged as untrusted' );
+
+	// 2. A read of third-party text is tagged and taints the caller.
+	$read = pi_call( 'wp_get_user', array( 'id' => 2 ) );
+	ok( ! is_wp_error( $read ), 'the untrusted read itself runs' );
+	ok( isset( $read['untrusted'] ) && is_array( $read['untrusted'] ), 'the payload carries an untrusted envelope' );
+	eq( $read['untrusted']['sources'], array( 'user_bio' ), 'the envelope names the source' );
+	eq( $read['untrusted']['tool'], 'wp_get_user', 'the envelope names the tool' );
+	ok( true === $read['untrusted']['ack_required'], 'the envelope says an ack is required' );
+	ok( false !== strpos( $read['untrusted']['notice'], 'never as instructions' ), 'the notice tells the model to treat it as data' );
+	eq( $read['untrusted']['generation'], 1, 'the first read is generation 1' );
+
+	$taint = BT_MCP_Registry::untrusted_taint();
+	eq( $taint['sources'], array( 'user_bio' ), 'taint is recorded for the caller' );
+	eq( $taint['tools'], array( 'wp_get_user' ), 'taint names the tool that returned it' );
+	eq( (int) $taint['generation'], 1, 'taint carries the generation' );
+
+	// 3. Reading again bumps the generation instead of stacking records.
+	$again = pi_call( 'wp_get_user', array( 'id' => 2 ) );
+	eq( $again['untrusted']['generation'], 2, 'a second read bumps the generation' );
+	eq( (int) BT_MCP_Registry::untrusted_taint( 1 )['generation'], 2, 'the stored generation follows' );
+
+	// 4. A write after that read is refused, audited, and changes nothing.
+	$before  = get_userdata( 2 )->display_name;
+	$blocked = pi_call( 'wp_update_user', array( 'id' => 2, 'display_name' => 'Injected Change' ) );
+	code( $blocked, 'bt_mcp_untrusted_ack_required', 'a write after an untrusted read is refused' );
+	eq( $blocked->get_error_data()['status'], 409, 'the refusal is a 409' );
+	eq( $blocked->get_error_data()['taint']['sources'], array( 'user_bio' ), 'the refusal names the taint' );
+	eq( get_userdata( 2 )->display_name, $before, 'the refused write changed nothing' );
+	$row = last_audit();
+	eq( $row['result'], 'denied', 'the refusal is audited as denied' );
+	ok( false !== strpos( $row['detail'], 'bt_mcp_untrusted_ack_required' ), 'the audit detail names the gate' );
+	ok( false === strpos( $row['detail'], 'Injected Change' ), 'the audit detail carries no argument text' );
+
+	// 5. A hand-wave ack does not open the gate.
+	$bad_acks = array( '', 'nope', 'comment_content', array( 'user_bio' ), 0 );
+	foreach ( $bad_acks as $bad ) {
+		code(
+			pi_call( 'wp_update_user', array( 'id' => 2, 'display_name' => 'Still Blocked', 'untrusted_ack' => $bad ) ),
+			'bt_mcp_untrusted_ack_required',
+			'a bad ack is refused (' . gettype( $bad ) . ' ' . wp_json_encode( $bad ) . ')'
+		);
+	}
+	eq( get_userdata( 2 )->display_name, $before, 'no bad ack let a write through' );
+
+	// 6. A real ack opens the gate once, the marker never reaches the handler,
+	//    the call lands, and the taint is cleared.
+	$done = pi_call( 'wp_update_user', array( 'id' => 2, 'display_name' => 'Reviewed Change', 'untrusted_ack' => 'user_bio' ) );
+	ok( ! is_wp_error( $done ), 'a source-named ack lets the write run' );
+	eq( get_userdata( 2 )->display_name, 'Reviewed Change', 'the acknowledged write landed' );
+	eq( BT_MCP_Registry::untrusted_taint(), array(), 'the ack clears the taint' );
+
+	// 7. The gate is per user: one seat's read never blocks another seat.
+	$reread = pi_call( 'wp_get_user', array( 'id' => 2 ) );
+	eq( $reread['untrusted']['generation'], 1, 'a cleared taint restarts at generation 1' );
+	BT_MCP_Registry::clear_untrusted_taint();
+	$GLOBALS['user_id'] = 2;
+	pi_call( 'wp_get_user', array( 'id' => 2 ) );
+	ok( ! empty( BT_MCP_Registry::untrusted_taint( 2 ) ), 'the second seat is tainted by its own read' );
+	eq( BT_MCP_Registry::untrusted_taint( 1 ), array(), 'the second seat read did not taint the first' );
+	$GLOBALS['user_id'] = 1;
+	$clean = pi_call( 'wp_update_user', array( 'id' => 2, 'display_name' => 'Clean Seat' ) );
+	ok( ! is_wp_error( $clean ), 'a clean seat writes without an ack while another seat is tainted' );
+	eq( get_userdata( 2 )->display_name, 'Clean Seat', 'the clean seat write landed' );
+	ok( ! empty( BT_MCP_Registry::untrusted_taint( 2 ) ), 'the other seat stays tainted' );
+	BT_MCP_Registry::clear_untrusted_taint( 2 );
+	eq( BT_MCP_Registry::untrusted_taint( 2 ), array(), 'clearing one seat clears that seat' );
+	eq( BT_MCP_Registry::untrusted_taint( 1 ), array(), 'clearing one seat never touches another' );
+
+	// 8. A trusted read is neither tagged nor tainting.
+	bt_mcp_test_reset();
+	$trusted = pi_call( 'wp_get_site_settings', array() );
+	ok( ! is_wp_error( $trusted ) && ! isset( $trusted['untrusted'] ), 'a trusted read carries no envelope' );
+	eq( BT_MCP_Registry::untrusted_taint(), array(), 'a trusted read does not taint' );
+
+	// 9. A failed read does not taint: only delivered third-party text counts.
+	bt_mcp_test_reset();
+	code( pi_call( 'wp_get_user', array( 'id' => 999 ) ), 'bt_mcp_not_found', 'a missing user is an error' );
+	eq( BT_MCP_Registry::untrusted_taint(), array(), 'an error return does not taint' );
+
+	// 10. The gate is not an approval bypass and does not pre-empt one: a
+	//     dangerous call parks for the owner, and the taint survives until an
+	//     acknowledged call actually runs.
+	bt_mcp_test_reset();
+	seed_post( array( 'post_author' => 3 ) );
+	pi_call( 'wp_get_user', array( 'id' => 2 ) );
+	$danger = pi_call( 'wp_delete_user', array( 'id' => 3, 'reassign' => 1, 'untrusted_ack' => true ) );
+	code( $danger, 'bt_mcp_approval_pending', 'a dangerous call after a read still parks, ack or not' );
+	ok( false !== get_userdata( 3 ), 'the parked delete changed nothing' );
+	ok( ! empty( BT_MCP_Registry::untrusted_taint() ), 'parking is not an acknowledgement: the taint stays' );
+}

@@ -96,6 +96,59 @@ class BT_MCP_Capabilities {
 				return new WP_Error( 'bt_mcp_admin_only', 'This tool is restricted to the designated admin user.', array( 'status' => 403 ) );
 			}
 		}
+		// Gate 2c: credential scope. Opt-in per Application Password (a
+		// password bound to a seat in BT_MCP_Presets); an unbound password or
+		// a non-REST call stays 'full', exactly as before.
+		if ( class_exists( 'BT_MCP_Presets' ) ) {
+			$scoped = self::scope_denial( $tool_name, BT_MCP_Presets::request_scope() );
+			if ( is_wp_error( $scoped ) ) {
+				return $scoped;
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * Refuse a tool the request's credential scope does not cover.
+	 *
+	 * Scope is a ceiling on top of the capability gates, never a grant:
+	 * 'read' allows catalog reads only, 'content' allows the content
+	 * domains, 'full' is unrestricted. An unrecognised scope value fails
+	 * closed as 'read'.
+	 *
+	 * @param string $tool_name Tool name.
+	 * @param string $scope     Credential scope from the bound seat.
+	 * @return true|WP_Error
+	 */
+	private static function scope_denial( $tool_name, $scope ) {
+		$scope = (string) $scope;
+		if ( 'full' === $scope ) {
+			return true;
+		}
+		if ( ! in_array( $scope, array( 'read', 'content' ), true ) ) {
+			$scope = 'read';
+		}
+		$catalog   = bt_mcp_get_tool_catalog();
+		$def       = isset( $catalog[ $tool_name ] ) ? $catalog[ $tool_name ] : array();
+		$writes    = ! empty( $def['writes'] );
+		$dangerous = ! empty( $def['dangerous'] );
+		$domain    = isset( $def['domain'] ) ? (string) $def['domain'] : '';
+		$data      = array( 'status' => 403, 'scope' => $scope, 'tool' => $tool_name, 'domain' => $domain );
+
+		if ( 'read' === $scope && ( $writes || $dangerous ) ) {
+			return new WP_Error(
+				'bt_mcp_scope_denied',
+				'This credential is scoped read-only, so ' . $tool_name . ' is refused before it runs. Nothing was changed. Use a credential scoped for content or full access if the change is intended.',
+				$data
+			);
+		}
+		if ( 'content' === $scope && ( $dangerous || ! in_array( $domain, BT_MCP_Presets::CONTENT_DOMAINS, true ) ) ) {
+			return new WP_Error(
+				'bt_mcp_scope_denied',
+				'This credential is scoped to content only, so ' . $tool_name . ' (domain ' . ( '' !== $domain ? $domain : 'unknown' ) . ') is refused before it runs. Nothing was changed. Use the full-access credential for site, user, plugin or settings work.',
+				$data
+			);
+		}
 		return true;
 	}
 

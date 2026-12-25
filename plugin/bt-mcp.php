@@ -31,7 +31,9 @@ require_once BT_MCP_DIR . 'includes/bt-mcp-redact.php';
 require_once BT_MCP_DIR . 'includes/class-bt-mcp-capabilities.php';
 require_once BT_MCP_DIR . 'includes/class-bt-mcp-audit.php';
 require_once BT_MCP_DIR . 'includes/class-bt-mcp-risk-rules.php';
+require_once BT_MCP_DIR . 'includes/class-bt-mcp-lifecycle.php';
 require_once BT_MCP_DIR . 'includes/class-bt-mcp-presets.php';
+require_once BT_MCP_DIR . 'includes/class-bt-mcp-onboarding.php';
 require_once BT_MCP_DIR . 'includes/class-bt-mcp-undo.php';
 require_once BT_MCP_DIR . 'includes/class-bt-mcp-queue.php';
 require_once BT_MCP_DIR . 'includes/class-bt-mcp-registry.php';
@@ -46,6 +48,8 @@ if ( is_admin() ) {
  * Activation: create audit table, pin the connecting user to whoever activates.
  */
 /**
+ * Schema v5 (0.2.2): undo restore_hint becomes LONGTEXT.
+ * Schema v4 (scoped credentials): the seat table gains app_password_uuid.
  * Schema v3 (Smart mode): audit, undo ledger and approval queue tables, and
  * the one-time mode migration. A stored 'yolo' with no owner ack becomes
  * 'smart': the old admin form stored 'yolo' as its default, so the value
@@ -61,7 +65,7 @@ function bt_mcp_upgrade_schema() {
 		update_option( 'bt_mcp_mode', 'smart' );
 		BT_MCP_Audit::log( 'bt-mcp/admin-mode', array( 'key' => 'bt_mcp_mode' ), 'ok', 'migration yolo->smart (no ack)' );
 	}
-	update_option( 'bt_mcp_db_version', '3' );
+	update_option( 'bt_mcp_db_version', '5' );
 }
 
 function bt_mcp_activate() {
@@ -82,17 +86,26 @@ function bt_mcp_activate() {
 register_activation_hook( __FILE__, 'bt_mcp_activate' );
 
 /**
+ * Deactivation: unschedule the plugin's jobs, keep every record. A
+ * re-activated plugin must find its audit log, undo ledger, approvals and
+ * seats untouched.
+ */
+register_deactivation_hook( __FILE__, array( 'BT_MCP_Lifecycle', 'deactivate' ) );
+
+/**
  * Boot after all plugins load so the mcp-adapter (if present) is ready.
  */
 function bt_mcp_boot() {
-	// Schema upgrade (v2: audit `target`; v3: undo + pending tables); dbDelta is idempotent.
-	if ( '3' !== (string) get_option( 'bt_mcp_db_version', '1' ) ) {
+	// Schema upgrade (v2: audit `target`; v3: undo + pending tables; v5:
+	// undo restore_hint LONGTEXT); dbDelta is idempotent.
+	if ( '5' !== (string) get_option( 'bt_mcp_db_version', '1' ) ) {
 		bt_mcp_upgrade_schema();
 	}
 	BT_MCP_Server::init();
 	if ( is_admin() ) {
 		BT_MCP_Admin::init();
 		BT_MCP_Admin_Approvals::init();
+		BT_MCP_Onboarding::init();
 	}
 }
 add_action( 'plugins_loaded', 'bt_mcp_boot' );

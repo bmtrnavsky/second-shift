@@ -327,12 +327,12 @@ function test_rules() {
 	smart_reset();
 	foreach ( array( 'wp_delete_post' => 'U1', 'wp_delete_page' => 'U2', 'wp_delete_media' => 'U3', 'wp_delete_cpt_item' => 'U4', 'wp_delete_block' => 'U5', 'wp_delete_comment' => 'U6' ) as $tool => $rule ) {
 		foreach ( array( true, 'true', '1', 1, 'yes', 'on' ) as $f ) {
-			verdict( $tool, array( 'id' => 5, 'force' => $f ), 'park', $rule, $rule . ' ' . $tool . ' force ' . var_export( $f, true ) . ' parks' );
+			verdict( $tool, array( 'id' => 5, 'force' => $f, 'dry_run' => false ), 'park', $rule, $rule . ' ' . $tool . ' force ' . var_export( $f, true ) . ' parks' );
 		}
 		foreach ( array( false, 'false', '0', 0, '', null, 'off', 'no' ) as $f ) {
-			verdict( $tool, array( 'id' => 5, 'force' => $f ), 'run', $rule, $rule . ' ' . $tool . ' force ' . var_export( $f, true ) . ' runs' );
+			verdict( $tool, array( 'id' => 5, 'force' => $f, 'dry_run' => false ), 'run', $rule, $rule . ' ' . $tool . ' force ' . var_export( $f, true ) . ' runs' );
 		}
-		verdict( $tool, array( 'id' => 5 ), 'run', $rule, $rule . ' ' . $tool . ' trash delete runs' );
+		verdict( $tool, array( 'id' => 5, 'dry_run' => false ), 'run', $rule, $rule . ' ' . $tool . ' trash delete runs' );
 	}
 
 	// U7 menus.
@@ -620,8 +620,57 @@ function test_admin_autonomy() {
 }
 
 /* ================================================================== */
-/* 4. capture                                                          */
+/* 3b. undo longtext + dry-run ledger                                  */
 /* ================================================================== */
+
+function test_undo_longtext() {
+	smart_reset();
+	$src = $GLOBALS['plugin_sources']['includes/class-bt-mcp-undo.php'];
+	ok( false !== strpos( $src, 'state longtext NOT NULL' ), 'undo state column is LONGTEXT' );
+	ok( false !== strpos( $src, 'previous longtext NOT NULL' ), 'undo previous column is LONGTEXT' );
+	ok( false !== strpos( $src, 'restore_hint longtext NOT NULL' ), 'undo restore_hint column is LONGTEXT' );
+
+	// Round trips at the sizes a real page runs through (A1: sha on read-back).
+	foreach ( array( 10240, 65536, 71680, 204800, 614400 ) as $n ) {
+		$body = str_repeat( 'a', $n );
+		$cap  = array(
+			'state' => array( 'post' => array( 'post_content' => $body ) ),
+			'hint'  => array( 'tool' => 'wp_update_post', 'args' => array( 'content' => $body ) ),
+		);
+		$r = BT_MCP_Undo::store( 1, 'wp_update_post', array( 'id' => 2 ), $cap );
+		noerr( $r, $n . '-byte snapshot stores' );
+		if ( ! is_wp_error( $r ) ) {
+			$back = BT_MCP_Undo::row( (int) $r );
+			ok( is_array( $back ), $n . '-byte snapshot reads back' );
+			if ( is_array( $back ) ) {
+				eq( hash( 'sha256', (string) $back['state'] ), BT_MCP_Undo::state_sha( $cap['state'] ), $n . '-byte state sha matches on read-back' );
+				eq( hash( 'sha256', (string) $back['restore_hint'] ), hash( 'sha256', wp_json_encode( $cap['hint'] ) ), $n . '-byte hint reads back byte-identical' );
+			}
+		}
+	}
+
+	// A hint over the row cap refuses before the insert, naming both numbers.
+	$cap        = array( 'state' => array( 'x' => 1 ), 'hint' => array( 'content' => str_repeat( 'b', BT_MCP_Undo::ROW_MAX_BYTES + 10 ) ) );
+	$hint_bytes = strlen( wp_json_encode( $cap['hint'] ) );
+	$e          = BT_MCP_Undo::store( 1, 'wp_update_post', array( 'id' => 2 ), $cap );
+	code( $e, 'bt_mcp_capture_too_large', 'hint over the row cap is refused' );
+	if ( is_wp_error( $e ) ) {
+		ok( false !== strpos( $e->get_error_message(), (string) $hint_bytes ), 'refusal names the snapshot bytes' );
+		ok( false !== strpos( $e->get_error_message(), (string) BT_MCP_Undo::ROW_MAX_BYTES ), 'refusal names the ledger cap' );
+	}
+
+	// A default dry run is a preview, so the registry writes no ledger row.
+	foreach ( array( 'wp_delete_block', 'wp_replace_in_post', 'wp_update_block', 'wp_update_post_blocks' ) as $tool ) {
+		ok( BT_MCP_Risk::is_preview( $tool, array() ), $tool . ' default dry run is a preview' );
+		ok( ! empty( bt_mcp_get_tool_catalog()[ $tool ]['dry_run_default'] ), $tool . ' declares dry_run_default' );
+	}
+	ok( BT_MCP_Risk::is_preview( 'wp_update_permalink_structure', array( 'dry_run' => true ) ), 'an explicit dry_run true is a preview' );
+
+	set_mode( 'yolo' );
+	$before = count( undo_rows() );
+	noerr( run( 'wp_update_permalink_structure', array( 'structure' => '/%postname%/', 'dry_run' => true ) ), 'explicit dry run executes' );
+	eq( count( undo_rows() ), $before, 'explicit dry run writes zero ledger rows' );
+}
 
 function test_capture() {
 	smart_reset();
@@ -1456,7 +1505,7 @@ function test_no_self_approve() {
 		if ( preg_match( '/BT_MCP_Queue::(approve|reject|reject_expired)\s*\(|BT_MCP_Admin_Approvals::(decide|issue_token)|execute_approved' . $mint . '/', $src, $hit ) ) {
 			ok( false, $rel . ' references ' . $hit[0] );
 		}
-		if ( preg_match( '/bt_mcp_pending/', $src ) && ! in_array( $rel, array( 'uninstall.php', 'includes/tools/class-bt-mcp-handlers-snapshots-write.php' ), true ) ) {
+		if ( preg_match( '/bt_mcp_pending/', $src ) && ! in_array( $rel, array( 'uninstall.php', 'includes/class-bt-mcp-lifecycle.php', 'includes/tools/class-bt-mcp-handlers-snapshots-write.php' ), true ) ) {
 			ok( false, $rel . ' touches the pending table directly' );
 		}
 	}
@@ -1534,9 +1583,23 @@ function test_overnight() {
 	$ran = 0;
 	$parked = array();
 	$other  = array();
+
+	// Prompt-injection gate: a read of third-party text (a user bio) taints the
+	// session, so an unacknowledged write is refused. This run is a client that
+	// acknowledges on every write, as a careful agent would; the refusal is
+	// asserted once here so the gate is not silently absent.
+	run( 'wp_get_user', array( 'id' => 2 ) );
+	code( run( 'wp_update_user', array( 'id' => 2, 'first_name' => 'Gate' ) ), 'bt_mcp_untrusted_ack_required', 'overnight: an unacknowledged write after a read is refused' );
+	$ack = run( 'wp_update_user', array( 'id' => 2, 'first_name' => 'N0', 'untrusted_ack' => true ) );
+	ok( ! is_wp_error( $ack ), 'overnight: the ack opens the gate' );
+	$catalog = bt_mcp_get_tool_catalog();
 	$t0     = microtime( true );
 	foreach ( $plan as $n => $call ) {
-		$r = run( $call[0], $call[1] );
+		$args = $call[1];
+		if ( ! empty( $catalog[ $call[0] ]['writes'] ) || ! empty( $catalog[ $call[0] ]['dangerous'] ) ) {
+			$args['untrusted_ack'] = true;
+		}
+		$r = run( $call[0], $args );
 		if ( ! is_wp_error( $r ) ) {
 			++$ran;
 		} elseif ( 'bt_mcp_approval_pending' === $r->get_error_code() && 202 === $r->get_error_data()['status'] ) {
@@ -1630,7 +1693,7 @@ function test_trash_rules_media_off() {
 	}
 	verdict( 'wp_delete_media', array( 'id' => 5, 'force' => true ), 'park', 'U3', 'U3 media trash off: force parks' );
 	foreach ( array( 'wp_delete_post' => 'U1', 'wp_delete_page' => 'U2', 'wp_delete_cpt_item' => 'U4', 'wp_delete_block' => 'U5' ) as $tool => $rule ) {
-		verdict( $tool, array( 'id' => 5 ), 'run', $rule, $rule . ' media trash off does not touch ' . $tool );
+		verdict( $tool, array( 'id' => 5, 'dry_run' => false ), 'run', $rule, $rule . ' media trash off does not touch ' . $tool );
 	}
 	foreach ( array( 'safe' => 'U3', 'smart' => 'U3', 'yolo' => false ) as $mode => $want ) {
 		set_mode( $mode );
@@ -1650,9 +1713,9 @@ function test_trash_rules_disabled() {
 	smart_reset();
 	smart_seed_comments();
 	foreach ( array( 'wp_delete_post' => 'U1', 'wp_delete_page' => 'U2', 'wp_delete_media' => 'U3', 'wp_delete_cpt_item' => 'U4', 'wp_delete_block' => 'U5', 'wp_delete_comment' => 'U6' ) as $tool => $rule ) {
-		$v = verdict( $tool, array( 'id' => 'wp_delete_comment' === $tool ? 73 : 5 ), 'run', $rule, 'F-4 ' . $rule . ' trash disabled: runs into the handler refusal' );
+		$v = verdict( $tool, array( 'id' => 'wp_delete_comment' === $tool ? 73 : 5, 'dry_run' => false ), 'run', $rule, 'F-4 ' . $rule . ' trash disabled: runs into the handler refusal' );
 		ok( false !== strpos( $v['reason'], 'EMPTY_TRASH_DAYS' ), 'F-4 ' . $rule . ' reason names EMPTY_TRASH_DAYS' );
-		verdict( $tool, array( 'id' => 5, 'force' => true ), 'park', $rule, 'F-4 ' . $rule . ' trash disabled: force still parks' );
+		verdict( $tool, array( 'id' => 5, 'force' => true, 'dry_run' => false ), 'park', $rule, 'F-4 ' . $rule . ' trash disabled: force still parks' );
 	}
 }
 

@@ -368,6 +368,19 @@ class WP_Application_Passwords {
 		$meta = isset( $GLOBALS['user_meta'][ (int) $user_id ]['_application_passwords'] ) ? $GLOBALS['user_meta'][ (int) $user_id ]['_application_passwords'][0] : array();
 		return is_array( $meta ) ? $meta : array();
 	}
+
+	/**
+	 * Current core name (5.7+). Fixture rows live in $GLOBALS['app_passwords'].
+	 *
+	 * @param int $user_id User ID.
+	 * @return array
+	 */
+	public static function get_user_application_passwords( $user_id ) {
+		if ( isset( $GLOBALS['app_passwords'][ (int) $user_id ] ) ) {
+			return array_values( (array) $GLOBALS['app_passwords'][ (int) $user_id ] );
+		}
+		return self::get_user_applications( $user_id );
+	}
 }
 
 function wp_new_user_notification( $user_id, $deprecated = null, $notify = '' ) {
@@ -917,6 +930,13 @@ class BT_MCP_Test_WPDB {
 				}
 				return $sum;
 			}
+			// Plain column select (e.g. SELECT preset ... WHERE app_password_uuid = %s).
+			if ( preg_match( '/SELECT (\w+)/', $sql, $c ) ) {
+				if ( ! $rows ) {
+					return 0;
+				}
+				return isset( $rows[0][ $c[1] ] ) ? $rows[0][ $c[1] ] : 0;
+			}
 		}
 		return 0;
 	}
@@ -1053,7 +1073,7 @@ function bt_mcp_test_where_match( $row, $where ) {
 			continue;
 		}
 		if ( preg_match( "/^(\w+)\s*(=|<>|<|>|<=|>=)\s*('((?:[^'\\\\]|\\\\.)*)'|(-?\d+))$/", $cond, $m ) ) {
-			$have = (string) $row[ $m[1] ];
+			$have = isset( $row[ $m[1] ] ) ? (string) $row[ $m[1] ] : '';
 			$want = isset( $m[5] ) && '' !== $m[5] ? $m[5] : stripslashes( $m[4] );
 			$cmp  = is_numeric( $have ) && is_numeric( $want ) ? ( (float) $have <=> (float) $want ) : strcmp( $have, $want );
 			$ok   = array( '=' => 0 === $cmp, '<>' => 0 !== $cmp, '<' => $cmp < 0, '>' => $cmp > 0, '<=' => $cmp <= 0, '>=' => $cmp >= 0 )[ $m[2] ];

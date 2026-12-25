@@ -57,6 +57,28 @@ class BT_MCP_Admin {
 			add_settings_error( 'bt_mcp', 'saved', 'Seat revoked.', 'success' );
 			return;
 		}
+		if ( isset( $_POST['bt_mcp_preset_bind'] ) && current_user_can( 'manage_options' ) ) {
+			check_admin_referer( 'bt_mcp_preset_bind' );
+			// phpcs:disable WordPress.Security.NonceVerification.Missing -- verified by check_admin_referer() above.
+			$raw_id  = isset( $_POST['bt_mcp_preset_seat'] ) ? trim( (string) wp_unslash( $_POST['bt_mcp_preset_seat'] ) ) : '';
+			$uuid    = isset( $_POST['bt_mcp_preset_uuid'] ) ? strtolower( trim( (string) wp_unslash( $_POST['bt_mcp_preset_uuid'] ) ) ) : '';
+			$confirm = ! empty( $_POST['bt_mcp_preset_bind_confirm'] );
+			// phpcs:enable WordPress.Security.NonceVerification.Missing
+			$result = BT_MCP_Presets::bind_app_password( preg_match( '/^\d+$/', $raw_id ) ? absint( $raw_id ) : 0, $uuid, $confirm );
+			if ( is_wp_error( $result ) ) {
+				add_settings_error( 'bt_mcp', $result->get_error_code(), 'Credential NOT bound: ' . $result->get_error_message(), 'error' );
+				return;
+			}
+			add_settings_error(
+				'bt_mcp',
+				'saved',
+				$result['bound']
+					? 'Credential bound to seat ' . (int) $result['id'] . ' with scope ' . $result['scope'] . '.'
+					: 'Credential unbound from seat ' . (int) $result['id'] . '; that password is back to full access.',
+				'success'
+			);
+			return;
+		}
 		if ( isset( $_POST['bt_mcp_save_bridge'] ) && current_user_can( 'manage_options' ) ) {
 			check_admin_referer( 'bt_mcp_save_bridge' );
 			// phpcs:ignore WordPress.Security.NonceVerification.Missing -- verified by check_admin_referer() above.
@@ -459,12 +481,25 @@ class BT_MCP_Admin {
 			</form>
 			<h2>Access presets (free)</h2>
 			<p>Every user gets everything their WordPress role allows — presets only name the seat, they never widen access. Templates mirror roles: <code>admin</code>, <code>editor</code>, <code>author</code>, <code>contributor</code>, <code>subscriber</code>. Any account with <code>manage_options</code> may assign, with the are-you-sure box ticked; revoking a seat always needs the box too.</p>
+			<p><strong>Credential scope:</strong> bind a seat to one Application Password and that password is capped at the seat's scope — <code>read</code> (catalog reads only), <code>content</code> (posts, pages, media, taxonomy, comments, blocks, revisions, meta, search) or <code>full</code>. Scope is applied on top of the capability gates, so it can only narrow access. An unbound password keeps full access. Create one Application Password per client (Users → Profile) and bind each one here.</p>
 			<table class="widefat striped">
-				<thead><tr><th>Seat</th><th>User</th><th>Preset</th><th>Created by</th><th>Created</th><th></th></tr></thead><tbody>
+				<thead><tr><th>Seat</th><th>User</th><th>Preset</th><th>Scope</th><th>Credential</th><th>Created by</th><th>Created</th><th></th></tr></thead><tbody>
 				<?php foreach ( BT_MCP_Presets::list_seats() as $seat ) : ?>
 					<tr><td><?php echo esc_html( (string) $seat['id'] ); ?></td>
 					<td><?php echo esc_html( (string) $seat['user_id'] ); ?></td>
 					<td><?php echo esc_html( (string) $seat['preset'] ); ?></td>
+					<td><code><?php echo esc_html( BT_MCP_Presets::scope_for_preset( (string) $seat['preset'] ) ); ?></code></td>
+					<td>
+						<?php $bt_mcp_bound = isset( $seat['app_password_uuid'] ) ? (string) $seat['app_password_uuid'] : ''; ?>
+						<?php echo '' !== $bt_mcp_bound ? esc_html( 'bound ' . BT_MCP_Presets::mask_uuid( $bt_mcp_bound ) ) : esc_html( 'unbound' ); ?>
+						<form method="post" style="margin-top:4px">
+							<?php wp_nonce_field( 'bt_mcp_preset_bind' ); ?>
+							<input type="hidden" name="bt_mcp_preset_seat" value="<?php echo esc_attr( (string) $seat['id'] ); ?>" />
+							<input type="text" name="bt_mcp_preset_uuid" value="" size="36" placeholder="Application Password UUID (blank = unbind)" />
+							<label><input type="checkbox" name="bt_mcp_preset_bind_confirm" value="1" /> are-you-sure</label>
+							<input type="submit" name="bt_mcp_preset_bind" class="button" value="Bind" />
+						</form>
+					</td>
 					<td><?php echo esc_html( (string) $seat['created_by'] ); ?></td>
 					<td><?php echo esc_html( (string) $seat['created_at'] ); ?></td>
 					<td><form method="post" style="display:inline">

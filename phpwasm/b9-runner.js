@@ -63,6 +63,7 @@ const GROUPS = [
   'test_permalink_get',
   'test_permalink_update',
   'test_rest_guard',
+  'test_prompt_injection',
   'test_sonnet_fixes',
 ];
 

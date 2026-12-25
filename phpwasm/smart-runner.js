@@ -53,6 +53,7 @@ const GROUPS = [
   'test_modes',
   'test_requires_interaction',
   'test_admin_autonomy',
+  'test_undo_longtext',
   'test_capture',
   'test_order',
   'test_queue',

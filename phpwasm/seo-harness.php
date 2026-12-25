@@ -72,7 +72,10 @@ function absint( $n ) {
 }
 function sanitize_text_field( $s ) {
 	$s = strip_tags( (string) $s );
-	return trim( preg_replace( '/[\r\n\t ]+/', ' ', $s ) );
+	return trim( preg_replace( '/[\r\n	 ]+/', ' ', $s ) );
+}
+function wp_strip_all_tags( $s ) {
+	return trim( strip_tags( (string) $s ) );
 }
 function sanitize_key( $s ) {
 	return preg_replace( '/[^a-z0-9_\-]/', '', strtolower( (string) $s ) );
@@ -95,12 +98,93 @@ function do_action( ...$a ) {
 	$GLOBALS['actions'][] = $a;
 }
 function current_user_can( $cap, $id = null, $key = null ) {
-	// Rank Math's hide_rank_math_meta() marks every rank_math_* key protected,
-	// so core's edit_post_meta check denies every caller.
-	if ( 'edit_post_meta' === $cap && is_string( $key ) && 0 === strpos( $key, 'rank_math_' ) ) {
+	if ( 'edit_post_meta' === $cap && null !== $key && bt_mcp_test_protected_meta( (string) $key ) ) {
 		return false;
 	}
 	return in_array( '*', $GLOBALS['caps'], true ) || in_array( $cap, $GLOBALS['caps'], true );
+}
+
+/**
+ * Core's map_meta_cap denies edit_post_meta for protected meta with no
+ * auth_callback. Rank Math protects every rank_math_ key that way
+ * (includes/class-common.php:48,185) whenever it is active.
+ *
+ * shortcut: core's own '_' prefix rule is applied only to keys a test declares
+ * in protected_extra, so the Yoast/AIOSEO direct-meta paths keep their existing
+ * coverage; model it fully when those providers move to REST too.
+ */
+$GLOBALS['protected_extra'] = array();
+function bt_mcp_test_protected_meta( $meta_key ) {
+	if ( in_array( $meta_key, (array) $GLOBALS['protected_extra'], true ) ) {
+		return true;
+	}
+	return defined( 'RANK_MATH_VERSION' ) && 0 === strpos( $meta_key, 'rank_math_' );
+}
+
+/**
+ * Rank Math's REST surface, as Shared::update_metadata() behaves
+ * (includes/rest/class-shared.php:123-171).
+ */
+$GLOBALS['rest_calls']     = array();
+$GLOBALS['rest_route_off'] = false;
+$GLOBALS['rest_deny']      = false;
+
+class WP_REST_Request {
+	public $method;
+	public $route;
+	public $params = array();
+	public function __construct( $method, $route ) {
+		$this->method = $method;
+		$this->route  = $route;
+	}
+	public function set_param( $key, $value ) {
+		$this->params[ (string) $key ] = $value;
+	}
+	public function get_param( $key ) {
+		return $this->params[ $key ] ?? null;
+	}
+}
+
+class WP_REST_Response {
+	public $data;
+	public function __construct( $data ) {
+		$this->data = $data;
+	}
+	public function is_error() {
+		return $this->data instanceof WP_Error;
+	}
+	public function as_error() {
+		return $this->data instanceof WP_Error ? $this->data : new WP_Error( 'bt_mcp_no_error', '' );
+	}
+	public function get_data() {
+		return $this->data;
+	}
+}
+
+function rest_do_request( $request ) {
+	$GLOBALS['rest_calls'][] = $request->route;
+	if ( $GLOBALS['rest_route_off'] || '/rankmath/v1/updateMeta' !== $request->route ) {
+		return new WP_REST_Response( new WP_Error( 'rest_no_route', 'No route was found matching the URL and request method.', array( 'status' => 404 ) ) );
+	}
+	$object_id = (int) $request->get_param( 'objectID' );
+	if ( $GLOBALS['rest_deny'] ) {
+		return new WP_REST_Response( new WP_Error( 'rest_cannot_edit', 'Sorry, you are not allowed to edit this post.', array( 'status' => 401 ) ) );
+	}
+	if ( ! current_user_can( 'edit_post', $object_id ) ) {
+		return new WP_REST_Response( new WP_Error( 'rest_cannot_edit', 'Sorry, you are not allowed to edit this post.', array( 'status' => 401 ) ) );
+	}
+	foreach ( (array) $request->get_param( 'meta' ) as $meta_key => $meta_value ) {
+		if ( empty( $meta_value ) ) {
+			delete_post_meta( $object_id, (string) $meta_key );
+			continue;
+		}
+		// only_this_plugin(): every other key stays refused.
+		if ( 0 !== strpos( (string) $meta_key, 'rank_math_' ) ) {
+			continue;
+		}
+		update_post_meta( $object_id, (string) $meta_key, $meta_value );
+	}
+	return new WP_REST_Response( array( 'slug' => true ) );
 }
 function clean_post_cache( $id ) {}
 function wp_cache_delete( $group, $key ) {
@@ -237,6 +321,26 @@ class BT_MCP_Capabilities {
 }
 
 /**
+ * Rank Math's permission callback class, as our handler asks it before writing
+ * (Rest_Helper::get_post_permissions_check: edit_post on the post, or
+ * has_cap('titles') for the objectID 0 homepage).
+ */
+function install_fake_rankmath_rest() {
+	eval(
+		'namespace RankMath\Rest;
+		class Rest_Helper {
+			public static function get_post_permissions_check( $request ) {
+				$id = (int) $request->get_param( "objectID" );
+				if ( 0 === $id ) {
+					return in_array( "rank_math_titles", (array) $GLOBALS["caps"], true ) || in_array( "*", (array) $GLOBALS["caps"], true );
+				}
+				return \current_user_can( "edit_post", $id );
+			}
+		}'
+	);
+}
+
+/**
  * Assertion helper.
  */
 function ok( $cond, $name, $extra = '' ) {
@@ -341,6 +445,26 @@ function test_rankmath_write() {
 
 	$read = bt_mcp_handle_wp_get_seo_meta( array( 'post_id' => 10 ) );
 	ok( 'SEO Title' === $read['title'] && 'Meta description here.' === $read['description'], 'rm update: read == written' );
+
+	// 0.2.3: core refuses edit_post_meta for every rank_math_ key (Rank Math
+	// filters is_protected_meta true and registers no auth_callback), so the
+	// write has to travel Rank Math's own REST route.
+	ok( false === current_user_can( 'edit_post_meta', 10, 'rank_math_title' ), 'rm: core refuses edit_post_meta on rank_math_title' );
+	ok( in_array( '/rankmath/v1/updateMeta', $GLOBALS['rest_calls'], true ), 'rm: write went through /rankmath/v1/updateMeta' );
+
+	// Unregistered Rank Math registers neither the route nor the filter; the
+	// direct write has to land instead of failing.
+	$GLOBALS['rest_route_off'] = true;
+	$r                         = bt_mcp_handle_wp_update_seo_meta( array( 'post_id' => 10, 'description' => 'Direct fallback description.' ) );
+	$GLOBALS['rest_route_off'] = false;
+	ok( ! is_wp_error( $r ) && 'Direct fallback description.' === $GLOBALS['meta'][10]['rank_math_description'], 'rm: route-absent fallback writes', is_wp_error( $r ) ? $r->get_error_message() : '' );
+
+	// A refusing route names the key and the route's own error code.
+	$GLOBALS['rest_deny'] = true;
+	$r                    = bt_mcp_handle_wp_update_seo_meta( array( 'post_id' => 10, 'description' => 'Denied description.' ) );
+	$GLOBALS['rest_deny'] = false;
+	ok( 'bt_mcp_seo_write_failed' === err_code( $r ) && false !== strpos( $r->get_error_message(), 'rank_math_description' ) && false !== strpos( $r->get_error_message(), 'rest_cannot_edit' ), 'rm: route refusal names the key and the code', is_wp_error( $r ) ? $r->get_error_message() : '' );
+	ok( 'Direct fallback description.' === $GLOBALS['meta'][10]['rank_math_description'], 'rm: refused route changed nothing' );
 
 	// Backslash / quote / unicode round-trip.
 	$hard = 'C:\\temp\\u00e9 "quoted" — dash';
@@ -448,7 +572,8 @@ function test_rankmath_write() {
 	$r = bt_mcp_handle_wp_update_seo_meta( array( 'post_id' => 10, 'pillar_content' => true ) );
 	ok( 'on' === $GLOBALS['meta'][10]['rank_math_pillar_content'], 'rm: pillar_content on' );
 	$r = bt_mcp_handle_wp_update_seo_meta( array( 'post_id' => 10, 'pillar_content' => false ) );
-	ok( '' === $GLOBALS['meta'][10]['rank_math_pillar_content'], 'rm: pillar_content cleared' );
+	ok( '' === get_post_meta( 10, 'rank_math_pillar_content', true ), 'rm: pillar_content cleared' );
+	ok( true === $r['fields']['pillar_content']['verified'], 'rm: pillar_content clear verified' );
 
 	// Revisions.
 	$r = bt_mcp_handle_wp_update_seo_meta( array( 'post_id' => 11, 'title' => 'x' ) );
@@ -505,6 +630,15 @@ function test_yoast_write() {
 	$read = bt_mcp_handle_wp_get_seo_meta( array( 'post_id' => 10 ) );
 	ok( 'yoast' === $read['plugin'], 'yoast: detected' );
 	ok( false === $read['noindex'], 'yoast: noindex read from 0' );
+
+	// The pre-flight edit_post_meta guard is unchanged for other providers: a
+	// protected key with no auth_callback is still refused, by field and key.
+	$GLOBALS['protected_extra'] = array( '_yoast_wpseo_title' );
+	$r                          = bt_mcp_handle_wp_update_seo_meta( array( 'post_id' => 12, 'title' => 'protected' ) );
+	$GLOBALS['protected_extra'] = array();
+	ok( 'bt_mcp_protected_meta' === err_code( $r ), 'yoast: protected key still refused' );
+	ok( false !== strpos( $r->get_error_message(), '_yoast_wpseo_title' ) && false !== strpos( $r->get_error_message(), 'auth_callback' ), 'yoast: refusal names key and the check', is_wp_error( $r ) ? $r->get_error_message() : '' );
+	ok( ! isset( $GLOBALS['meta'][12]['_yoast_wpseo_title'] ), 'yoast: protected refusal wrote nothing' );
 }
 
 /**

@@ -1106,7 +1106,8 @@ function test_errors() {
 	code( $r, 'bt_mcp_setting_refused', 'rest write cannot flip the bridge switch' );
 	eq( get_option( 'bt_mcp_abilities_bridge' ), '0', 'switch unchanged' );
 	ok( false !== strpos( $GLOBALS['plugin_sources']['includes/tools/class-bt-mcp-handlers-snapshots-write.php'], "'bt_mcp_abilities_bridge'," ), 'a snapshot restore keeps the switch' );
-	ok( false !== strpos( $GLOBALS['plugin_sources']['uninstall.php'], "delete_option( 'bt_mcp_abilities_bridge' )" ), 'uninstall removes the switch' );
+	// Uninstall moved into BT_MCP_Lifecycle (shared with the tests).
+	ok( false !== strpos( $GLOBALS['plugin_sources']['includes/class-bt-mcp-lifecycle.php'], "'bt_mcp_abilities_bridge'," ), 'uninstall removes the switch' );
 	abilities_reset();
 }
 

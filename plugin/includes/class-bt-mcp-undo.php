@@ -55,7 +55,7 @@ class BT_MCP_Undo {
 			state_sha char(64) NOT NULL DEFAULT '',
 			bytes int(10) unsigned NOT NULL DEFAULT 0,
 			status varchar(20) NOT NULL DEFAULT 'captured',
-			restore_hint text NOT NULL,
+			restore_hint longtext NOT NULL,
 			previous longtext NOT NULL,
 			PRIMARY KEY  (id),
 			KEY audit_id (audit_id),
@@ -253,14 +253,19 @@ class BT_MCP_Undo {
 			return new WP_Error( 'bt_mcp_capture_failed', 'The before-state could not be encoded.' );
 		}
 		$bytes = strlen( $json );
-		if ( $bytes > self::ROW_MAX_BYTES ) {
-			return new WP_Error( 'bt_mcp_capture_too_large', 'The before-state is ' . $bytes . ' bytes; the per-row cap is ' . self::ROW_MAX_BYTES . '.' );
+		$hint  = wp_json_encode( $capture['hint'] );
+		$hint  = false === $hint ? '' : (string) $hint;
+		$hint_bytes = strlen( $hint );
+		// restore_hint is LONGTEXT too; the row cap keeps one snapshot bounded,
+		// so refuse here instead of letting the insert fail.
+		if ( $bytes > self::ROW_MAX_BYTES || $hint_bytes > self::ROW_MAX_BYTES ) {
+			$size = max( $bytes, $hint_bytes );
+			return new WP_Error( 'bt_mcp_capture_too_large', 'The undo snapshot is ' . $size . ' bytes; the ledger row cap is ' . self::ROW_MAX_BYTES . ' bytes. Nothing was changed.' );
 		}
 		if ( self::site_bytes() + $bytes > self::SITE_MAX_BYTES ) {
 			return new WP_Error( 'bt_mcp_capture_too_large', 'The undo ledger is at its ' . self::SITE_MAX_BYTES . '-byte site cap.' );
 		}
-		$sha  = hash( 'sha256', $json );
-		$hint = wp_json_encode( $capture['hint'] );
+		$sha = hash( 'sha256', $json );
 		$row  = array(
 			'audit_id'     => (int) $audit_id,
 			'created_at'   => gmdate( 'Y-m-d H:i:s' ),
@@ -272,14 +277,16 @@ class BT_MCP_Undo {
 			'state_sha'    => $sha,
 			'bytes'        => $bytes,
 			'status'       => 'captured',
-			'restore_hint' => false === $hint ? '' : (string) $hint,
+			'restore_hint' => $hint,
 			'previous'     => '',
 		);
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- our table.
 		$ok = $wpdb->insert( self::table(), $row );
 		$id = false === $ok ? 0 : (int) $wpdb->insert_id;
 		if ( $id <= 0 ) {
-			return new WP_Error( 'bt_mcp_write_mismatch', 'The undo ledger row could not be written. Nothing was changed.', array( 'status' => 500 ) );
+			$db = trim( preg_replace( '/\s+/', ' ', (string) $wpdb->last_error ) );
+			$db = '' === $db ? '' : ': ' . substr( $db, 0, 200 );
+			return new WP_Error( 'bt_mcp_write_mismatch', 'The undo ledger row could not be written (' . $bytes . '-byte snapshot, ' . $hint_bytes . '-byte hint' . $db . '). Nothing was changed.', array( 'status' => 500 ) );
 		}
 		$back = self::row( $id );
 		if ( ! $back || ! hash_equals( $sha, hash( 'sha256', (string) $back['state'] ) ) || ! hash_equals( $sha, (string) $back['state_sha'] ) ) {

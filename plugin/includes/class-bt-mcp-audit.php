@@ -233,17 +233,159 @@ class BT_MCP_Audit {
 	}
 
 	/**
-	 * Best-effort client IP (log only, never auth). REMOTE_ADDR only:
-	 * X-Forwarded-For is client-controlled and would let a caller write any
-	 * address into the forensic record.
+	 * Best-effort client IP (log only, never auth).
 	 *
-	 * @return string
+	 * Default: REMOTE_ADDR, because X-Forwarded-For is client-controlled and
+	 * would let a caller write any address into the forensic record.
+	 *
+	 * Behind a proxy the default is useless (every row shows the proxy), so
+	 * a site can declare its proxy hops. Only when REMOTE_ADDR is itself a
+	 * declared proxy is X-Forwarded-For read, and then the chain is walked
+	 * from the right (the hop nearest us) leftwards: trusted hops are
+	 * skipped and the first untrusted address wins. A malformed hop makes
+	 * the whole chain unusable and the function falls back to REMOTE_ADDR —
+	 * the proxy's own address — rather than guessing.
+	 *
+	 * Declare hops in wp-config.php:
+	 *   define( 'BT_MCP_TRUSTED_PROXIES', array( '10.0.0.0/8', '2400:cb00::/32' ) );
+	 * or from a small plugin:
+	 *   add_filter( 'bt_mcp_trusted_proxies', fn( $list ) => array_merge( $list, array( '172.16.0.0/12' ) ) );
+	 *
+	 * @return string At most 45 characters, or '' when unknown.
 	 */
-	private static function client_ip() {
-		if ( ! empty( $_SERVER['REMOTE_ADDR'] ) ) {
-			return sanitize_text_field( wp_unslash( $_SERVER['REMOTE_ADDR'] ) );
+	public static function client_ip() {
+		$remote = self::clean_ip( isset( $_SERVER['REMOTE_ADDR'] ) ? sanitize_text_field( wp_unslash( $_SERVER['REMOTE_ADDR'] ) ) : '' );
+		if ( '' === $remote || ! self::is_trusted_proxy( $remote ) ) {
+			return $remote;
 		}
-		return '';
+
+		$chain = self::forwarded_chain();
+		if ( null === $chain ) {
+			return $remote;
+		}
+		for ( $i = count( $chain ) - 1; $i >= 0; $i-- ) {
+			$ip = $chain[ $i ];
+			if ( self::is_trusted_proxy( $ip ) ) {
+				continue;
+			}
+			return $ip;
+		}
+		return $remote;
+	}
+
+	/**
+	 * Parse X-Forwarded-For into a clean hop list.
+	 *
+	 * @return string[]|null Hops left-to-right, or null when the header is
+	 *                       oversized, empty, or contains a non-IP element.
+	 */
+	private static function forwarded_chain() {
+		$raw = isset( $_SERVER['HTTP_X_FORWARDED_FOR'] ) ? sanitize_text_field( wp_unslash( $_SERVER['HTTP_X_FORWARDED_FOR'] ) ) : '';
+		if ( '' === $raw || strlen( $raw ) > 1024 ) {
+			return null;
+		}
+		$parts = explode( ',', $raw );
+		if ( count( $parts ) > 20 ) {
+			return null;
+		}
+		$chain = array();
+		foreach ( $parts as $part ) {
+			$ip = self::clean_ip( $part );
+			if ( '' === $ip ) {
+				return null;
+			}
+			$chain[] = $ip;
+		}
+		return $chain;
+	}
+
+	/**
+	 * Normalise one address: trim, drop an optional port, validate.
+	 *
+	 * @param mixed $value Raw value.
+	 * @return string Canonical IP, or '' when it is not one.
+	 */
+	private static function clean_ip( $value ) {
+		$ip = trim( (string) $value, " 	\n\r\0\x0B\"'" );
+		if ( '' === $ip ) {
+			return '';
+		}
+		// "203.0.113.9:4711" and "[2001:db8::1]:443".
+		if ( preg_match( '/^\[([0-9a-fA-F:.]+)\](?::\d{1,5})?$/', $ip, $m ) ) {
+			$ip = $m[1];
+		} elseif ( preg_match( '/^(\d{1,3}(?:\.\d{1,3}){3}):\d{1,5}$/', $ip, $m ) ) {
+			$ip = $m[1];
+		}
+		if ( false === filter_var( $ip, FILTER_VALIDATE_IP ) ) {
+			return '';
+		}
+		return substr( $ip, 0, 45 );
+	}
+
+	/**
+	 * Whether an address is a declared proxy hop.
+	 *
+	 * @param string $ip Address.
+	 * @return bool
+	 */
+	private static function is_trusted_proxy( $ip ) {
+		$list = array();
+		if ( defined( 'BT_MCP_TRUSTED_PROXIES' ) && is_array( BT_MCP_TRUSTED_PROXIES ) ) {
+			$list = BT_MCP_TRUSTED_PROXIES;
+		}
+		if ( function_exists( 'apply_filters' ) ) {
+			$list = (array) apply_filters( 'bt_mcp_trusted_proxies', $list );
+		}
+		foreach ( $list as $entry ) {
+			$entry = trim( (string) $entry );
+			if ( '' === $entry ) {
+				continue;
+			}
+			if ( false === strpos( $entry, '/' ) ) {
+				if ( $entry === $ip ) {
+					return true;
+				}
+				continue;
+			}
+			if ( self::ip_in_cidr( $ip, $entry ) ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * CIDR membership for IPv4 and IPv6. Family mismatch is false.
+	 *
+	 * @param string $ip   Address.
+	 * @param string $cidr Network, e.g. 10.0.0.0/8.
+	 * @return bool
+	 */
+	private static function ip_in_cidr( $ip, $cidr ) {
+		$parts = explode( '/', $cidr, 2 );
+		if ( 2 !== count( $parts ) ) {
+			return false;
+		}
+		$net   = @inet_pton( $parts[0] ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- invalid input is handled below.
+		$addr  = @inet_pton( $ip ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- validated by clean_ip().
+		$bits  = (int) $parts[1];
+		if ( false === $net || false === $addr || strlen( $net ) !== strlen( $addr ) ) {
+			return false;
+		}
+		$max = strlen( $net ) * 8;
+		if ( $bits < 0 || $bits > $max ) {
+			return false;
+		}
+		$whole = intdiv( $bits, 8 );
+		$rest  = $bits % 8;
+		if ( substr( $net, 0, $whole ) !== substr( $addr, 0, $whole ) ) {
+			return false;
+		}
+		if ( 0 === $rest ) {
+			return true;
+		}
+		$mask = 0xFF << ( 8 - $rest ) & 0xFF;
+		return ( ord( $net[ $whole ] ) & $mask ) === ( ord( $addr[ $whole ] ) & $mask );
 	}
 
 	/**

@@ -33,6 +33,7 @@ const CORE_SOURCES = [
   path.join(PLUGIN, 'includes', 'class-bt-mcp-undo.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-queue.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-registry.php'),
+  path.join(PLUGIN, 'includes', 'class-bt-mcp-lifecycle.php'),
   path.join(PLUGIN, 'includes', 'admin', 'class-bt-mcp-admin-approvals.php'),
 ];
 

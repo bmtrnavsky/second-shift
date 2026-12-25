@@ -22,6 +22,8 @@ Dangerous tools (user admin, plugin/theme install-activate-update, settings writ
 
 The three tools live only on Second Shift MCP's own server at `/wp-json/bt-mcp/mcp`. They are not public abilities, so the mcp-adapter default server and other MCP servers on the site (for example Rank Math's OAuth server) do not list or run them. Only Application Password requests are accepted; cookie sessions and OAuth tokens are refused, and Settings → Second Shift MCP can pin one specific Application Password UUID.
 
+Scoped credentials: Settings → Second Shift MCP can bind a seat to one Application Password, capping that credential at the seat's scope — `read` (catalog reads only), `content` (posts, pages, media, taxonomy, comments, blocks, revisions, meta, search) or `full` (no ceiling). Scope is applied on top of the capability gates, so it only ever narrows access; an unbound password keeps full access.
+
 Every tool call writes an audit row. Calls refused at the transport (not logged in, wrong user, no Application Password, wrong credential) are audited too, at most 30 rows per refusal type per 10 minutes.
 
 == Installation ==
@@ -45,10 +47,22 @@ Settings → Second Shift MCP shows the latest 20 rows; the full `wp_bt_mcp_audi
 
 Second Shift MCP phones home to nothing. Tool calls run on your own server; the audit
 table stores the connecting user ID, tool name, argument hashes (not values),
-and the request IP masked by default. No data leaves your site except what
+and the request IP. The IP is `REMOTE_ADDR` by default; `X-Forwarded-For` is
+read only when the site declares its proxy hops (see
+docs/security/TRUSTED-PROXIES.md). No data leaves your site except what
 your own MCP client sends to its AI provider. Media fetched from a URL and
 analytics reads travel only between your server and the hosts you
 configured.
+
+= What does uninstall remove? =
+
+Deactivating unschedules the plugin's cron events and keeps every record.
+Deleting the plugin runs `uninstall.php`: it drops `wp_bt_mcp_audit`,
+`wp_bt_mcp_undo`, `wp_bt_mcp_pending` and `wp_bt_mcp_tokens`, deletes every
+`bt_mcp_*` option and `bt_mcp_*` transient, and clears its cron events.
+Application Passwords are left alone because they belong to the user account;
+revoke the one you created for Second Shift MCP under Users → Profile if you no longer
+need it.
 
 == Changelog ==
 
@@ -68,6 +82,12 @@ First public release. Renamed from BT-MCP to Second Shift MCP. Fixes the
 server instructions to advertise the 176-tool catalog. Fixes Rank Math SEO
 meta writes (edit_post + rank_math_onpage_general, no protected-meta denial).
 See CHANGELOG.md in the repo root for the full history.
+
+= 0.2.3 =
+SEO writes on Rank Math now go through Rank Math's own `POST /rankmath/v1/updateMeta` route instead of `update_post_meta()`, which core refused for every role because Rank Math marks its `rank_math_*` keys protected. `wp_update_seo_meta` title, description, focus_keyword, robots and the rest now save and read back. No database change.
+
+= 0.2.2 =
+Undo ledger `restore_hint` is now LONGTEXT (schema v5, applied on upgrade), dry runs write no undo row, and an oversized snapshot refusal names its size and cap. See CHANGELOG.md in the repo root for the full history.
 
 = 0.2.1 =
 Rank Math schema fixes and the author social updater. See CHANGELOG.md in the repo root for the full history.

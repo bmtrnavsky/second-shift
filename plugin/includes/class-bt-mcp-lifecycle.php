@@ -1,0 +1,176 @@
+<?php
+/**
+ * BT-MCP lifecycle: deactivation and uninstall cleanup.
+ *
+ * Deactivation stops the plugin's background work but keeps every record:
+ * re-activating must find its audit log, undo ledger, approvals and seats
+ * exactly where it left them.
+ *
+ * Uninstall removes everything the plugin created: the four tables (audit,
+ * undo, approvals queue, seats), every bt_mcp_* option, and every bt_mcp_*
+ * transient (including the rate-limit transients whose names carry a hash
+ * suffix). It never touches the user's Application Passwords: those belong
+ * to the user account, and WordPress exposes no "created by plugin" marker,
+ * so revoking them is left to the owner (see docs/security/TRUSTED-PROXIES.md
+ * and the uninstall note in readme.txt).
+ *
+ * Multisite: uninstall.php runs once for the network, so uninstall() visits
+ * every site and cleans each one's prefix and options.
+ *
+ * @package BT_MCP
+ * @license GPL-2.0-or-later
+ */
+
+if ( ! defined( 'ABSPATH' ) ) {
+	exit;
+}
+
+class BT_MCP_Lifecycle {
+
+	/**
+	 * Every CRON hook this plugin schedules. Clearing an unregistered hook is
+	 * a no-op, so the list is safe on a site that never ran that feature.
+	 *
+	 * @var string[]
+	 */
+	const CRON_HOOKS = array(
+		'bt_mcp_prune_audit_twice_daily',
+		'bt_mcp_queue_digest_daily',
+		'bt_mcp_snapshot_run_restore',
+	);
+
+	/**
+	 * Tables created by the plugin, without the site prefix.
+	 *
+	 * @var string[]
+	 */
+	const TABLES = array(
+		'bt_mcp_audit',
+		'bt_mcp_undo',
+		'bt_mcp_pending',
+		'bt_mcp_tokens',
+	);
+
+	/**
+	 * Options owned by the plugin. Anything not listed here is not ours and
+	 * is left alone.
+	 *
+	 * @var string[]
+	 */
+	const OPTIONS = array(
+		'bt_mcp_connecting_user',
+		'bt_mcp_admin_user',
+		'bt_mcp_app_password_uuid',
+		'bt_mcp_mode',
+		'bt_mcp_admin_autonomy',
+		'bt_mcp_approvals',
+		'bt_mcp_yolo_ack',
+		'bt_mcp_queue_expiry_hours',
+		'bt_mcp_queue_disabled',
+		'bt_mcp_abilities_bridge',
+		'bt_mcp_db_version',
+		'bt_mcp_snapshot_ledger',
+		'bt_mcp_snapshot_before_update',
+		'bt_mcp_snippet_backups',
+		'bt_mcp_feedback',
+		'bt_mcp_cache_site_purge_at',
+	);
+
+	/**
+	 * Option families whose names end in a hash or a post id.
+	 *
+	 * @var string[]
+	 */
+	const OPTION_PREFIXES = array(
+		'bt_mcp_appr_',
+		'bt_mcp_undo_post_',
+		'bt_mcp_precise_backups_',
+	);
+
+	/**
+	 * Deactivation: unschedule the plugin's jobs and drop per-request
+	 * transients, nothing else. All records survive.
+	 */
+	public static function deactivate() {
+		self::clear_cron();
+		if ( function_exists( 'delete_transient' ) ) {
+			delete_transient( 'bt_mcp_snapshot_kicked' );
+		}
+	}
+
+	/**
+	 * Remove every scheduled event the plugin owns.
+	 *
+	 * @return string[] Hooks that were cleared (for tests and the audit trail).
+	 */
+	public static function clear_cron() {
+		$cleared = array();
+		foreach ( self::CRON_HOOKS as $hook ) {
+			if ( function_exists( 'wp_clear_scheduled_hook' ) ) {
+				wp_clear_scheduled_hook( $hook );
+			}
+			$cleared[] = $hook;
+		}
+		return $cleared;
+	}
+
+	/**
+	 * Uninstall: tables, options, transients, crons. Idempotent, so a second
+	 * run (or a run on a site that never activated) is harmless.
+	 */
+	public static function uninstall() {
+		if ( function_exists( 'is_multisite' ) && is_multisite() ) {
+			// uninstall.php runs once for the whole network, so visit every site.
+			foreach ( get_sites( array( 'fields' => 'ids', 'number' => 0 ) ) as $site_id ) {
+				switch_to_blog( (int) $site_id );
+				self::uninstall_site();
+				restore_current_blog();
+			}
+			return;
+		}
+		self::uninstall_site();
+	}
+
+	/**
+	 * Remove everything the plugin stored on the current site.
+	 */
+	private static function uninstall_site() {
+		global $wpdb;
+
+		self::clear_cron();
+
+		foreach ( self::TABLES as $name ) {
+			$table = $wpdb->prefix . $name;
+			// Table names are the plugin's own constants, never user input.
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.SchemaChange,WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+			$wpdb->query( 'DROP TABLE IF EXISTS ' . $table );
+		}
+
+		foreach ( self::OPTIONS as $option ) {
+			delete_option( $option );
+		}
+
+		foreach ( self::OPTION_PREFIXES as $prefix ) {
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- uninstall deletes our own dynamic option rows; the prefix is a constant escaped with esc_like().
+			$wpdb->query( $wpdb->prepare( "DELETE FROM {$wpdb->options} WHERE option_name LIKE %s", $wpdb->esc_like( $prefix ) . '%' ) );
+		}
+
+		self::delete_transients();
+	}
+
+	/**
+	 * Delete every transient whose name starts with bt_mcp_.
+	 *
+	 * A LIKE delete is the only reliable way here: the rate-limit keys embed
+	 * a hash suffix and the issued-token keys embed a nonce, so enumerating
+	 * them by name would always miss the ones written by the last request.
+	 */
+	private static function delete_transients() {
+		global $wpdb;
+		$options = $wpdb->options;
+		$like    = $wpdb->esc_like( '_transient_bt_mcp_' ) . '%';
+		$timeout = $wpdb->esc_like( '_transient_timeout_bt_mcp_' ) . '%';
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+		$wpdb->query( $wpdb->prepare( "DELETE FROM {$options} WHERE option_name LIKE %s OR option_name LIKE %s", $like, $timeout ) );
+	}
+}
