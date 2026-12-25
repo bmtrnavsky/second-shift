@@ -86,6 +86,7 @@ class BT_MCP_Undo {
 			'wp_create_menu_item'       => 'creation: the undo is a delete',
 			'wp_create_widget'          => 'creation: the undo is a delete',
 			'wp_create_user'            => 'creation: the undo is a delete (B2 parks privileged roles)',
+			'wp_install_plugin'         => 'creation: the undo is a delete (I1 parks it in Safe and Smart)',
 			'wp_upload_media'           => 'creation: the undo is a delete',
 			'wp_upload_media_from_url'  => 'creation: the undo is a delete',
 			'wp_create_preview_link'    => 'issues a preview token only; expires on its own',
@@ -1119,6 +1120,12 @@ function bt_mcp_capture_plugin_state( $args, $tool = '' ) {
 		$hint = array(
 			'tool' => 'wp_restore_snapshot',
 			'note' => 'Plugin files are not in the ledger; roll back from the covering snapshot (B7) or core\'s upgrader copy.',
+		);
+	}
+	if ( 'wp_delete_plugin' === $tool ) {
+		$hint = array(
+			'tool' => 'wp_restore_snapshot',
+			'note' => 'Plugin files and data are not in the ledger; restore the plugins and db entities from the backup named in the delete result, or reinstall with wp_install_plugin.',
 		);
 	}
 	return array(

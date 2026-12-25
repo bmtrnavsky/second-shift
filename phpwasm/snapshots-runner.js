@@ -22,6 +22,7 @@ const TOOL_SOURCES = [
   'class-bt-mcp-handlers-system-base.php',
   'class-bt-mcp-handlers-plugins.php',
   'class-bt-mcp-handlers-plugins-write.php',
+  'class-bt-mcp-handlers-plugins-install.php',
   'class-bt-mcp-handlers-snapshots.php',
   'class-bt-mcp-handlers-snapshots-write.php',
 ];

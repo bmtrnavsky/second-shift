@@ -166,6 +166,10 @@ function test_rules() {
 
 	// A1 / A2.
 	verdict( 'wp_delete_user', array( 'id' => 3, 'reassign' => 1 ), 'park', 'A1', 'A1 delete user parks' );
+	verdict( 'wp_install_plugin', array( 'slug' => 'good-forms', 'dry_run' => false ), 'park', 'I1', 'I1 install parks' );
+	verdict( 'wp_install_plugin', array( 'slug' => 'good-forms' ), 'run', 'preview', 'I1 install preview runs' );
+	verdict( 'wp_delete_plugin', array( 'plugin' => 'hello-dolly/hello.php', 'dry_run' => false ), 'park', 'I2', 'I2 delete plugin parks' );
+	verdict( 'wp_delete_plugin', array( 'plugin' => 'hello-dolly/hello.php' ), 'run', 'preview', 'I2 delete plugin preview runs' );
 	verdict( 'wp_delete_user', array( 'id' => 3 ), 'park', 'A1', 'A1 delete user without reassign parks' );
 	verdict( 'wp_restore_snapshot', array( 'nonce' => 'abc', 'dry_run' => false ), 'park', 'A2', 'A2 restore apply parks' );
 	verdict( 'wp_restore_snapshot', array( 'nonce' => 'abc', 'dry_run' => 'false' ), 'park', 'A2', 'A2 restore apply ("false" string) parks' );
@@ -391,10 +395,10 @@ function test_rules() {
 	foreach ( BT_MCP_Risk::rules() as $tool => $rows ) {
 		$rule = $rows[0][0];
 		ok( ! empty( $GLOBALS['seen'][ $rule ]['park'] ) || in_array( $rule, array( 'U8', 'U9', 'U13' ), true ), 'rule ' . $rule . ' has a park case' );
-		$neg = ! empty( $GLOBALS['seen'][ $rule ]['run'] ) || in_array( $rule, array( 'A1', 'A2' ), true );
+		$neg = ! empty( $GLOBALS['seen'][ $rule ]['run'] ) || in_array( $rule, array( 'A1', 'A2', 'I1', 'I2' ), true );
 		ok( $neg, 'rule ' . $rule . ' has a run case' );
 	}
-	eq( count( BT_MCP_Risk::rules() ), 25, 'rules table has 25 tool rows' );
+	eq( count( BT_MCP_Risk::rules() ), 27, 'rules table has 27 tool rows' );
 	// classify() is pure: no option, table or audit write.
 	$o = $GLOBALS['options'];
 	$a = count( $GLOBALS['audit_rows'] );
@@ -712,12 +716,12 @@ function test_capture() {
 	sort( $catalog_keys );
 	sort( $map_keys );
 	eq( $map_keys, $catalog_keys, 'handler_map covers exactly the catalog tools' );
-	eq( count( $catalog ), 176, 'catalog is 176 tools' );
+	eq( count( $catalog ), 178, 'catalog is 178 tools' );
 	$dz = 0;
 	foreach ( $catalog as $def ) {
 		$dz += empty( $def['dangerous'] ) ? 0 : 1;
 	}
-	eq( $dz, 23, 'dangerous holds at 23' );
+	eq( $dz, 25, 'dangerous holds at 25' );
 	foreach ( array( 'wp_get_approval', 'wp_get_undo' ) as $t ) {
 		ok( empty( $catalog[ $t ]['dangerous'] ) && empty( $catalog[ $t ]['writes'] ), $t . ' is a read tool, not dangerous' );
 		eq( $catalog[ $t ]['cap'], 'read', $t . ' needs only read' );

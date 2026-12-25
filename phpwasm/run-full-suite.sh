@@ -9,7 +9,7 @@ fail=0
 for f in runner.js media-runner.js appearance-runner.js revisions-runner.js system-runner.js \
          b8-runner.js b9-runner.js blocksy-spectra-runner.js smart-runner.js snapshots-runner.js \
          snippets-runner.js abilities-runner.js presets-runner.js mustfix-runner.js n37-runner.js \
-         rankmath-globals-runner.js author-social-runner.js; do
+         rankmath-globals-runner.js author-social-runner.js security-runner.js host-battery-runner.js; do
   echo "=== $f" | tee -a "$OUT"
   node "$f" 2>&1 | grep -E 'GROUP |RESULT|functional|VARIANTS|variants|php syntax|FAIL|STALE|current|threw|SKIP' | tee -a "$OUT"
   rc=${PIPESTATUS[0]}

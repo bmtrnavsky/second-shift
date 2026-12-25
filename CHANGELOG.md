@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.1.0 — in progress
+
+- New tools (2, catalog 176 -> 178): `wp_install_plugin` installs from
+  WordPress.org by slug only, and `wp_delete_plugin` deletes an inactive
+  plugin. Both preview by default, ask the owner in Safe and Smart, and run in
+  YOLO. A delete needs a finished database and plugins backup from the last 24
+  hours when UpdraftPlus is active; YOLO refuses to delete without a backup
+  plugin. Second Shift and the MCP Adapter cannot be deleted through it.
+- Brought in from the 0.2.x line, which 1.0.0 was released without: the
+  untrusted-content check, undo copies for pages over 64 KB, Application
+  Passwords limited to a seat's scope, setup notices and the connect guide,
+  deactivation cleanup, proxy-aware audit addresses, and Rank Math writes
+  through its own REST route.
+- Uninstall covers every site on a network and the option families whose names
+  end in a hash or post id.
+
 ## 1.0.2 — Plugin Check clean (2026-12-21)
 
 - Admin settings forms and the Authorization-header preflight read their

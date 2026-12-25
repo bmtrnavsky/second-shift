@@ -55,7 +55,7 @@ function audit_count() {
 function test_dispatch_gates() {
 	bt_mcp_test_reset();
 	$catalog = bt_mcp_get_tool_catalog();
-	eq( count( $catalog ), 176, 'catalog is 176 rows' );	ok( ! empty( $catalog['wp_delete_user']['dangerous'] ), 'wp_delete_user is flagged dangerous' );
+	eq( count( $catalog ), 178, 'catalog is 178 rows' );	ok( ! empty( $catalog['wp_delete_user']['dangerous'] ), 'wp_delete_user is flagged dangerous' );
 	eq( $catalog['wp_get_plugin_settings']['source'], 'royal', 'plugin settings is a Royal base (D-7)' );
 	eq( $catalog['wp_update_permalink_structure']['source'], 'royal', 'permalink update is a Royal base (D-7)' );
 
@@ -456,6 +456,146 @@ function test_plugins_update() {
 
 	$GLOBALS['plugins']['bt-mcp/bt-mcp.php'] = array( 'Name' => 'BT-MCP', 'Version' => '0.1.0', 'RequiresPlugins' => '' );
 	code( bt_mcp_handle_wp_update_plugin( array( 'plugin' => 'bt-mcp/bt-mcp.php' ) ), 'bt_mcp_self_update', 'self-update refused' );
+}
+
+function bt_mcp_test_wporg( $slug, $over = array() ) {
+	$GLOBALS['wporg'][ $slug ] = array_merge(
+		array(
+			'name' => 'Plugin ' . $slug, 'slug' => $slug, 'version' => '2.0', 'requires' => '6.0', 'requires_php' => '7.4', 'tested' => '7.2',
+			'active_installs' => 5000, 'last_updated' => '2026-12-01', 'download_link' => 'https://downloads.wordpress.org/plugin/' . $slug . '.2.0.zip',
+		),
+		$over
+	);
+}
+
+function test_plugins_install() {
+	bt_mcp_test_reset();
+	$GLOBALS['install_calls'] = array();
+	bt_mcp_test_wporg( 'good-forms' );
+	$h = 'bt_mcp_handle_wp_install_plugin';
+
+	$p = $h( array( 'slug' => 'good-forms' ) );
+	ok( is_array( $p ) && true === $p['dry_run'] && true === $p['would_install'], 'install previews by default' );
+	eq( $p['active_installs'], 5000, 'preview shows installs' );
+	eq( $GLOBALS['install_calls'], array(), 'preview downloads nothing' );
+
+	foreach ( array( 'https://evil.test/x.zip', '../x', 'Good-Forms', 'a/b', 'x.zip', '-x', '' ) as $bad ) {
+		$r = $h( array( 'slug' => $bad, 'dry_run' => false ) );
+		ok( is_wp_error( $r ) && in_array( $r->get_error_code(), array( 'bt_mcp_bad_slug', 'bt_mcp_missing_args' ), true ), 'slug refused: ' . $bad );
+	}
+	code( $h( array( 'slug' => 'good-forms', 'package' => 'https://evil.test/x.zip' ) ), 'bt_mcp_unsupported_arg', 'package argument refused by name' );
+	code( $h( array( 'slug' => 'nope-nope', 'dry_run' => false ) ), 'bt_mcp_not_in_directory', 'unknown slug' );
+	code( $h( array( 'slug' => 'akismet', 'dry_run' => false ) ), 'bt_mcp_already_installed', 'already installed' );
+
+	foreach ( array( 'http://downloads.wordpress.org/plugin/bad-src.zip', 'https://downloads.wordpress.org.evil.test/plugin/bad-src.zip', 'https://evil.test/plugin/bad-src.zip', 'https://u:p@downloads.wordpress.org/plugin/bad-src.zip', 'https://downloads.wordpress.org/theme/bad-src.zip', 'https://downloads.wordpress.org:8443/plugin/bad-src.zip', '' ) as $link ) {
+		bt_mcp_test_wporg( 'bad-src', array( 'download_link' => $link ) );
+		code( $h( array( 'slug' => 'bad-src', 'dry_run' => false ) ), 'bt_mcp_untrusted_package', 'download link refused: ' . $link );
+	}
+	bt_mcp_test_wporg( 'swap-me', array( 'slug' => 'other-plugin' ) );
+	code( $h( array( 'slug' => 'swap-me', 'dry_run' => false ) ), 'bt_mcp_untrusted_package', 'directory answered for another slug' );
+	bt_mcp_test_wporg( 'needs-new', array( 'requires' => '99.0' ) );
+	$GLOBALS['wp_version'] = '7.2';
+	code( $h( array( 'slug' => 'needs-new', 'dry_run' => false ) ), 'bt_mcp_incompatible', 'WordPress too old' );
+	bt_mcp_test_wporg( 'needs-php', array( 'requires_php' => '99.0' ) );
+	code( $h( array( 'slug' => 'needs-php', 'dry_run' => false ) ), 'bt_mcp_incompatible', 'PHP too old' );
+	$GLOBALS['file_mods_allowed'] = false;
+	code( $h( array( 'slug' => 'good-forms', 'dry_run' => false ) ), 'bt_mcp_file_mods_disabled', 'DISALLOW_FILE_MODS refused' );
+	$GLOBALS['file_mods_allowed'] = true;
+	$GLOBALS['filesystem_method'] = 'ftpext';
+	code( $h( array( 'slug' => 'good-forms', 'dry_run' => false ) ), 'bt_mcp_filesystem_unavailable', 'no direct filesystem' );
+	$GLOBALS['filesystem_method'] = 'direct';
+	eq( $GLOBALS['install_calls'], array(), 'no refused call reached the installer' );
+
+	$GLOBALS['install_fails'] = true;
+	$r = $h( array( 'slug' => 'good-forms', 'dry_run' => false ) );
+	code( $r, 'bt_mcp_install_failed', 'installer failure reported' );
+	ok( false === strpos( $r->get_error_message(), 'SECRETVALUE' ), 'installer URL redacted' );
+	unset( $GLOBALS['install_fails'] );
+	$GLOBALS['install_noop'] = true;
+	code( $h( array( 'slug' => 'good-forms', 'dry_run' => false ) ), 'bt_mcp_install_failed', 'an install that leaves nothing behind is not claimed' );
+	unset( $GLOBALS['install_noop'] );
+
+	$r = $h( array( 'slug' => 'good-forms', 'dry_run' => false ) );
+	ok( is_array( $r ) && true === $r['installed'] && true === $r['verified'], 'installed and read back' );
+	eq( $r['plugin'], 'good-forms/good-forms.php', 'installed file reported' );
+	eq( $r['version'], '2.0.1', 'version read from the installed header' );
+	eq( $r['active'], false, 'not activated unless asked' );
+	bt_mcp_test_wporg( 'auto-on' );
+	$r = $h( array( 'slug' => 'auto-on', 'activate' => true, 'dry_run' => false ) );
+	ok( is_array( $r ) && true === $r['active'] && is_plugin_active( 'auto-on/auto-on.php' ), 'activate true turns it on' );
+
+	// Policy: previews are free, acting calls wait in Safe and Smart, run in YOLO.
+	$act = array( 'slug' => 'good-forms', 'dry_run' => false );
+	ok( false === BT_MCP_Capabilities::parks( 'wp_install_plugin', array( 'slug' => 'good-forms' ) ), 'preview never waits' );
+	foreach ( array( 'safe', 'smart' ) as $mode ) {
+		$GLOBALS['options']['bt_mcp_mode'] = $mode;
+		$v = BT_MCP_Capabilities::parks( 'wp_install_plugin', $act );
+		eq( is_array( $v ) ? $v['rule'] : $v, 'I1', $mode . ': install waits for the owner' );
+	}
+	$GLOBALS['options']['bt_mcp_mode']     = 'yolo';
+	$GLOBALS['options']['bt_mcp_yolo_ack'] = array( 'user_id' => 1, 'time' => 1700000000 );
+	eq( BT_MCP_Capabilities::parks( 'wp_install_plugin', $act ), false, 'yolo: install runs' );
+	unset( $GLOBALS['options']['bt_mcp_mode'], $GLOBALS['options']['bt_mcp_yolo_ack'] );
+}
+
+function bt_mcp_test_backup_set( $age, $entities ) {
+	$all = array_fill_keys( bt_mcp_snapshot_entities(), false );
+	return array( 'timestamp' => time() - $age, 'entities' => array_merge( $all, array_fill_keys( $entities, true ) ), 'label' => '', 'service' => array(), 'always_keep' => false, 'created_by_version' => '', 'files' => array() );
+}
+
+function test_plugins_delete() {
+	bt_mcp_test_reset();
+	$GLOBALS['delete_calls'] = array();
+	$h   = 'bt_mcp_handle_wp_delete_plugin';
+	$old = array( 'plugin' => 'hello-dolly/hello.php' );
+	$act = $old + array( 'dry_run' => false );
+
+	$p = $h( $old );
+	ok( is_array( $p ) && true === $p['dry_run'] && true === $p['would_delete'], 'delete previews by default' );
+	eq( $GLOBALS['delete_calls'], array(), 'preview deletes nothing' );
+	code( $h( array( 'plugin' => 'akismet/akismet.php', 'dry_run' => false ) ), 'bt_mcp_plugin_active', 'active plugin refused' );
+	code( $h( array( 'plugin' => 'woocommerce/woocommerce.php', 'dry_run' => false ) ), 'bt_mcp_required_by', 'required plugin refused' );
+	code( $h( array( 'plugin' => '../x/x.php', 'dry_run' => false ) ), 'bt_mcp_bad_plugin', 'traversal refused' );
+	code( $h( array( 'plugin' => 'nope/nope.php', 'dry_run' => false ) ), 'bt_mcp_plugin_not_found', 'unknown plugin' );
+	code( $h( $act + array( 'force' => true ) ), 'bt_mcp_unsupported_arg', 'force refused by name' );
+	$GLOBALS['plugins']['bt-mcp/bt-mcp.php']           = array( 'Name' => 'Second Shift MCP', 'Version' => '1.1.0', 'RequiresPlugins' => '' );
+	$GLOBALS['plugins']['mcp-adapter/mcp-adapter.php'] = array( 'Name' => 'MCP Adapter', 'Version' => '0.7.4', 'RequiresPlugins' => '' );
+	code( $h( array( 'plugin' => 'bt-mcp/bt-mcp.php', 'dry_run' => false ) ), 'bt_mcp_self_delete', 'self refused' );
+	code( $h( array( 'plugin' => 'mcp-adapter/mcp-adapter.php', 'dry_run' => false ) ), 'bt_mcp_self_delete', 'MCP Adapter refused' );
+
+	// No backup plugin: unattended deletes are refused.
+	$GLOBALS['options']['bt_mcp_mode']     = 'yolo';
+	$GLOBALS['options']['bt_mcp_yolo_ack'] = array( 'user_id' => 1, 'time' => 1700000000 );
+	code( $h( $act ), 'bt_mcp_snapshot_unavailable', 'yolo with no backup plugin refuses' );
+	eq( BT_MCP_Capabilities::parks( 'wp_delete_plugin', $act ), false, 'yolo: delete does not wait for the owner' );
+	unset( $GLOBALS['options']['bt_mcp_mode'], $GLOBALS['options']['bt_mcp_yolo_ack'] );
+	$v = BT_MCP_Capabilities::parks( 'wp_delete_plugin', $act );
+	eq( is_array( $v ) ? $v['rule'] : $v, 'I2', 'smart: delete waits for the owner' );
+
+	// The backup rule: finished, under 24 hours old, holding db and plugins.
+	$prov = new class() extends BT_MCP_Snapshot_Provider_Core {
+		public $rows = array();
+		public function features() {
+			return array( 'full_snapshots' => true, 'restore' => true, 'update_rollback' => true, 'note' => '' );
+		}
+		public function sets() {
+			return $this->rows;
+		}
+	};
+	ok( '' === bt_mcp_plugins_delete_backup( $prov ), 'no backup' );
+	$prov->rows = array( 'aaaaaa' => bt_mcp_test_backup_set( 90000, array( 'db', 'plugins' ) ) );
+	ok( '' === bt_mcp_plugins_delete_backup( $prov ), 'a backup over 24 hours old does not count' );
+	$prov->rows = array( 'bbbbbb' => bt_mcp_test_backup_set( 60, array( 'db' ) ) );
+	ok( '' === bt_mcp_plugins_delete_backup( $prov ), 'a database-only backup does not count' );
+	$prov->rows = array( 'cccccc' => bt_mcp_test_backup_set( 60, array( 'db', 'plugins' ) ) );
+	eq( bt_mcp_plugins_delete_backup( $prov ), 'cccccc', 'a recent full backup counts' );
+
+	$GLOBALS['delete_fails'] = true;
+	code( $h( $act ), 'bt_mcp_delete_failed', 'a failed delete is reported' );
+	unset( $GLOBALS['delete_fails'] );
+	$r = $h( $act );
+	ok( is_array( $r ) && true === $r['deleted'] && true === $r['verified'], 'deleted and verified' );
+	ok( ! isset( $GLOBALS['plugins']['hello-dolly/hello.php'] ), 'plugin is gone' );
 }
 
 function test_plugin_settings() {

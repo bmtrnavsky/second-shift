@@ -1201,6 +1201,32 @@ function deactivate_plugins( $plugins, $silent = false, $network_wide = null ) {
 	return null;
 }
 
+if ( ! function_exists( 'wp_parse_url' ) ) {
+	function wp_parse_url( $url, $component = -1 ) {
+		return parse_url( (string) $url, $component );
+	}
+}
+
+function delete_plugins( $plugins ) {
+	foreach ( (array) $plugins as $plugin ) {
+		$GLOBALS['delete_calls'][] = $plugin;
+		if ( ! empty( $GLOBALS['delete_fails'] ) ) {
+			return new WP_Error( 'could_not_remove_plugin', 'Could not fully remove the plugin.' );
+		}
+		unset( $GLOBALS['plugins'][ $plugin ] );
+	}
+	return true;
+}
+
+function plugins_api( $action, $args = array() ) {
+	$args = (array) $args;
+	$GLOBALS['plugins_api_calls'][] = array( $action, $args['slug'] );
+	if ( ! isset( $GLOBALS['wporg'][ $args['slug'] ] ) ) {
+		return new WP_Error( 'plugins_api_failed', 'Plugin not found.' );
+	}
+	return (object) $GLOBALS['wporg'][ $args['slug'] ];
+}
+
 function get_plugin_updates() {
 	$stored = get_site_transient( 'update_plugins' );
 	$out    = array();
@@ -1274,6 +1300,18 @@ class Plugin_Upgrader {
 			}
 		}
 		return $out;
+	}
+	public function install( $package, $args = array() ) {
+		$GLOBALS['install_calls'][] = $package;
+		if ( ! empty( $GLOBALS['install_fails'] ) ) {
+			return new WP_Error( 'download_failed', 'Download failed from https://downloads.wordpress.org/x.zip?key=SECRETVALUE' );
+		}
+		if ( ! empty( $GLOBALS['install_noop'] ) ) {
+			return true;
+		}
+		$slug = preg_replace( '/\.[0-9.]+\.zip$|\.zip$/', '', basename( $package ) );
+		$GLOBALS['plugins'][ $slug . '/' . $slug . '.php' ] = array( 'Name' => 'Installed ' . $slug, 'Version' => '2.0.1', 'RequiresPlugins' => '' );
+		return true;
 	}
 	public function upgrade( $plugin ) {
 		$out = $this->bulk_upgrade( array( $plugin ) );

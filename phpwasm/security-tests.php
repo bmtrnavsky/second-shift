@@ -165,7 +165,7 @@ function test_lifecycle() {
 	}
 	eq( 'keep-me', $GLOBALS['options']['unrelated_plugin_option'], 'uninstall: leaves other plugins alone' );
 	has( "DELETE FROM wp_options WHERE option_name LIKE", $queries, 'uninstall: deletes bt_mcp transients by prefix' );
-	eq( 2, substr_count( $queries, 'option_name LIKE' ), 'uninstall: deletes both transient name shapes' );
+	eq( 2 + count( BT_MCP_Lifecycle::OPTION_PREFIXES ), substr_count( $queries, 'option_name LIKE' ), 'uninstall: deletes both transient name shapes and every option family' );
 	has( 'transient', $queries, 'uninstall: transient keys' );
 	ok( false === strpos( $queries, "LIKE %s" ), 'uninstall: LIKE patterns are prepared, not left as placeholders' );
 	ok( ! isset( $GLOBALS['cron']['bt_mcp_prune_audit_twice_daily'] ), 'uninstall: clears cron' );

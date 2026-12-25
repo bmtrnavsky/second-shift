@@ -8,17 +8,17 @@ Stable tag: 1.0.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/old-licenses/gpl-2.0.txt
 
-WordPress MCP server: 3 tools on the wire, 176 behind execute. App-password auth, capability gates, audit log.
+WordPress MCP server: 3 tools on the wire, 178 behind execute. App-password auth, capability gates, audit log.
 
 == Description ==
 
-Second Shift MCP exposes the full 176-tool catalog without dumping 176 tools on every connect. MCP clients see exactly three tools:
+Second Shift MCP exposes the full 178-tool catalog without dumping 178 tools on every connect. MCP clients see exactly three tools:
 
 * `bt-mcp/search-tools` — find tools by keyword/domain
 * `bt-mcp/get-tool-info` — full definition for one tool
 * `bt-mcp/execute-tool` — run one tool (capability-gated, audit-logged)
 
-Dangerous tools (user admin, plugin/theme install-activate-update, settings writes, raw REST writes, cron runs) additionally require the pinned single admin user. No OAuth, no `/.well-known` routes, no token tables.
+Dangerous tools (user admin, plugin install-activate-update-delete, theme switch-update, settings writes, raw REST writes, cron runs) additionally require the pinned single admin user. No OAuth, no `/.well-known` routes, no token tables.
 
 The three tools live only on Second Shift MCP's own server at `/wp-json/bt-mcp/mcp`. They are not public abilities, so the mcp-adapter default server and other MCP servers on the site (for example Rank Math's OAuth server) do not list or run them. Only Application Password requests are accepted; cookie sessions and OAuth tokens are refused, and Settings → Second Shift MCP can pin one specific Application Password UUID.
 

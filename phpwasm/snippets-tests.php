@@ -88,12 +88,12 @@ function test_unavailable() {
 function test_catalog() {
 	bt_mcp_snip_reset();
 	$c = bt_mcp_get_tool_catalog();
-	eq( count( $c ), 176, 'catalog is 176 tools' );
+	eq( count( $c ), 178, 'catalog is 178 tools' );
 	$dz = 0;
 	foreach ( $c as $def ) {
 		$dz += empty( $def['dangerous'] ) ? 0 : 1;
 	}
-	eq( $dz, 23, '23 dangerous tools' );
+	eq( $dz, 25, '25 dangerous tools' );
 	$map = BT_MCP_Registry::handler_map();
 	foreach ( snippet_tools() as $t ) {
 		eq( $c[ $t ]['domain'], 'snippets', $t . ' domain snippets' );

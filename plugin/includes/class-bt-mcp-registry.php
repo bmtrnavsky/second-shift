@@ -1,6 +1,6 @@
 <?php
 /**
- * BT-MCP registry: on-demand exposure of the 176-tool catalog.
+ * BT-MCP registry: on-demand exposure of the 178-tool catalog.
  *
  * Only THREE abilities ever hit the wire:
  *   bt-mcp/search-tools  — keyword/domain search over the catalog (read cap)
@@ -326,11 +326,13 @@ class BT_MCP_Registry {
 			'wp_get_user_meta'    => 'class-bt-mcp-handlers-users-meta.php',
 			'wp_update_user_meta' => 'class-bt-mcp-handlers-users-meta.php',
 			'wp_delete_user_meta' => 'class-bt-mcp-handlers-users-meta.php',
-			// Plugins (6). B9 split: the three writes (activate/deactivate/update)
+			// Plugins (8). B9 split: the three writes (activate/deactivate/update)
 			// in plugins-write, which require_once's the reads and helpers.
 			'wp_activate_plugin'  => 'class-bt-mcp-handlers-plugins-write.php',
 			'wp_deactivate_plugin' => 'class-bt-mcp-handlers-plugins-write.php',
 			'wp_update_plugin'    => 'class-bt-mcp-handlers-plugins-write.php',
+			'wp_install_plugin'   => 'class-bt-mcp-handlers-plugins-install.php',
+			'wp_delete_plugin'    => 'class-bt-mcp-handlers-plugins-install.php',
 			'wp_list_plugins'     => 'class-bt-mcp-handlers-plugins.php',
 			'wp_list_plugin_updates' => 'class-bt-mcp-handlers-plugins.php',
 			'wp_get_plugin_settings' => 'class-bt-mcp-handlers-plugins.php',

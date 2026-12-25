@@ -27,6 +27,7 @@ const TOOL_SOURCES = [
   'class-bt-mcp-handlers-users-meta.php',
   'class-bt-mcp-handlers-plugins.php',
   'class-bt-mcp-handlers-plugins-write.php',
+  'class-bt-mcp-handlers-plugins-install.php',
   'class-bt-mcp-handlers-snapshots.php',
   'class-bt-mcp-handlers-site.php',
   'class-bt-mcp-handlers-rest.php',
