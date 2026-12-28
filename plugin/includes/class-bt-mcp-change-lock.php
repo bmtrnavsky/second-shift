@@ -68,9 +68,10 @@ class BT_MCP_Change_Lock {
 	 */
 	public static function acquire() {
 		global $wpdb;
-		if ( null !== self::$held ) {
+		if ( null !== self::$held && self::held() ) {
 			return self::busy_error();
 		}
+		self::$held = null;
 		$name = self::name();
 		if ( is_object( $wpdb ) && method_exists( $wpdb, 'get_var' ) ) {
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared -- SELECT GET_LOCK is a locking call, not a row read; the name is bound by prepare().
@@ -104,6 +105,9 @@ class BT_MCP_Change_Lock {
 			} else {
 				delete_option( self::OPTION );
 			}
+			// The direct delete skipped the option cache; drop the expired
+			// row there so the check below sees it gone.
+			wp_cache_delete( self::OPTION, 'options' );
 		}
 		if ( false !== get_option( self::OPTION, false ) ) {
 			return self::busy_error();
@@ -138,6 +142,7 @@ class BT_MCP_Change_Lock {
 				$wpdb->get_var( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', $name ) );
 			}
 		} elseif ( 'option' === self::$held ) {
+			wp_cache_delete( self::OPTION, 'options' );
 			$current = get_option( self::OPTION, null );
 			if ( is_array( $current ) && isset( $current['token'] ) && hash_equals( self::$token, (string) $current['token'] ) ) {
 				delete_option( self::OPTION );
@@ -148,11 +153,49 @@ class BT_MCP_Change_Lock {
 	}
 
 	/**
-	 * Whether this request holds the lock.
+	 * Whether this request still holds the lock. A dropped database
+	 * connection releases the named lock, so recheck before each step.
 	 *
 	 * @return bool
 	 */
 	public static function held() {
-		return null !== self::$held;
+		if ( null === self::$held ) {
+			return false;
+		}
+		$still = 'db' === self::$held ? self::db_still_held() : self::option_still_held();
+		if ( ! $still ) {
+			self::$held  = null;
+			self::$token = '';
+		}
+		return $still;
+	}
+
+	/**
+	 * Whether the database still shows this connection holding the lock.
+	 *
+	 * @return bool
+	 */
+	private static function db_still_held() {
+		global $wpdb;
+		if ( ! is_object( $wpdb ) || ! method_exists( $wpdb, 'get_var' ) ) {
+			return false;
+		}
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared -- IS_USED_LOCK is a locking check, not a row read; the name is bound by prepare().
+		$got = $wpdb->get_var( $wpdb->prepare( 'SELECT IF(IS_USED_LOCK(%s) = CONNECTION_ID(), 1, 0)', self::name() ) );
+		return '1' === (string) $got || 1 === $got;
+	}
+
+	/**
+	 * Whether the fallback option row still carries this request's token.
+	 *
+	 * @return bool
+	 */
+	private static function option_still_held() {
+		wp_cache_delete( self::OPTION, 'options' );
+		$current = get_option( self::OPTION, null );
+		return is_array( $current )
+			&& isset( $current['token'], $current['expires'] )
+			&& (int) $current['expires'] > time()
+			&& hash_equals( self::$token, (string) $current['token'] );
 	}
 }

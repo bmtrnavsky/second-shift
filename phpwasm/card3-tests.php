@@ -329,6 +329,35 @@ function test_backup_reset_and_lock() {
 
 /* ------------------------------------------------------------------ */
 
+function test_partial_backup_retry() {
+	c3_reset( true );
+	c3_mode( 'yolo', 'provider' );
+	bt_mcp_snap_add_set( 'dddddd111111', time(), array( 'db', 'plugins', 'themes' ) );
+	$args = array( 'id' => 5 );
+	$need = BT_MCP_Yolo_Night::ensure_backup( 'wp_delete_media', $args );
+	code( $need, 'bt_mcp_backup_running', 'media delete starts an uploads backup' );
+	$state = get_option( 'bt_mcp_yolo_backup' );
+	eq( $state['attempts'], 1, 'first uploads attempt counted' );
+	// Stall the tracked uploads backup past the hour while the older
+	// db/plugins/themes backup stays fresh.
+	$GLOBALS['cron'] = array();
+	$l = c3_ledger();
+	$l[0]['created'] = time() - 4000;
+	update_option( 'bt_mcp_snapshot_ledger', $l );
+	$state['started'] = time() - 4000;
+	update_option( 'bt_mcp_yolo_backup', $state );
+	code( BT_MCP_Yolo_Night::ensure_backup( 'wp_delete_media', $args ), 'bt_mcp_backup_running', 'stalled uploads backup retried once' );
+	eq( get_option( 'bt_mcp_yolo_backup' )['attempts'], 2, 'second uploads attempt counted, not reset' );
+	$GLOBALS['cron'] = array();
+	$l = c3_ledger();
+	$l[0]['created'] = time() - 4000;
+	update_option( 'bt_mcp_snapshot_ledger', $l );
+	$state = get_option( 'bt_mcp_yolo_backup' );
+	$state['started'] = time() - 4000;
+	update_option( 'bt_mcp_yolo_backup', $state );
+	code( BT_MCP_Yolo_Night::ensure_backup( 'wp_delete_media', $args ), 'bt_mcp_no_usable_backup', 'two stalled uploads backups stop retrying' );
+}
+
 function test_yolo_busy_retry() {
 	c3_reset( true );
 	c3_mode( 'yolo', 'provider' );
@@ -397,6 +426,14 @@ function test_lock() {
 	$busy = BT_MCP_Change_Lock::acquire();
 	code( $busy, 'bt_mcp_change_in_progress', 'second acquire is refused' );
 	eq( edata( $busy, 'retry_after' ), 15, 'lock refusal retry_after 15' );
+	// Dropping the connection releases the named lock; held() must notice.
+	$GLOBALS['lock_busy']  = true;
+	$GLOBALS['lock_owner'] = 999;
+	eq( BT_MCP_Change_Lock::held(), false, 'lost database lock is detected' );
+	code( BT_MCP_Change_Lock::acquire(), 'bt_mcp_change_in_progress', 'another holder after a drop is refused' );
+	$GLOBALS['lock_busy']  = false;
+	$GLOBALS['lock_owner'] = 0;
+	noerr( BT_MCP_Change_Lock::acquire(), 'takes the lost lock back when it is free' );
 	BT_MCP_Change_Lock::release();
 	eq( BT_MCP_Change_Lock::held(), false, 'released' );
 	noerr( BT_MCP_Change_Lock::acquire(), 'can acquire again after release' );
@@ -415,8 +452,11 @@ function test_lock() {
 	$row = get_option( 'bt_mcp_change_lock' );
 	ok( is_array( $row ) && ! empty( $row['token'] ) && (int) $row['expires'] > time(), 'fallback lock row has token and expiry' );
 	code( BT_MCP_Change_Lock::acquire(), 'bt_mcp_change_in_progress', 'fallback lock held: refused' );
+	$GLOBALS['options']['bt_mcp_change_lock'] = array( 'token' => 'other', 'expires' => time() + 100 );
+	eq( BT_MCP_Change_Lock::held(), false, 'fallback lock changed elsewhere is detected' );
 	BT_MCP_Change_Lock::release();
-	eq( get_option( 'bt_mcp_change_lock', false ), false, 'fallback lock row removed on release' );
+	eq( get_option( 'bt_mcp_change_lock' )['token'], 'other', 'release leaves a lock owned by another request' );
+	delete_option( 'bt_mcp_change_lock' );
 
 	// Expired fallback row is replaced; an unexpired one blocks.
 	update_option( 'bt_mcp_change_lock', array( 'token' => 'other', 'expires' => time() + 100 ) );
@@ -485,6 +525,7 @@ function c3_report_fixture() {
 	BT_MCP_Audit::log( 'bt-mcp/mail-hold', array(), 'ok', 'message sent' );
 	BT_MCP_Audit::log( 'wp_update_post', array( 'post_id' => 9 ), 'ok', 'undo=4' );
 	BT_MCP_Audit::log( 'wp_rest_write', array( 'url' => 'https://secret.example/other' ), 'ok', 'undo=6' );
+	BT_MCP_Audit::log( 'wp_rest_write', array( 'url' => 'mailto:owner@example.test' ), 'ok', 'undo=7' );
 	return c3_morning();
 }
 
@@ -521,6 +562,45 @@ function test_morning_report_privacy() {
 	ok( false === strpos( $body, 'SECRET-PW' ) && false === strpos( $body, 'SECRET-CONTENT' ) && false === strpos( $body, 'SECRET-MAIL' ), 'report never shows arguments or content' );
 	ok( false === stripos( $body, 'approval_token' ) && false === strpos( $body, 'customer@example.test' ), 'report never shows a token or a held recipient' );
 	ok( false === stripos( $body, 'http' ) && false === strpos( $body, 'secret.example' ) && false === strpos( $body, 'page=bt-mcp-approvals' ), 'report contains no links' );
+	ok( false === stripos( $body, 'mailto:' ) && false === strpos( $body, 'owner@example.test' ), 'report hides mailto links and addresses' );
+}
+
+function test_report_overflow() {
+	// Waiting: 100 rows listed, 105 pending -> overflow note.
+	$rows = array();
+	for ( $i = 0; $i < 100; $i++ ) {
+		$rows[] = array( 'tool_name' => 'wp_update_post', 'rule' => 'B1', 'expires_at' => gmdate( 'Y-m-d H:i:s', time() + 3600 ) );
+	}
+	$m = new ReflectionMethod( 'BT_MCP_Morning_Report', 'waiting_lines' );
+	$m->setAccessible( true );
+	$lines = $m->invoke( null, $rows, 105, 0, 0 );
+	ok( in_array( '5 more waiting item(s) are not listed here.', $lines, true ), 'waiting overflow is counted' );
+
+	// 201 risky calls: 200 listed + one overflow, not double-counted as other.
+	c3_reset( true );
+	update_option( BT_MCP_Morning_Report::LAST_OPTION, time() - 3600 );
+	c3_mode( 'yolo', 'owner_confirmed' );
+	for ( $i = 0; $i < 201; $i++ ) {
+		BT_MCP_Audit::log( 'wp_update_post', array( 'post_id' => $i + 1 ), 'ok', 'undo=1' );
+		$GLOBALS['wpdb']->insert(
+			BT_MCP_Queue::table(),
+			array(
+				'tool_name'       => 'wp_update_post',
+				'target'          => 'post_id=' . ( $i + 1 ),
+				'rule'            => 'B1',
+				'mode'            => 'yolo',
+				'created_at'      => gmdate( 'Y-m-d H:i:s' ),
+				'expires_at'      => gmdate( 'Y-m-d H:i:s', time() + 3600 ),
+				'status'          => 'noted',
+				'undo_id'         => 1,
+				'result_audit_id' => 1,
+			)
+		);
+	}
+	$report = c3_morning();
+	$body   = (string) $report['body'];
+	ok( false !== strpos( $body, '1 more risky call(s) ran' ), 'risky overflow is counted' );
+	ok( false === strpos( $body, 'other call(s) ran' ), 'overflow risky call is not counted in everything else' );
 }
 
 function test_morning_report_delivery() {
@@ -561,6 +641,14 @@ function test_morning_report_delivery() {
 	$GLOBALS['mail'] = array();
 	eq( BT_MCP_Queue::send_digest(), true, 'report sends for a waiting call' );
 	ok( false !== strpos( $GLOBALS['mail'][0]['subject'], '1 call(s)' ), 'subject carries the waiting count' );
+
+	// A backup used during the night is reported even if YOLO was turned off.
+	c3_reset( true );
+	update_option( BT_MCP_Morning_Report::LAST_OPTION, time() - 3600 );
+	c3_mode( 'smart' );
+	BT_MCP_Yolo_Night::record_used( 'abc999000001', time() - 60 );
+	$report = c3_morning();
+	ok( false !== strpos( $report['body'], 'Backup: abc999000001 finished at ' ), 'recorded backup is reported after YOLO is turned off' );
 }
 
 /* ------------------------------------------------------------------ */

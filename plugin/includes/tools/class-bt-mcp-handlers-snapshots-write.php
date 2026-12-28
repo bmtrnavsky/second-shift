@@ -38,14 +38,30 @@ require_once __DIR__ . '/class-bt-mcp-handlers-snapshots.php';
  */
 function bt_mcp_snapshot_start( $provider, $entities, $label, $purpose, $for_update, $extra = array() ) {
 	$lock_owned = false;
-	if ( class_exists( 'BT_MCP_Change_Lock' ) && ! BT_MCP_Change_Lock::held() ) {
+	$ensure     = static function () use ( &$lock_owned ) {
+		if ( ! class_exists( 'BT_MCP_Change_Lock' ) || BT_MCP_Change_Lock::held() ) {
+			return true;
+		}
 		$lock = BT_MCP_Change_Lock::acquire();
 		if ( is_wp_error( $lock ) ) {
 			return $lock;
 		}
 		$lock_owned = true;
+		return true;
+	};
+	$ok = $ensure();
+	if ( is_wp_error( $ok ) ) {
+		return $ok;
 	}
 	try {
+		$busy = bt_mcp_snapshot_busy( $provider );
+		if ( '' !== $busy ) {
+			return bt_mcp_snapshot_busy_error( $busy );
+		}
+		$ok = $ensure();
+		if ( is_wp_error( $ok ) ) {
+			return $ok;
+		}
 		return bt_mcp_snapshot_start_unlocked( $provider, $entities, $label, $purpose, $for_update, $extra );
 	} finally {
 		if ( $lock_owned ) {
@@ -55,7 +71,8 @@ function bt_mcp_snapshot_start( $provider, $entities, $label, $purpose, $for_upd
 }
 
 /**
- * Start a provider backup and prepend its ledger row (caller holds the lock).
+ * Start a provider backup and prepend its ledger row. The caller holds the
+ * lock and has checked the provider is idle.
  *
  * @param BT_MCP_Snapshot_Provider $provider   Provider.
  * @param string[]                 $entities   Entities.
@@ -66,10 +83,6 @@ function bt_mcp_snapshot_start( $provider, $entities, $label, $purpose, $for_upd
  * @return array|WP_Error row and write (sha256, verified).
  */
 function bt_mcp_snapshot_start_unlocked( $provider, $entities, $label, $purpose, $for_update, $extra = array() ) {
-	$busy = bt_mcp_snapshot_busy( $provider );
-	if ( '' !== $busy ) {
-		return bt_mcp_snapshot_busy_error( $busy );
-	}
 	$started = $provider->start_backup( $entities, $label );
 	if ( is_wp_error( $started ) ) {
 		return $started;

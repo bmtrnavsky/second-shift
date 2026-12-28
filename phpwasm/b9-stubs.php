@@ -195,6 +195,8 @@ function bt_mcp_test_reset() {
 	$GLOBALS['themes_api_second'] = array();
 	$GLOBALS['bt_mcp_filters'] = array();
 	$GLOBALS['lock_busy']      = false;
+	$GLOBALS['lock_owner']     = 0;
+	$GLOBALS['db_connection_id'] = 1;
 	$GLOBALS['no_named_lock']  = false;
 
 	$GLOBALS['options']['permalink_structure'] = '/%postname%/';
@@ -458,6 +460,10 @@ function is_multisite() {
 
 function get_locale() {
 	return 'en_US';
+}
+
+function wp_cache_delete( $key, $group = '' ) {
+	return true;
 }
 
 function get_option( $name, $default = false ) {
@@ -1042,11 +1048,18 @@ class BT_MCP_Test_WPDB {
 			if ( ! empty( $GLOBALS['lock_busy'] ) ) {
 				return 0;
 			}
-			$GLOBALS['lock_busy'] = true;
+			$GLOBALS['lock_busy']  = true;
+			$GLOBALS['lock_owner'] = isset( $GLOBALS['db_connection_id'] ) ? $GLOBALS['db_connection_id'] : 1;
 			return 1;
 		}
+		if ( preg_match( '/IS_USED_LOCK\(.*CONNECTION_ID\(\)/i', trim( $sql ) ) ) {
+			return ! empty( $GLOBALS['lock_busy'] )
+				&& isset( $GLOBALS['lock_owner'], $GLOBALS['db_connection_id'] )
+				&& $GLOBALS['lock_owner'] === $GLOBALS['db_connection_id'] ? 1 : 0;
+		}
 		if ( preg_match( '/^SELECT RELEASE_LOCK\(/', trim( $sql ) ) ) {
-			$GLOBALS['lock_busy'] = false;
+			$GLOBALS['lock_busy']  = false;
+			$GLOBALS['lock_owner'] = 0;
 			return 1;
 		}
 		if ( preg_match( '/^SELECT MAX\(id\) FROM wp_bt_mcp_audit$/', trim( $sql ) ) ) {

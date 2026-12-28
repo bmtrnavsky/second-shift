@@ -200,10 +200,11 @@ class BT_MCP_Yolo_Night {
 		if ( '' !== $fresh ) {
 			return self::use_fresh( $provider, $fresh );
 		}
-		if ( self::any_finished_backup( $provider ) ) {
-			self::reset_state();
-		}
 		$state = self::current_state();
+		if ( '' === $state['nonce'] && $state['attempts'] > 0 && self::any_finished_backup( $provider, $state['last_failure'] ) ) {
+			self::reset_state();
+			$state = self::current_state();
+		}
 		if ( '' !== $state['nonce'] ) {
 			$resumed = self::resume_started_backup( $provider, $entities, $state );
 			if ( is_wp_error( $resumed ) ) {
@@ -235,13 +236,13 @@ class BT_MCP_Yolo_Night {
 	}
 
 	/**
-	 * Whether any finished backup in the last 24 hours exists, whatever it
-	 * covers. Finishing any backup resets the failure count.
+	 * Whether a finished backup in the last 24 hours finished after a time.
 	 *
 	 * @param BT_MCP_Snapshot_Provider $provider Provider.
+	 * @param int                      $after    Finish time to beat (0: any).
 	 * @return bool
 	 */
-	private static function any_finished_backup( $provider ) {
+	private static function any_finished_backup( $provider, $after = 0 ) {
 		if ( ! function_exists( 'bt_mcp_snapshot_state' ) || ! function_exists( 'bt_mcp_snapshot_ledger' ) ) {
 			return false;
 		}
@@ -249,7 +250,7 @@ class BT_MCP_Yolo_Night {
 		$ledger = bt_mcp_snapshot_ledger();
 		$cutoff = time() - self::BACKUP_WINDOW * 60;
 		foreach ( $sets as $nonce => $set ) {
-			if ( (int) $set['timestamp'] >= $cutoff && 'finished' === bt_mcp_snapshot_state( $provider, $sets, $ledger, (string) $nonce ) ) {
+			if ( (int) $set['timestamp'] >= $cutoff && (int) $set['timestamp'] > (int) $after && 'finished' === bt_mcp_snapshot_state( $provider, $sets, $ledger, (string) $nonce ) ) {
 				return true;
 			}
 		}
@@ -456,67 +457,86 @@ class BT_MCP_Morning_Report {
 	 * @return array|null subject, body.
 	 */
 	public static function build( $since ) {
-		$since       = (int) $since;
-		$mode        = BT_MCP_Capabilities::mode();
-		$audit_since = self::audit_since( $since );
-		$rows        = BT_MCP_Queue::pending( 100 );
-		$expired     = array(
-			BT_MCP_Queue::expired_emails_count( $since ),
-			BT_MCP_Queue::expired_calls_count( $since ),
+		$since = (int) $since;
+		$mode  = BT_MCP_Capabilities::mode();
+		$data  = self::window_data( $since );
+		$parts = array(
+			__( 'Rolled back or failed', 'bt-mcp' )           => self::failed_lines( $data['audit_rows'] ),
+			__( 'Waiting for you', 'bt-mcp' )                 => self::waiting_lines( $data['rows'], $data['waiting_total'], $data['expired_mail'], $data['expired_call'] ),
+			__( 'Ran, but Smart would have asked', 'bt-mcp' ) => self::risky_lines( $data['noted'], $data['missing'], $data['noted_total'] ),
+			__( 'Backup', 'bt-mcp' )                          => self::backup_lines( $since ),
 		);
-		$noted       = BT_MCP_Queue::noted_since( $since );
-		$noted_total = method_exists( 'BT_MCP_Queue', 'noted_count_since' ) ? BT_MCP_Queue::noted_count_since( $since ) : count( $noted );
-		$sent        = BT_MCP_Queue::sent_emails_count( $since );
-		$audit_rows  = BT_MCP_Audit::query( array( 'since' => $audit_since ), 5000 );
-		$audit_left  = max( 0, BT_MCP_Audit::count( array( 'since' => $audit_since ) ) - count( $audit_rows ) );
-		$missing     = BT_MCP_Audit::count(
-			array(
-				'tool_name' => 'bt-mcp/yolo-note',
-				'result'    => 'error',
-				'since'     => $audit_since,
-			)
-		);
-
 		$sections = array();
-		$failed   = self::failed_lines( $audit_rows );
-		if ( $failed ) {
-			$sections[ __( 'Rolled back or failed', 'bt-mcp' ) ] = $failed;
+		foreach ( $parts as $title => $lines ) {
+			if ( $lines ) {
+				$sections[ $title ] = $lines;
+			}
 		}
-		$waiting = self::waiting_lines( $rows, $expired[0], $expired[1] );
-		if ( $waiting ) {
-			$sections[ __( 'Waiting for you', 'bt-mcp' ) ] = $waiting;
-		}
-		$risky = self::risky_lines( $noted, $missing, $noted_total );
-		if ( $risky ) {
-			$sections[ __( 'Ran, but Smart would have asked', 'bt-mcp' ) ] = $risky;
-		}
-		$backup = self::backup_lines( $since, $mode );
-		if ( $backup ) {
-			$sections[ __( 'Backup', 'bt-mcp' ) ] = $backup;
-		}
-		if ( $sent > 0 ) {
+		if ( $data['sent'] > 0 ) {
 			$sections[ __( 'Emails sent without asking', 'bt-mcp' ) ] = array(
-				sprintf( __( '%d email(s) were sent without asking while the customer email switch is on.', 'bt-mcp' ), (int) $sent ),
+				sprintf( __( '%d email(s) were sent without asking while the customer email switch is on.', 'bt-mcp' ), (int) $data['sent'] ),
 			);
 		}
-		$others = self::other_calls_count( $audit_rows, self::listed_noted_count( $noted ) + $missing );
-		if ( $others > 0 || $audit_left > 0 ) {
-			$lines = array();
-			if ( $others > 0 ) {
-				$lines[] = sprintf( __( '%d other call(s) ran.', 'bt-mcp' ), (int) $others );
-			}
-			if ( $audit_left > 0 ) {
-				$lines[] = sprintf( __( '%d call(s) were logged, but their details are missing.', 'bt-mcp' ), (int) $audit_left );
-			}
-			$sections[ __( 'Everything else', 'bt-mcp' ) ] = $lines;
+		$listed = self::listed_noted_count( $data['noted'] ) + max( 0, $data['noted_total'] - count( $data['noted'] ) );
+		$others = self::other_calls_count( $data['audit_rows'], $listed + $data['missing'] );
+		if ( $others > 0 || $data['audit_left'] > 0 ) {
+			$sections[ __( 'Everything else', 'bt-mcp' ) ] = self::other_lines( $others, $data['audit_left'] );
 		}
 		if ( ! $sections && 'yolo' !== $mode ) {
 			return null;
 		}
 		return array(
-			'subject' => self::subject( $rows, $expired[0], $sent ),
+			'subject' => self::subject( $data['rows'], $data['expired_mail'], $data['sent'] ),
 			'body'    => self::body( $sections ),
 		);
+	}
+
+	/**
+	 * Everything the report counts for the window.
+	 *
+	 * @param int $since Window start (UTC timestamp).
+	 * @return array
+	 */
+	private static function window_data( $since ) {
+		$audit_since = self::audit_since( $since );
+		$rows        = BT_MCP_Queue::pending( 100 );
+		$audit_rows  = BT_MCP_Audit::query( array( 'since' => $audit_since ), 5000 );
+		return array(
+			'audit_rows'   => $audit_rows,
+			'audit_left'   => max( 0, BT_MCP_Audit::count( array( 'since' => $audit_since ) ) - count( $audit_rows ) ),
+			'rows'         => $rows,
+			'waiting_total' => BT_MCP_Queue::pending_count(),
+			'expired_mail' => BT_MCP_Queue::expired_emails_count( $since ),
+			'expired_call' => BT_MCP_Queue::expired_calls_count( $since ),
+			'noted'        => BT_MCP_Queue::noted_since( $since ),
+			'noted_total'  => BT_MCP_Queue::noted_count_since( $since ),
+			'sent'         => BT_MCP_Queue::sent_emails_count( $since ),
+			'missing'      => BT_MCP_Audit::count(
+				array(
+					'tool_name' => 'bt-mcp/yolo-note',
+					'result'    => 'error',
+					'since'     => $audit_since,
+				)
+			),
+		);
+	}
+
+	/**
+	 * Lines for the everything-else count.
+	 *
+	 * @param int $others     Unlisted successful calls.
+	 * @param int $audit_left Logged calls whose rows were not read.
+	 * @return string[]
+	 */
+	private static function other_lines( $others, $audit_left ) {
+		$lines = array();
+		if ( (int) $others > 0 ) {
+			$lines[] = sprintf( __( '%d other call(s) ran.', 'bt-mcp' ), (int) $others );
+		}
+		if ( (int) $audit_left > 0 ) {
+			$lines[] = sprintf( __( '%d call(s) were logged, but their details are missing.', 'bt-mcp' ), (int) $audit_left );
+		}
+		return $lines;
 	}
 
 	/**
@@ -553,13 +573,13 @@ class BT_MCP_Morning_Report {
 	}
 
 	/**
-	 * Target text safe for an email: no URLs.
+	 * Target text safe for an email: no URLs or mail addresses.
 	 *
 	 * @param string $target Target summary.
 	 * @return string
 	 */
 	private static function target_text( $target ) {
-		return (string) preg_replace( '#\S*://\S*#', 'url', (string) $target );
+		return (string) preg_replace( '#\b[a-z][a-z0-9+.\-]*:\S+#i', 'link', (string) $target );
 	}
 
 	/**
@@ -591,14 +611,19 @@ class BT_MCP_Morning_Report {
 	 * Waiting calls, held emails and anything expired.
 	 *
 	 * @param array $rows         Pending rows.
+	 * @param int   $total        All pending rows.
 	 * @param int   $expired_mail Held emails that expired.
 	 * @param int   $expired_call Waiting calls that expired.
 	 * @return string[]
 	 */
-	private static function waiting_lines( $rows, $expired_mail, $expired_call ) {
+	private static function waiting_lines( $rows, $total, $expired_mail, $expired_call ) {
 		$lines = array();
 		foreach ( $rows as $row ) {
 			$lines[] = '- ' . $row['tool_name'] . ' (rule ' . $row['rule'] . ', expires ' . self::site_mysql( (string) $row['expires_at'] ) . ' site time)';
+		}
+		$unlisted = (int) $total - count( $rows );
+		if ( $unlisted > 0 ) {
+			$lines[] = sprintf( __( '%d more waiting item(s) are not listed here.', 'bt-mcp' ), $unlisted );
 		}
 		if ( (int) $expired_mail > 0 ) {
 			$lines[] = (int) $expired_mail . ' held email(s) expired without sending.';
@@ -636,11 +661,10 @@ class BT_MCP_Morning_Report {
 	/**
 	 * Which backup covered the night.
 	 *
-	 * @param int    $since Window start.
-	 * @param string $mode  Current mode.
+	 * @param int $since Window start.
 	 * @return string[]
 	 */
-	private static function backup_lines( $since, $mode ) {
+	private static function backup_lines( $since ) {
 		$ack = BT_MCP_Yolo_Night::backup_ack();
 		if ( 'owner_confirmed' === $ack ) {
 			$stored = BT_MCP_Yolo_Night::ack();
@@ -651,13 +675,13 @@ class BT_MCP_Morning_Report {
 			}
 			return array();
 		}
-		if ( 'provider' !== $ack ) {
-			return array();
-		}
-		$used = get_option( BT_MCP_Yolo_Night::USED_OPTION, array() );
+		$used      = get_option( BT_MCP_Yolo_Night::USED_OPTION, array() );
 		$when_used = is_array( $used ) && ! empty( $used['nonce'] ) && ( (int) $used['time'] >= $since || ( isset( $used['used_at'] ) && (int) $used['used_at'] >= $since ) );
 		if ( $when_used ) {
 			return array( sprintf( __( 'Backup: %1$s finished at %2$s site time.', 'bt-mcp' ), (string) $used['nonce'], self::site_ts( (int) $used['time'] ) ) );
+		}
+		if ( 'provider' !== $ack ) {
+			return array();
 		}
 		$provider = BT_MCP_Yolo_Night::provider();
 		if ( $provider && BT_MCP_Yolo_Night::provider_active( $provider ) && function_exists( 'bt_mcp_snapshot_state' ) ) {
@@ -673,8 +697,8 @@ class BT_MCP_Morning_Report {
 	}
 
 	/**
-	 * Noted rows that point at an audit row, so the "everything else" count
-	 * subtracts exactly the calls the risky-calls list already prints.
+	 * Noted rows whose original call has an audit row, so the everything-else
+	 * count does not list the same risky call twice.
 	 *
 	 * @param array $noted Queue rows.
 	 * @return int
