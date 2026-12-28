@@ -149,7 +149,7 @@ function bt_mcp_ability_keyword_category( $name, $label, $description ) {
 	// A snippet-management ability is code whatever its description mentions,
 	// so the snippet scan runs on the code it saves or switches on.
 	$head = array_merge( bt_mcp_ability_words( $name ), bt_mcp_ability_words( $label ) );
-	if ( bt_mcp_ability_has_words( $head, array( 'snippet', 'php' ) ) ) {
+	if ( bt_mcp_ability_has_words( $head, array( 'snippet' ) ) ) {
 		return 'code';
 	}
 	if ( bt_mcp_ability_has_words( $tokens, $delete_words ) && bt_mcp_ability_has_words( $tokens, $user_words ) ) {

@@ -971,6 +971,28 @@ class BT_MCP_Test_WPDB {
 		if ( preg_match( '/^SELECT MAX\(id\) FROM wp_bt_mcp_audit$/', trim( $sql ) ) ) {
 			return count( $GLOBALS['audit_rows'] );
 		}
+		if ( preg_match( '/^SELECT COUNT\(\*\) FROM wp_bt_mcp_audit(.*)$/s', trim( $sql ), $am ) ) {
+			$where = $am[1];
+			$n     = 0;
+			foreach ( $GLOBALS['audit_rows'] as $row ) {
+				$hit = true;
+				foreach ( array( 'tool_name', 'result', 'detail' ) as $col ) {
+					if ( preg_match( "/" . $col . " = '([^']*)'/", $where, $c ) ) {
+						$want = stripslashes( $c[1] );
+						$have = isset( $row[ $col ] ) ? (string) $row[ $col ] : '';
+						$hit  = $hit && $want === $have;
+					}
+				}
+				if ( preg_match( "/logged_at >= '([^']*)'/", $where, $c ) ) {
+					$have = isset( $row['logged_at'] ) ? (string) $row['logged_at'] : '';
+					$hit  = $hit && '' !== $have && $have >= stripslashes( $c[1] );
+				}
+				if ( $hit ) {
+					++$n;
+				}
+			}
+			return $n;
+		}
 		if ( preg_match( '/FROM (wp_bt_mcp_(?:undo|pending|tokens))/', $sql, $m ) ) {
 			$rows = bt_mcp_test_table_select( $m[1], $sql );
 			if ( preg_match( '/SELECT COUNT\(\*\)/', $sql ) ) {

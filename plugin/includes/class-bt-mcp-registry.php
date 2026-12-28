@@ -1254,6 +1254,23 @@ public static function search_tools( $args ) {
 		if ( $held_emails > 0 && is_array( $result ) ) {
 			$result['held_emails'] = $held_emails;
 		}
+		// In Smart, a change-time site check that cannot run waits under HC
+		// instead of refusing with no approval row.
+		if (
+			'smart' === $mode && 'wp_activate_snippet' === $name && ! $accept_hc && ! $human
+			&& is_wp_error( $result ) && 'bt_mcp_snippet_site_unknown' === $result->get_error_code()
+		) {
+			return self::park_call(
+				$name,
+				$handler_args,
+				array(
+					'verdict' => 'park',
+					'rule'    => 'HC',
+					'reason'  => 'The site check could not run (the site could not be fetched from itself), so Smart waits before switching on a snippet.',
+				),
+				$attempt_id
+			);
+		}
 		$not_final = is_array( $result ) && isset( $result['approval_final'] ) && false === $result['approval_final'];
 		// A consumed token stays consumed, even when the call failed or was
 		// a non-final step: single-use tokens are never re-armed, so the

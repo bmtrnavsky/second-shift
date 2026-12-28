@@ -156,6 +156,7 @@ function test_scan_answers() {
 	eq( BT_MCP_Snippet_Check::base_label( 'eval (named as a string)' ), 'eval', 'string suffix stripped' );
 	eq( bt_mcp_ability_keyword_category( 'x/y', 'Snippet manager', 'Creates snippets and sends email' ), 'code', 'snippet ability with email in its description is code' );
 	eq( bt_mcp_ability_keyword_category( 'x/y', 'Snippet manager', 'Creates snippets for user accounts' ), 'code', 'snippet ability mentioning user accounts is code' );
+	eq( bt_mcp_ability_keyword_category( 'shop/refund-order', 'Refund PHP order', 'Refunds an order.' ), 'money', 'refund ability with PHP in its label stays money' );
 }
 
 function test_yolo_snippets() {
@@ -271,6 +272,7 @@ function test_yolo_snippets() {
 	$s3 = $s2 + 1;
 	c2_snip( $s3, "add_filter( 'the_title', function ( \$t ) { return strtoupper( \$t ); } );" );
 	eq( c2_verdict( $s3 )['verdict'], 'run', 'Smart: page-title snippet runs without asking' );
+	set_mode( 'yolo' );
 	$s4 = $s3 + 1;
 	c2_snip( $s4, "include '/tmp/evil/wp-includes/x.php';" );
 	eq( c2_verdict( $s4 )['verdict'], 'park', 'YOLO: include outside the install with wp-includes in the path waits' );
@@ -291,6 +293,19 @@ function test_yolo_snippets() {
 	$s9 = $s8 + 1;
 	c2_snip( $s9, "<script>fetch('https://api.sendgrid.com/v3/mail/send');</script>", 'head-content' );
 	eq( c2_verdict( $s9 )['verdict'], 'park', 'YOLO: HTML inline fetch to a known mail service waits' );
+
+	// A core-looking include that is a symlink resolving outside the install waits.
+	if ( function_exists( 'symlink' ) ) {
+		@mkdir( '/tmp/wp/wp-includes', 0777, true );
+		@file_put_contents( '/tmp/outside-2b.php', '<?php' );
+		@unlink( '/tmp/wp/wp-includes/p2b-link.php' );
+		if ( @symlink( '/tmp/outside-2b.php', '/tmp/wp/wp-includes/p2b-link.php' ) ) {
+			c2_snip( 9001, "include '/tmp/wp/wp-includes/p2b-link.php';" );
+			eq( c2_verdict( 9001 )['verdict'], 'park', 'YOLO: symlinked include resolving outside core waits' );
+			@unlink( '/tmp/wp/wp-includes/p2b-link.php' );
+		}
+		@unlink( '/tmp/outside-2b.php' );
+	}
 
 	// Malformed switch option reads as all off.
 	update_option( 'bt_mcp_extra_switches', 'garbage' );
@@ -319,7 +334,7 @@ function test_email_hold() {
 	eq( count( $emails ), 1, 'one held email row' );
 	eq( $emails[0]['rule'], 'H4', 'held row rule H4' );
 	eq( $emails[0]['type'], 'email', 'row type email' );
-	ok( false !== strpos( $emails[0]['target'], 'customer@example.test' ), 'target names recipient' );
+	ok( false === strpos( $emails[0]['target'], 'customer@example.test' ), 'target does not store the recipient address' );
 	$msg = BT_MCP_Queue::decrypt( $emails[0]['args_enc'] );
 	ok( is_array( $msg ), 'held message decrypts' );
 	eq( $msg['subject'], 'Your order is complete', 'held subject' );
@@ -373,6 +388,18 @@ function test_email_hold() {
 	code( BT_MCP_Mail_Hold::send_held( $held[0]['approval_id'] ), 'bt_mcp_email_attachment_missing', 'missing attachment refused' );
 	eq( $GLOBALS['mail'], array(), 'missing attachment sent nothing' );
 	eq( count( c2_pending( 'email' ) ), 1, 'message left pending for review' );
+
+	// Decryption failure keeps the row pending, so Decline still works.
+	c2_reset( 'yolo' );
+	BT_MCP_Mail_Hold::start( 'wp_run_ability', array(), array( 'email_action' => false, 'covered' => false ) );
+	wp_mail( 'customer@example.test', 'Key', 'Body' );
+	BT_MCP_Mail_Hold::finish();
+	$heldk = c2_pending( 'email' );
+	$rowk  = (int) $heldk[0]['id'];
+	$GLOBALS['tables'][ BT_MCP_Queue::table() ][ $rowk ]['args_enc'] = 'not-a-valid-box';
+	code( BT_MCP_Mail_Hold::send_held( $heldk[0]['approval_id'] ), 'bt_mcp_key_rotated', 'undecryptable held email refused' );
+	eq( BT_MCP_Queue::get( $heldk[0]['approval_id'] )['status'], 'pending', 'decryption failure leaves the row pending' );
+	noerr( BT_MCP_Queue::reject( $heldk[0]['approval_id'] ), 'undecryptable row can still be declined' );
 
 	// Cannot save: encryption/save failure makes wp_mail return false and logs.
 	c2_reset( 'yolo' );
@@ -512,7 +539,26 @@ function test_email_hold() {
 	wp_mail( 'brad@example.test', 'Admin', 'Hello' );
 	eq( $GLOBALS['early_mail'], 1, 'earliest-priority sender ran for allowed message' );
 
+	// A minimum-priority callback that removes itself runs once, and its
+	// removal takes effect for the next allowed message.
+	c2_reset( 'yolo' );
+	$GLOBALS['self_rm'] = 0;
+	$self_rm            = function ( $return, $atts ) use ( &$self_rm ) {
+		++$GLOBALS['self_rm'];
+		remove_filter( 'pre_wp_mail', $self_rm, PHP_INT_MIN );
+		return $return;
+	};
+	add_filter( 'pre_wp_mail', $self_rm, PHP_INT_MIN, 2 );
+	BT_MCP_Mail_Hold::start( 'wp_run_ability', array(), array( 'email_action' => false, 'covered' => false ) );
+	wp_mail( 'brad@example.test', 'One', 'A' );
+	wp_mail( 'brad@example.test', 'Two', 'B' );
+	BT_MCP_Mail_Hold::finish();
+	eq( $GLOBALS['self_rm'], 1, 'self-removing minimum-priority callback runs once' );
+
 	// Claiming a held email atomically prevents a second send.
+	c2_reset( 'yolo' );
+	c2_set_choice( 'woocommerce/order-update-status', 'run' );
+	noerr( ab( 'woocommerce/order-update-status', array( 'id' => 15, 'customer_email' => 'customer@example.test' ) ), 'run order for claim test' );
 	$held = c2_pending( 'email' );
 	ok( BT_MCP_Queue::claim_held_email( (int) $held[0]['id'] ), 'first claim succeeds' );
 	ok( ! BT_MCP_Queue::claim_held_email( (int) $held[0]['id'] ), 'second claim fails' );
@@ -566,6 +612,24 @@ function test_email_hold() {
 	eq( c2_audit_last()['result'], 'ok', 'switch-on send audit records ok' );
 	eq( c2_audit_last()['detail'], 'message sent', 'switch-on send audit detail' );
 	BT_MCP_Mail_Hold::finish();
+
+	// Switch on: a sender that short-circuits pre_wp_mail handled the message,
+	// so the audit records it; a day with only sends still gets a digest.
+	c2_reset( 'yolo' );
+	c2_switches( array( 'customer_email' ) );
+	add_filter( 'pre_wp_mail', function ( $return, $atts ) {
+		return true;
+	}, 10, 2 );
+	BT_MCP_Mail_Hold::start( 'wp_run_ability', array(), array( 'email_action' => false, 'covered' => false ) );
+	eq( wp_mail( 'customer@example.test', 'Alt', 'Body' ), true, 'alternate sender short-circuits' );
+	BT_MCP_Mail_Hold::finish();
+	$alt = c2_audit_last();
+	ok( 'bt-mcp/mail-hold' === $alt['tool_name'] && 'ok' === $alt['result'] && 'message sent' === $alt['detail'], 'alternate sender send is audited' );
+	c2_reset( 'yolo' );
+	BT_MCP_Audit::log( 'bt-mcp/mail-hold', array(), 'ok', 'message sent' );
+	$GLOBALS['mail'] = array();
+	ok( BT_MCP_Queue::send_digest(), 'digest sends on a day with only successful sends' );
+	ok( isset( $GLOBALS['mail'][0] ) && false !== strpos( $GLOBALS['mail'][0]['body'], 'email(s) were sent' ), 'sends-only digest body counts the send' );
 }
 
 function test_wpcode_snippet_check() {
@@ -617,6 +681,12 @@ function test_wpcode_snippet_check() {
 	$r = ab( 'wpcode/set-snippet-status', array( 'id' => 5, 'active' => true, 'code' => '' ) );
 	code( $r, 'bt_mcp_approval_pending', 'blank code input still scans saved snippet' );
 	eq( edata( $r, 'rule' ), 'B6', 'blank code input parked B6' );
+
+	// A nonblank code field the status ability ignores does not skip the
+	// saved-snippet scan.
+	$r = ab( 'wpcode/set-snippet-status', array( 'id' => 5, 'active' => true, 'code' => 'echo 1;' ) );
+	code( $r, 'bt_mcp_approval_pending', 'incidental input code still scans the saved snippet' );
+	eq( edata( $r, 'rule' ), 'B6', 'incidental input code parked B6' );
 
 	// Turning on an unreadable saved snippet waits.
 	$r = ab( 'wpcode/set-snippet-status', array( 'id' => 99, 'active' => true ) );

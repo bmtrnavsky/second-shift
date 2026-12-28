@@ -408,7 +408,7 @@ class BT_MCP_Audit {
 	 * Only these keys are ever read, and every value is bound with prepare();
 	 * a filter name outside this list is ignored, not interpolated.
 	 *
-	 * @param array $filters user_id, tool_name, result, since, until, before_id.
+	 * @param array $filters user_id, tool_name, result, detail, since, until, before_id.
 	 * @return array Keys: sql, values.
 	 */
 	private static function where( $filters ) {
@@ -447,7 +447,7 @@ class BT_MCP_Audit {
 	/**
 	 * One page of audit rows, newest first, with allowlisted filters.
 	 *
-	 * @param array $filters user_id, tool_name, result, since, until, before_id.
+	 * @param array $filters user_id, tool_name, result, detail, since, until, before_id.
 	 * @param int   $limit   Rows.
 	 * @param int   $offset  Rows to skip.
 	 * @return array

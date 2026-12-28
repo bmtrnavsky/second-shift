@@ -236,7 +236,7 @@ class BT_MCP_Admin_Approvals {
 		?>
 		<div class="card" style="max-width:none">
 			<h2><?php echo esc_html__( 'Held email', 'bt-mcp' ); ?> <small>(<?php echo esc_html( sprintf( __( 'rule %1$s, %2$s', 'bt-mcp' ), (string) $row['rule'], (string) $row['status'] ) ); ?>)</small></h2>
-			<p><?php echo esc_html( (string) $row['reason'] ); ?></p>
+			<p><?php echo esc_html( __( (string) $row['reason'], 'bt-mcp' ) ); // phpcs:ignore WordPress.WP.I18n.NonSingularStringLiteralText -- stored English source string from a fixed set, translated at display. ?></p>
 			<p><?php echo esc_html( sprintf( __( 'Parked %1$s UTC · expires %2$s UTC', 'bt-mcp' ), (string) $row['created_at'], (string) $row['expires_at'] ) ); ?></p>
 			<?php if ( is_wp_error( $can ) ) : ?>
 				<p><strong><?php echo esc_html__( 'Only the designated admin can read this held email.', 'bt-mcp' ); ?></strong></p>
@@ -314,7 +314,7 @@ class BT_MCP_Admin_Approvals {
 				?>
 				<div class="card" style="max-width:none">
 					<h2><?php echo esc_html( $row['tool_name'] ); ?> <small>(rule <?php echo esc_html( $row['rule'] ); ?>, <?php echo esc_html( $row['status'] ); ?>)</small></h2>
-					<p><?php echo esc_html( $row['reason'] ); ?></p>
+					<p><?php echo esc_html( __( (string) $row['reason'], 'bt-mcp' ) ); // phpcs:ignore WordPress.WP.I18n.NonSingularStringLiteralText -- stored English source string from a fixed set, translated at display. ?></p>
 					<p>Target: <code><?php echo esc_html( $row['target'] ); ?></code> · parked <?php echo esc_html( $row['created_at'] ); ?> UTC · expires <?php echo esc_html( $row['expires_at'] ); ?> UTC</p>
 					<?php if ( null === $args ) : ?>
 						<p><strong>The stored arguments cannot be decrypted (key_rotated). Reject this row.</strong></p>

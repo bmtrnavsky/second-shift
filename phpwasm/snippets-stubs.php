@@ -53,6 +53,16 @@ function add_query_arg( $key, $value, $url ) {
  */
 function wp_remote_get( $url, $args = array() ) {
 	$GLOBALS['probes'][] = array( 'url' => $url, 'args' => $args );
+	if ( ! empty( $GLOBALS['probe_sequence'] ) ) {
+		$next = array_shift( $GLOBALS['probe_sequence'] );
+		if ( 'unknown' === $next ) {
+			return new WP_Error( 'http_request_failed', 'cURL error 7: Failed to connect' );
+		}
+		if ( 'failed' === $next ) {
+			return array( 'response' => array( 'code' => 503 ), 'body' => 'down' );
+		}
+		return array( 'response' => array( 'code' => 200 ), 'body' => '<html>ok</html>' );
+	}
 	if ( ! empty( $GLOBALS['probe_transport_fail'] ) ) {
 		return new WP_Error( 'http_request_failed', 'cURL error 7: Failed to connect' );
 	}
@@ -89,6 +99,7 @@ function bt_mcp_snip_reset() {
 	$GLOBALS['probes']               = array();
 	$GLOBALS['probe_transport_fail'] = false;
 	$GLOBALS['probe_force_status']   = 0;
+	$GLOBALS['probe_sequence']       = array();
 	$GLOBALS['cs_db_updates']        = array();
 	$GLOBALS['cs_update_fail']       = 0;
 	$GLOBALS['cs_mangle_update']     = false;

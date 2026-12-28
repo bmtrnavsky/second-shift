@@ -562,6 +562,18 @@ function test_activate() {
 	eq( hash( 'sha256', serialize( $GLOBALS['cs_table'] ) ), $cs, 'unhealthy refusal changed nothing' );
 	eq( row( 1 )['active'], '0', 'unhealthy refusal left it inactive' );
 
+	// First probe failed, change-time probe cannot run: Smart waits under HC.
+	bt_mcp_snip_reset();
+	// Global scope probes front and admin-ajax: registry probe fails on both,
+	// change-time probe cannot run on either.
+	$GLOBALS['probe_sequence'] = array( 'failed', 'failed', 'unknown', 'unknown' );
+	$hc2 = run( 'wp_activate_snippet', array( 'id' => 1, 'dry_run' => false ) );
+	code( $hc2, 'bt_mcp_approval_pending', 'Smart failed then unknown parks' );
+	eq( is_wp_error( $hc2 ) ? $hc2->get_error_data()['rule'] : '', 'HC', 'failed then unknown parked under HC' );
+	eq( row( 1 )['active'], '0', 'failed then unknown left snippet inactive' );
+	noerr( run( 'wp_activate_snippet', array( 'id' => 1, 'dry_run' => false, 'approval_token' => bt_mcp_test_owner_token( $hc2 ) ) ), 'failed then unknown approval runs without the check' );
+	eq( row( 1 )['active'], '1', 'failed then unknown approved activation active' );
+
 	// Static refusals.
 	bt_mcp_snip_reset();
 	$GLOBALS['cs_table'][1]['code'] = 'function () {';

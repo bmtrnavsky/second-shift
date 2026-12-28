@@ -518,8 +518,6 @@ class BT_MCP_Queue {
 		$approval_id = bin2hex( random_bytes( 8 ) );
 		$scope       = ( class_exists( 'BT_MCP_Presets' ) && method_exists( 'BT_MCP_Presets', 'request_scope' ) ) ? BT_MCP_Presets::request_scope() : 'full';
 		$scope       = in_array( $scope, array( 'full', 'content', 'read' ), true ) ? $scope : 'read';
-		$to          = $message['to'];
-		$target      = is_array( $to ) ? implode( ', ', array_map( 'strval', $to ) ) : (string) $to;
 		$row         = array(
 			'type'            => 'email',
 			'approval_id'     => $approval_id,
@@ -528,7 +526,7 @@ class BT_MCP_Queue {
 			'tool_name'       => substr( (string) $tool, 0, 120 ),
 			'binding'         => hash( 'sha256', 'email|' . $approval_id ),
 			'args_enc'        => $enc,
-			'target'          => substr( $target, 0, 190 ),
+			'target'          => __( 'Held email', 'bt-mcp' ),
 			'rule'            => 'H4',
 			'reason'          => __( 'Outgoing email held for your approval.', 'bt-mcp' ),
 			'mode'            => (string) BT_MCP_Capabilities::mode(),
@@ -1143,16 +1141,21 @@ class BT_MCP_Queue {
 	public static function send_digest() {
 		$rows    = self::pending();
 		$expired = self::expired_emails_count();
-		if ( ! $rows && $expired < 1 ) {
+		$sent    = self::sent_emails_count();
+		if ( ! $rows && $expired < 1 && $sent < 1 ) {
 			return false;
 		}
 		$admin = get_userdata( BT_MCP_Capabilities::admin_user_id() );
 		if ( ! $admin || empty( $admin->user_email ) ) {
 			return false;
 		}
-		$subject = $rows
-			? '[Second Shift] ' . count( $rows ) . ' call(s) waiting for approval'
-			: '[Second Shift] ' . $expired . ' held email(s) expired without sending';
-		return (bool) wp_mail( $admin->user_email, $subject, self::digest_body( $rows, $expired, self::sent_emails_count() ) );
+		if ( $rows ) {
+			$subject = '[Second Shift] ' . count( $rows ) . ' call(s) waiting for approval';
+		} elseif ( $expired > 0 ) {
+			$subject = '[Second Shift] ' . $expired . ' held email(s) expired without sending';
+		} else {
+			$subject = '[Second Shift] ' . $sent . ' email(s) sent with the customer email switch on';
+		}
+		return (bool) wp_mail( $admin->user_email, $subject, self::digest_body( $rows, $expired, $sent ) );
 	}
 }

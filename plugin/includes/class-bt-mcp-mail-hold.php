@@ -14,7 +14,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 class BT_MCP_Mail_Hold {
 
-	/** Filter priority for the hold; earlier callbacks at it are detached first. */
+	/** Filter priority for the hold; callbacks already at it when the hold starts are detached. */
 	const START_PRIORITY = PHP_INT_MIN;
 
 	/** Filter priority that puts removed callbacks back after this message. */
@@ -63,6 +63,14 @@ class BT_MCP_Mail_Hold {
 	 * @var bool
 	 */
 	private static $bypass = false;
+
+	/**
+	 * What the hold decided for the message now passing the filter:
+	 * '', 'pass' or 'held'.
+	 *
+	 * @var string
+	 */
+	private static $message_state = '';
 
 	/**
 	 * Start listening and record the call context. Callbacks stay on the
@@ -138,12 +146,13 @@ class BT_MCP_Mail_Hold {
 				remove_action( 'wp_mail_failed', array( __CLASS__, 'on_mail_failed' ) );
 			}
 		}
-		self::$listening    = false;
-		self::$context      = array();
-		self::$held_current = 0;
-		self::$removed      = array();
-		self::$early        = array();
-		self::$bypass       = false;
+		self::$listening     = false;
+		self::$context       = array();
+		self::$held_current  = 0;
+		self::$removed       = array();
+		self::$early         = array();
+		self::$bypass        = false;
+		self::$message_state = '';
 	}
 
 	/**
@@ -173,15 +182,19 @@ class BT_MCP_Mail_Hold {
 	 */
 	public static function on_pre_wp_mail( $return, $atts ) {
 		if ( self::$bypass || ! self::$listening || empty( self::$context ) ) {
+			self::$message_state = '';
 			return self::run_early( $return, $atts );
 		}
 		$atts = is_array( $atts ) ? $atts : array();
 		if ( ! empty( self::$context['switch_on'] ) ) {
+			self::$message_state = 'pass';
 			return self::run_early( $return, $atts );
 		}
 		if ( self::message_allowed( $atts ) ) {
+			self::$message_state = 'pass';
 			return self::run_early( $return, $atts );
 		}
+		self::$message_state = 'held';
 		self::detach_other_callbacks();
 		$saved = BT_MCP_Queue::hold_email( $atts, (string) self::$context['tool'] );
 		if ( $saved ) {
@@ -202,10 +215,17 @@ class BT_MCP_Mail_Hold {
 	 * @return mixed
 	 */
 	public static function restore_pre_wp_mail( $return, $atts ) {
-		$removed       = self::$removed;
-		self::$removed = array();
+		$state               = self::$message_state;
+		self::$message_state = '';
+		$removed             = self::$removed;
+		self::$removed       = array();
 		foreach ( $removed as $row ) {
 			add_filter( 'pre_wp_mail', $row['callback'], $row['priority'], $row['args'] );
+		}
+		// A sender that short-circuited the filter handled the message itself;
+		// core never fires wp_mail_succeeded for it, so count it here.
+		if ( 'pass' === $state && ! self::$bypass && ! empty( self::$context['switch_on'] ) && null !== $return && false !== $return ) {
+			BT_MCP_Audit::log( 'bt-mcp/mail-hold', array(), 'ok', 'message sent' );
 		}
 		return $return;
 	}
@@ -278,14 +298,25 @@ class BT_MCP_Mail_Hold {
 	 * @return mixed
 	 */
 	private static function run_early( $return, $atts ) {
+		$remaining = array();
 		foreach ( self::$early as $row ) {
+			$callback = $row['callback'];
+			// Put the callback on the hook for the duration of the call so its
+			// own remove_filter() works; the in-flight loop keeps it from
+			// running twice for this message.
+			add_filter( 'pre_wp_mail', $callback, self::START_PRIORITY, $row['args'] );
 			$count = min( 2, max( 0, (int) $row['args'] ) );
 			if ( 0 === $count ) {
-				$return = call_user_func( $row['callback'] );
+				$return = call_user_func( $callback );
+			} else {
+				$return = call_user_func_array( $callback, array_slice( array( $return, $atts ), 0, $count ) );
+			}
+			if ( ! remove_filter( 'pre_wp_mail', $callback, self::START_PRIORITY ) ) {
 				continue;
 			}
-			$return = call_user_func_array( $row['callback'], array_slice( array( $return, $atts ), 0, $count ) );
+			$remaining[] = $row;
 		}
+		self::$early = $remaining;
 		return $return;
 	}
 
@@ -501,7 +532,6 @@ class BT_MCP_Mail_Hold {
 		}
 		$message = BT_MCP_Queue::decrypt( $row['args_enc'] );
 		if ( ! is_array( $message ) || ! isset( $message['to'] ) ) {
-			BT_MCP_Queue::settle_held_email( (int) $row['id'], false, 'key_rotated' );
 			BT_MCP_Audit::log( 'bt-mcp/queue-email', array( 'id' => (string) $approval_id ), 'error', 'key_rotated' );
 			return new WP_Error( 'bt_mcp_key_rotated', __( 'The held email can no longer be decrypted. Decline it instead.', 'bt-mcp' ), array( 'status' => 409 ) );
 		}

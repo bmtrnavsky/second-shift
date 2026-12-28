@@ -386,6 +386,28 @@ class BT_MCP_Snippet_Check {
 			if ( ! $ok ) {
 				return 'wait';
 			}
+			$real = realpath( $path );
+			if ( false !== $real ) {
+				// A symlink inside core can point anywhere; check where it lands.
+				$real    = str_replace( '\\', '/', $real );
+				$real_ok = false;
+				foreach ( $ok_bases as $base ) {
+					$base_real = realpath( $base );
+					if ( false === $base_real ) {
+						continue;
+					}
+					$base_real = rtrim( str_replace( '\\', '/', $base_real ), '/' ) . '/';
+					if ( 0 === strpos( $real, $base_real ) ) {
+						$real_ok = true;
+						break;
+					}
+				}
+				if ( ! $real_ok ) {
+					return 'wait';
+				}
+			} elseif ( is_link( $path ) ) {
+				return 'wait';
+			}
 		}
 		return 'allow';
 	}
@@ -412,12 +434,12 @@ class BT_MCP_Snippet_Check {
 		$items = array_values( array_filter( self::input_code_items( $input ), static function ( $item ) {
 			return '' !== trim( (string) $item['code'] );
 		} ) );
-		if ( empty( $items ) && self::ability_turning_on( $ability, $input ) ) {
+		if ( self::ability_turning_on( $input ) && self::saved_snippet_id( $input ) > 0 ) {
 			$saved = self::read_saved_snippet( $ability, $input );
 			if ( null === $saved ) {
 				return 'Turning on a saved snippet waits: the saved code could not be read.';
 			}
-			$items = array( $saved );
+			$items[] = $saved;
 		}
 		foreach ( $items as $item ) {
 			$decision = self::yolo_decision( $item['code'], $item['type'] );
@@ -449,17 +471,27 @@ class BT_MCP_Snippet_Check {
 	/**
 	 * Whether the call switches a snippet on.
 	 *
-	 * @param object $ability Ability.
-	 * @param array  $input   Input.
+	 * @param array $input Input.
 	 * @return bool
 	 */
-	private static function ability_turning_on( $ability, $input ) {
-		$active = array_key_exists( 'active', $input ) ? $input['active'] : null;
-		$on     = ( true === $active || 1 === $active || '1' === $active || 'true' === strtolower( (string) $active ) );
-		if ( ! $on ) {
-			return false;
+	private static function ability_turning_on( $input ) {
+		$active = isset( $input['active'] ) ? $input['active'] : null;
+		return ( true === $active || 1 === $active || '1' === $active || 'true' === strtolower( (string) $active ) );
+	}
+
+	/**
+	 * Snippet id in the input, or 0.
+	 *
+	 * @param array $input Input.
+	 * @return int
+	 */
+	private static function saved_snippet_id( $input ) {
+		foreach ( array( 'id', 'snippet_id' ) as $key ) {
+			if ( isset( $input[ $key ] ) && is_scalar( $input[ $key ] ) ) {
+				return absint( $input[ $key ] );
+			}
 		}
-		return array_key_exists( 'active', $input );
+		return 0;
 	}
 
 	/**
@@ -529,13 +561,7 @@ class BT_MCP_Snippet_Check {
 		if ( ! wp_has_ability( $read_name ) ) {
 			return null;
 		}
-		$id = 0;
-		foreach ( array( 'id', 'snippet_id' ) as $key ) {
-			if ( isset( $input[ $key ] ) && is_scalar( $input[ $key ] ) ) {
-				$id = absint( $input[ $key ] );
-				break;
-			}
-		}
+		$id = self::saved_snippet_id( $input );
 		if ( $id <= 0 ) {
 			return null;
 		}
