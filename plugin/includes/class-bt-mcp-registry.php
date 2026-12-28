@@ -564,6 +564,29 @@ public static function search_tools( $args ) {
 	}
 
 	/**
+	 * Approval check for one call. For a bridged ability, an owner token
+	 * bound to any acting spelling of dry_run matches, the same rule the
+	 * bridge handler applies, so lookup, preview and execution agree.
+	 *
+	 * @param string $name      Tool name.
+	 * @param array  $tool_args Call arguments.
+	 * @param string $rule      Rule id for the refusal message.
+	 * @param bool   $reserve   True to claim a single-use token.
+	 * @return string|WP_Error Token hash, or a refusal.
+	 */
+	private static function check_token( $name, $tool_args, $rule = '', $reserve = true ) {
+		$args = self::without_ack( $tool_args );
+		if ( 'wp_run_ability' === $name && function_exists( 'bt_mcp_abilities_acting_token' ) ) {
+			$state = bt_mcp_abilities_acting_token( $tool_args );
+			if ( ! $state['approved'] ) {
+				return $state['error'];
+			}
+			$args = $state['args'];
+		}
+		return BT_MCP_Capabilities::check_approval( $name, $args, $rule, $reserve );
+	}
+
+	/**
 	 * How an exact call would gate right now: refused before the decision,
 	 * parked, or allowed to run. Mirrors execute_tool()'s decision order so
 	 * a lookup never promises a path the real call refuses.
@@ -592,7 +615,7 @@ public static function search_tools( $args ) {
 		// The acknowledgement flag is not part of the bound call, so adding it
 		// to a repeat call must not invalidate the owner's token.
 		$token_args  = self::without_ack( $call_args );
-		$token_check = $has_token ? BT_MCP_Capabilities::check_approval( $name, $token_args, '', false ) : null;
+		$token_check = $has_token ? self::check_token( $name, $call_args, '', false ) : null;
 		$approved    = $has_token && ! is_wp_error( $token_check );
 		if ( $has_token && ! $approved ) {
 			return self::refused_report( $token_check );
@@ -975,17 +998,17 @@ public static function search_tools( $args ) {
 		}
 		// A supplied token must be valid even when the call would run anyway;
 		// an invalid token is refused, not silently ignored.
+		$token_matched = null;
 		if ( isset( $tool_args['approval_token'] ) && '' !== (string) $tool_args['approval_token'] ) {
 			$token_args  = self::without_ack( $tool_args );
-			if ( 'wp_run_ability' === $name && function_exists( 'bt_mcp_abilities_acting_token' ) ) {
-				$token_state = bt_mcp_abilities_acting_token( $tool_args );
-				$token_valid = $token_state['approved'] ? true : $token_state['error'];
-			} else {
-				$token_valid = BT_MCP_Capabilities::check_approval( $name, $token_args, '', false );
-			}
+			$token_valid = self::check_token( $name, $tool_args, '', false );
 			if ( is_wp_error( $token_valid ) ) {
 				BT_MCP_Audit::log( $name, $tool_args, 'denied', $token_valid->get_error_code() );
 				return self::with_mode( $token_valid );
+			}
+			if ( 'wp_run_ability' === $name && function_exists( 'bt_mcp_abilities_acting_token' ) ) {
+				$token_matched = bt_mcp_abilities_acting_token( $tool_args );
+				$token_matched = $token_matched['args'];
 			}
 		}
 
@@ -1021,13 +1044,13 @@ public static function search_tools( $args ) {
 				$open_row = $open;
 			}
 		}
-		if ( false === $park && isset( $tool_args['approval_token'] ) && '' !== $tool_args['approval_token'] ) {
+		if ( false === $park && ! BT_MCP_Risk::is_preview( $name, $handler_args ) && isset( $tool_args['approval_token'] ) && '' !== $tool_args['approval_token'] ) {
 			$token_args  = self::without_ack( $tool_args );
-			$token_check = BT_MCP_Capabilities::check_approval( $name, $token_args, '' );
+			$token_check = self::check_token( $name, $tool_args, '' );
 			if ( ! is_wp_error( $token_check ) ) {
 				$approval = $token_check;
 				if ( BT_MCP_Queue::available() ) {
-					$closed = BT_MCP_Queue::close_by_binding( $name, $handler_args );
+					$closed = BT_MCP_Queue::close_by_binding( $name, null !== $token_matched ? $token_matched : $handler_args );
 					if ( is_wp_error( $closed ) ) {
 						BT_MCP_Audit::log( $name, $tool_args, 'denied', $closed->get_error_code() );
 						return self::with_mode( $closed );
@@ -1047,13 +1070,13 @@ public static function search_tools( $args ) {
 		}
 		if ( false !== $park && isset( $tool_args['approval_token'] ) && '' !== $tool_args['approval_token'] ) {
 			$token_args = self::without_ack( $tool_args );
-			$approval   = BT_MCP_Capabilities::check_approval( $name, $token_args, $park['rule'] );
+			$approval   = self::check_token( $name, $tool_args, $park['rule'] );
 			if ( is_wp_error( $approval ) ) {
 				BT_MCP_Audit::log( $name, $tool_args, 'denied', $approval->get_error_code() );
 				return self::with_mode( $approval );
 			}
 			if ( BT_MCP_Queue::available() ) {
-				$closed = BT_MCP_Queue::close_by_binding( $name, $handler_args );
+				$closed = BT_MCP_Queue::close_by_binding( $name, null !== $token_matched ? $token_matched : $handler_args );
 				if ( is_wp_error( $closed ) ) {
 					// The target changed since parking: the token path gets
 					// the same stale-target confirmation as the screen path.

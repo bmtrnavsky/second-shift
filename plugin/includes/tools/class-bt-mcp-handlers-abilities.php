@@ -777,13 +777,13 @@ function bt_mcp_handle_wp_get_ability( $args ) {
  * and when untrusted_ack is added.
  *
  * @param array $args Call arguments.
- * @return array {present, approved, error}
+ * @return array {present, approved, error, args (matched call args when approved)}
  */
 function bt_mcp_abilities_acting_token( $args ) {
 	$args    = is_array( $args ) ? $args : array();
 	$present = isset( $args['approval_token'] ) && '' !== (string) $args['approval_token'];
 	if ( ! $present ) {
-		return array( 'present' => false, 'approved' => false, 'error' => null );
+		return array( 'present' => false, 'approved' => false, 'error' => null, 'args' => null );
 	}
 	$error = null;
 	foreach ( array( 'explicit', 'default', 'null' ) as $shape ) {
@@ -798,13 +798,13 @@ function bt_mcp_abilities_acting_token( $args ) {
 		unset( $acting_args['untrusted_ack'] );
 		$check = BT_MCP_Capabilities::check_approval( 'wp_run_ability', $acting_args, '', false );
 		if ( ! is_wp_error( $check ) ) {
-			return array( 'present' => true, 'approved' => true, 'error' => null );
+			return array( 'present' => true, 'approved' => true, 'error' => null, 'args' => $acting_args );
 		}
 		if ( null === $error || ( 'bt_mcp_approval_invalid' === (string) $error->get_error_code() && 'bt_mcp_approval_invalid' !== (string) $check->get_error_code() ) ) {
 			$error = $check;
 		}
 	}
-	return array( 'present' => true, 'approved' => false, 'error' => $error );
+	return array( 'present' => true, 'approved' => false, 'error' => $error, 'args' => null );
 }
 
 /**

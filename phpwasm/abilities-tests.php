@@ -2055,6 +2055,34 @@ function test_ability_policy() {
 	$GLOBALS['stub_doing'][] = 'wp_abilities_api_init';
 	wp_unregister_ability( 'pa/content-option' );
 	array_pop( $GLOBALS['stub_doing'] );
+	// A read-labeled ability that names one of our settings still stops.
+	$read_setting = zt_ability(
+		'pa/read-option',
+		array( 'readonly' => true ),
+		array(
+			'label'        => 'Read setting',
+			'description'  => 'Read one option value.',
+			'input_schema' => array(
+				'type'       => 'object',
+				'properties' => array( 'option' => array( 'type' => 'string' ) ),
+				'required'   => array( 'option' ),
+			),
+		)
+	);
+	$GLOBALS['stub_doing'][] = 'wp_abilities_api_init';
+	wp_register_ability( 'pa/read-option', $read_setting );
+	array_pop( $GLOBALS['stub_doing'] );
+	noerr( pa_policy( array( 'pa/read-option' => 'run' ) ), 'H2 read label: owner Run for read-labeled ability' );
+	$c0 = zt_calls( 'pa/read-option' );
+	$r  = ab( 'pa/read-option', array( 'input' => array( 'option' => 'bt_mcp_mode' ), 'dry_run' => false ) );
+	code( $r, 'bt_mcp_approval_pending', 'H2 read label: own setting waits on a read-labeled ability' );
+	eq( edata( $r, 'rule' ), 'H2', 'H2 read label: rule H2' );
+	eq( zt_calls( 'pa/read-option' ), $c0, 'H2 read label: own setting never ran' );
+	$r = ab( 'pa/read-option', array( 'input' => array( 'option' => 'woocommerce_currency' ), 'dry_run' => false ) );
+	ok( is_array( $r ) && true === $r['executed'], 'H2 read label: ordinary read still runs' );
+	$GLOBALS['stub_doing'][] = 'wp_abilities_api_init';
+	wp_unregister_ability( 'pa/read-option' );
+	array_pop( $GLOBALS['stub_doing'] );
 
 	// The shipped table overrides a misleading read-only label for both the
 	// read-only credential scope and untrusted_ack.
@@ -2150,6 +2178,32 @@ function test_ability_policy() {
 	$info = BT_MCP_Registry::get_tool_info( array( 'name' => 'wp_run_ability', 'arguments' => array( 'ability' => 'pa/read-user-email', 'dry_run' => false, 'approval_token' => $bad ) ) );
 	eq( isset( $info['gating']['refused'] ) ? $info['gating']['refused'] : '', 'bt_mcp_approval_invalid', 'token-bad: tool info for acting call refuses a bad token' );
 	code( ab( 'pa/read-user-email', array( 'dry_run' => false, 'approval_token' => $bad ) ), 'bt_mcp_approval_invalid', 'token-bad: execution refuses a bad token' );
+
+	// A valid token stays usable when the repeat spells dry_run differently
+	// from the parked call: lookup, preview and execution must all agree.
+	$retry_shapes = array(
+		'explicit' => array( 'dry_run' => false ),
+		'null'     => array( 'dry_run' => null ),
+		'preview'  => array( 'dry_run' => true ),
+	);
+	foreach ( $retry_shapes as $shape_name => $shape ) {
+		abilities_reset();
+		set_mode( 'smart' );
+		noerr( pa_policy( array( 'pa/read-user-email' => 'ask' ) ), 'token-shape ' . $shape_name . ': save Ask' );
+		$wait = ab( 'pa/read-user-email' );
+		code( $wait, 'bt_mcp_approval_pending', 'token-shape ' . $shape_name . ': call parks without dry_run' );
+		$tok   = bt_mcp_test_owner_token( $wait );
+		$tok_a = $shape + array( 'approval_token' => $tok, 'untrusted_ack' => true );
+		$info  = BT_MCP_Registry::get_tool_info( array( 'name' => 'wp_run_ability', 'arguments' => array( 'ability' => 'pa/read-user-email' ) + $tok_a ) );
+		ok( empty( $info['gating']['would_park'] ) && ! isset( $info['gating']['refused'] ), 'token-shape ' . $shape_name . ': get-tool-info accepts the token' );
+		if ( 'preview' === $shape_name ) {
+			$p = ab( 'pa/read-user-email', $shape + array( 'approval_token' => $tok, 'untrusted_ack' => true ) );
+			ok( is_array( $p ) && false === $p['would_need_approval'], 'token-shape preview: preview reports the token covers the call' );
+			$tok_a = array( 'approval_token' => $tok, 'untrusted_ack' => true );
+		}
+		$ok = ab( 'pa/read-user-email', $tok_a );
+		ok( is_array( $ok ) && true === $ok['executed'], 'token-shape ' . $shape_name . ': execution accepts the token' );
+	}
 
 	// Queue replay keeps the parked credential scope even if the ability
 	// changes to a write before the owner approves.
