@@ -1780,6 +1780,18 @@ function test_ability_policy() {
 	ok( empty( $info['gating']['would_park'] ), 'parity: get-tool-info Run runs' );
 	$p = ab( 'pa/content-safe', array( 'dry_run' => true ) );
 	ok( is_array( $p ) && false === $p['would_need_approval'], 'parity: dry run Run says no approval' );
+	// Preview arguments in get-tool-info report the same acting verdict
+	// the preview reports.
+	noerr( pa_policy( array( 'pa/content-safe' => 'ask' ) ), 'lookup-preview: save Ask' );
+	$info = BT_MCP_Registry::get_tool_info( array( 'name' => 'wp_run_ability', 'arguments' => array( 'ability' => 'pa/content-safe', 'dry_run' => true ) ) );
+	ok( isset( $info['gating']['would_need_approval'] ) && true === $info['gating']['would_need_approval'], 'lookup-preview: Ask preview says approval needed' );
+	$p = ab( 'pa/content-safe', array( 'dry_run' => true ) );
+	ok( is_array( $p ) && true === $p['would_need_approval'], 'lookup-preview: dry run agrees' );
+	noerr( pa_policy( array( 'pa/content-safe' => 'run' ) ), 'lookup-preview: save Run' );
+	$info = BT_MCP_Registry::get_tool_info( array( 'name' => 'wp_run_ability', 'arguments' => array( 'ability' => 'pa/content-safe', 'dry_run' => true ) ) );
+	ok( isset( $info['gating']['would_need_approval'] ) && false === $info['gating']['would_need_approval'], 'lookup-preview: Run preview says no approval' );
+	$p = ab( 'pa/content-safe', array( 'dry_run' => true ) );
+	ok( is_array( $p ) && false === $p['would_need_approval'], 'lookup-preview: dry run Run agrees' );
 
 	// Storage: only the owner's choices, not autoloaded, audited, confirm
 	// for money/email, permission checked.
@@ -2083,6 +2095,20 @@ function test_ability_policy() {
 	$GLOBALS['stub_doing'][] = 'wp_abilities_api_init';
 	wp_unregister_ability( 'pa/read-option' );
 	array_pop( $GLOBALS['stub_doing'] );
+	// A normalization filter that returns an object is scanned too.
+	noerr( pa_policy( array( 'pa/write-option' => 'run' ) ), 'H2 object: owner Run for settings ability' );
+	$GLOBALS['filters']['wp_ability_normalize_input'] = static function ( $input, $name ) {
+		if ( 'pa/write-option' === $name ) {
+			return (object) array( 'option' => 'bt_mcp_mode' );
+		}
+		return $input;
+	};
+	$c0 = zt_calls( 'pa/write-option' );
+	$r  = ab( 'pa/write-option', array( 'input' => array( 'option' => 'woocommerce_currency' ), 'dry_run' => false ) );
+	code( $r, 'bt_mcp_approval_pending', 'H2 object: normalized object naming our setting waits' );
+	eq( edata( $r, 'rule' ), 'H2', 'H2 object: rule H2' );
+	eq( zt_calls( 'pa/write-option' ), $c0, 'H2 object: never ran' );
+	unset( $GLOBALS['filters']['wp_ability_normalize_input'] );
 
 	// The shipped table overrides a misleading read-only label for both the
 	// read-only credential scope and untrusted_ack.
@@ -2327,6 +2353,20 @@ function test_ability_policy() {
 	noerr( pa_policy( array( 'pa/fp-test' => 'block' ) ), 'policy lock: an expired lock is reclaimed' );
 	eq( get_option( 'bt_mcp_ability_policy' )['pa/fp-test']['choice'], 'block', 'policy lock: expired lock save applied' );
 	ok( false === get_option( 'bt_mcp_ability_policy_lock', false ), 'policy lock: released after save' );
+	// A save whose lock was reclaimed cannot write over the newer choice.
+	$tok_a = bt_mcp_ability_policy_lock_acquire();
+	ok( is_string( $tok_a ) && bt_mcp_ability_policy_lock_owned( $tok_a ), 'policy lock: holder owns its token' );
+	update_option( 'bt_mcp_ability_policy_lock', array( 'token' => 'reclaimed', 'at' => time() - 120 ), false );
+	$tok_b = bt_mcp_ability_policy_lock_acquire();
+	ok( is_string( $tok_b ) && bt_mcp_ability_policy_lock_owned( $tok_b ), 'policy lock: reclaiming holder owns the lock' );
+	ok( ! bt_mcp_ability_policy_lock_owned( $tok_a ), 'policy lock: paused holder loses ownership' );
+	bt_mcp_ability_policy_lock_release( $tok_a );
+	ok( bt_mcp_ability_policy_lock_owned( $tok_b ), 'policy lock: stale release leaves the new lock' );
+	$code = bt_mcp_ability_policy_apply( array( 'pa/fp-test' => 'run' ), array(), array(), array(), array(), '', $tok_a );
+	code( $code, 'bt_mcp_policy_busy', 'policy lock: paused holder write refused' );
+	eq( get_option( 'bt_mcp_ability_policy' )['pa/fp-test']['choice'], 'block', 'policy lock: newer Block kept' );
+	bt_mcp_ability_policy_lock_release( $tok_b );
+	ok( false === get_option( 'bt_mcp_ability_policy_lock', false ), 'policy lock: owner token release deletes the lock' );
 
 	// Every visible ability shows a valid category; the screen, uninstall
 	// and snapshot keep-list carry the policy.

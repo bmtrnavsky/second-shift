@@ -515,6 +515,32 @@ function test_restore_runner() {
 	ok( file_exists( ABSPATH . '.maintenance' ), 'guard is a no-op when no restore is running' );
 	bt_mcp_snapshot_maintenance( false );
 
+	// A provider whose unprotect throws must not stop cleanup: the runner
+	// and the shutdown guard still record the state and finish the audit.
+	$pre = scheduled_restore();
+	$GLOBALS['filters']['bt_mcp_snapshot_provider'] = static function ( $provider ) {
+		return new class( $GLOBALS['updraftplus'] ) extends BT_MCP_Snapshot_Provider_UpdraftPlus {
+			public function protect( $nonce, $on ) {
+				throw new RuntimeException( 'unpin exploded' );
+			}
+		};
+	};
+	eq( bt_mcp_snapshot_run_restore( $pre ), 'done', 'unpin-throw: restore still done' );
+	ok( false !== strpos( last_audit()['detail'], 'backup unpin failed' ), 'unpin-throw: audit names the failed unpin' );
+	eq( ledger()[0]['restore']['state'], 'done', 'unpin-throw: ledger row done' );
+	ok( empty( $GLOBALS['bt_mcp_restore_running'] ), 'unpin-throw: guard disarmed after the runner' );
+	$l = ledger();
+	$l[0]['restore']['state'] = 'running';
+	update_option( 'bt_mcp_snapshot_ledger', $l );
+	bt_mcp_snapshot_maintenance( true );
+	$GLOBALS['bt_mcp_restore_kept']    = array( 'bt_mcp_ability_policy' => array() );
+	$GLOBALS['bt_mcp_restore_running'] = $pre;
+	bt_mcp_snapshot_restore_shutdown( $pre, 0, array( 'nonce' => 'x' ) );
+	eq( ledger()[0]['restore']['state'], 'interrupted', 'unpin-throw guard: interrupted recorded' );
+	ok( false !== strpos( ledger()[0]['restore']['detail'], 'backup unpin failed' ), 'unpin-throw guard: detail names the failed unpin' );
+	ok( false !== strpos( last_audit()['detail'], 'interrupted' ), 'unpin-throw guard: audit finished' );
+	ok( ! file_exists( ABSPATH . '.maintenance' ), 'unpin-throw guard: maintenance off' );
+	unset( $GLOBALS['filters']['bt_mcp_snapshot_provider'] );
 	// A set the user already marked always-keep stays pinned afterwards.
 	restore_fixture();
 	$GLOBALS['options']['updraft_backup_history'][1700000500]['always_keep'] = true;

@@ -500,6 +500,23 @@ function bt_mcp_snapshot_restore_once( $provider, $nonce, $entities, $skip ) {
 }
 
 /**
+ * Unprotect the source snapshot after a restore, catching anything the
+ * provider throws so cleanup and the ledger row still finish.
+ *
+ * @param BT_MCP_Snapshot_Provider $provider Provider.
+ * @param string                   $nonce    Source snapshot nonce.
+ * @return Throwable|null
+ */
+function bt_mcp_snapshot_restore_unprotect( $provider, $nonce ) {
+	try {
+		$provider->protect( $nonce, false );
+		return null;
+	} catch ( Throwable $e ) {
+		return $e;
+	}
+}
+
+/**
  * Cron runner for BT_MCP_SNAPSHOT_RESTORE_HOOK. Always leaves an audit row
  * (an 'attempt' row first, so a fatal mid-restore still leaves a record).
  *
@@ -552,8 +569,9 @@ function bt_mcp_snapshot_run_restore( $pre_nonce ) {
 	// there must not leave the backup's choice active.
 	bt_mcp_snapshot_restore_kept( $kept );
 	bt_mcp_snapshot_maintenance( false );
+	$unprotect_error = null;
 	if ( ! empty( $job['unprotect'] ) ) {
-		$provider->protect( $source, false );
+		$unprotect_error = bt_mcp_snapshot_restore_unprotect( $provider, $source );
 	}
 	unset( $GLOBALS['bt_mcp_restore_running'] );
 	unset( $GLOBALS['bt_mcp_restore_kept'] );
@@ -567,6 +585,9 @@ function bt_mcp_snapshot_run_restore( $pre_nonce ) {
 	} else {
 		$state  = 'rollback_failed';
 		$detail = $result->get_error_code() . '; rollback ' . $rollback->get_error_code();
+	}
+	if ( null !== $unprotect_error ) {
+		$detail .= '; backup unpin failed: ' . get_class( $unprotect_error );
 	}
 	$ledger = bt_mcp_snapshot_ledger();
 	$i      = bt_mcp_snapshot_ledger_index( $ledger, $pre_nonce );
@@ -610,7 +631,10 @@ function bt_mcp_snapshot_restore_shutdown( $pre_nonce, $attempt, $audit_args ) {
 	$i      = bt_mcp_snapshot_ledger_index( $ledger, $pre_nonce );
 	if ( $i >= 0 && ! empty( $ledger[ $i ]['restore'] ) ) {
 		if ( ! empty( $ledger[ $i ]['restore']['unprotect'] ) ) {
-			$provider->protect( (string) $ledger[ $i ]['restore']['source_nonce'], false );
+			$unprotect = bt_mcp_snapshot_restore_unprotect( $provider, (string) $ledger[ $i ]['restore']['source_nonce'] );
+			if ( null !== $unprotect ) {
+				$detail .= '; backup unpin failed: ' . get_class( $unprotect );
+			}
 		}
 		$ledger[ $i ]['restore']['state']   = 'interrupted';
 		$ledger[ $i ]['restore']['updated'] = time();

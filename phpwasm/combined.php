@@ -13426,6 +13426,20 @@ class BT_MCP_Queue {
 	}
 
 	/**
+	 * Whether the pending table has the credential scope column. The schema
+	 * marker only advances when the ALTER succeeded.
+	 *
+	 * @return bool
+	 */
+	public static function has_scope_column() {
+		global $wpdb;
+		$table = self::table();
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name is prefix plus a constant; the column name is a bound value.
+		$col = $wpdb->get_var( $wpdb->prepare( "SHOW COLUMNS FROM {$table} LIKE %s", 'scope' ) );
+		return 'scope' === $col;
+	}
+
+	/**
 	 * Whether parking into the queue is possible (table writes and crypto).
 	 *
 	 * @return bool
@@ -14955,11 +14969,17 @@ public static function search_tools( $args ) {
 				return $ability_refusal;
 			}
 		}
-		return array(
+		$report = array(
 			'would_park' => false,
 			'rule'       => $verdict['rule'],
 			'reason'     => $approved ? 'The owner already approved this exact call.' : $verdict['reason'],
 		);
+		if ( 'wp_run_ability' === $name && BT_MCP_Risk::is_preview( $name, $call_args ) && function_exists( 'bt_mcp_abilities_preview_needs_approval' ) ) {
+			$prep      = function_exists( 'bt_mcp_abilities_prepare' ) ? bt_mcp_abilities_prepare( $call_args ) : null;
+			$permitted = is_array( $prep ) && null === $prep['input_error'] && ! empty( $prep['permission']['ok'] );
+			$report['would_need_approval'] = $permitted && ! $approved && bt_mcp_abilities_preview_needs_approval( $call_args );
+		}
+		return $report;
 	}
 
 	/**

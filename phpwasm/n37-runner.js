@@ -29,7 +29,7 @@ function get_current_user_id() { return $GLOBALS['uid']; }
 function is_user_logged_in() { return $GLOBALS['logged']; }
 class BT_MCP_Audit { static function create_table() {} static function log($t,$a,$r,$d='') { $GLOBALS['audit'][] = array($t,$r,$d); return 1; } }
 class BT_MCP_Undo { static function create_table() { $GLOBALS['tables_made'][] = 'undo'; } }
-class BT_MCP_Queue { static function create_table() { $GLOBALS['tables_made'][] = 'pending'; } }
+class BT_MCP_Queue { public static $scope = true; static function create_table() { $GLOBALS['tables_made'][] = 'pending'; } static function has_scope_column() { return self::$scope; } }
 class BT_MCP_Presets { static function create_table() { $GLOBALS['tables_made'][] = 'tokens'; } static function migrate_existing() { $GLOBALS['migrated'][] = true; return array('migrated' => false, 'reason' => 'stub'); } }
 class BT_MCP_Capabilities { static function yolo_acked() { $a = get_option('bt_mcp_yolo_ack', false); return is_array($a) && !empty($a['user_id']) && !empty($a['time']); } }
 function get_transient($k) { return $GLOBALS['transients'][$k] ?? false; }
@@ -91,6 +91,17 @@ ok('safe' === $GLOBALS['opts']['bt_mcp_mode'], 'safe is untouched by the migrati
 $GLOBALS['opts'] = array();
 bt_mcp_activate();
 ok(!array_key_exists('bt_mcp_mode', $GLOBALS['opts']), 'missing mode is left missing (resolves to smart at read time)');
+
+// --- Schema v6 only stamps when the pending queue scope column exists
+$GLOBALS['opts'] = array('bt_mcp_db_version' => '5'); $GLOBALS['audit'] = array();
+BT_MCP_Queue::$scope = false;
+bt_mcp_activate();
+ok('5' === $GLOBALS['opts']['bt_mcp_db_version'], 'schema stays at 5 until the scope column exists');
+ok(!empty($GLOBALS['audit']) && false !== strpos(end($GLOBALS['audit'])[2], 'upgrade incomplete'), 'incomplete upgrade is audited');
+BT_MCP_Queue::$scope = true;
+$GLOBALS['opts'] = array('bt_mcp_db_version' => '5');
+bt_mcp_activate();
+ok('6' === $GLOBALS['opts']['bt_mcp_db_version'], 'schema advances to 6 once the column exists');
 
 echo 'RESULT passes=' . $GLOBALS['passes'] . ' fails=' . $GLOBALS['fails'] . "\\n";
 `;

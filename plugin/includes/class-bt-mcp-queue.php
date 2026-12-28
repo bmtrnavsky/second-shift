@@ -83,6 +83,20 @@ class BT_MCP_Queue {
 	}
 
 	/**
+	 * Whether the pending table has the credential scope column. The schema
+	 * marker only advances when the ALTER succeeded.
+	 *
+	 * @return bool
+	 */
+	public static function has_scope_column() {
+		global $wpdb;
+		$table = self::table();
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name is prefix plus a constant; the column name is a bound value.
+		$col = $wpdb->get_var( $wpdb->prepare( "SHOW COLUMNS FROM {$table} LIKE %s", 'scope' ) );
+		return 'scope' === $col;
+	}
+
+	/**
 	 * Whether parking into the queue is possible (table writes and crypto).
 	 *
 	 * @return bool

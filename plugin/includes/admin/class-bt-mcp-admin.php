@@ -85,8 +85,8 @@ class BT_MCP_Admin {
 					}
 				}
 			}
-			$result = self::apply_ability_policy( $choices, $confirms, $shown, $was_changed, $forced, $raw_state, true );
-			bt_mcp_ability_policy_lock_release();
+			$result = self::apply_ability_policy( $choices, $confirms, $shown, $was_changed, $forced, $raw_state, $lock );
+			bt_mcp_ability_policy_lock_release( $lock );
 			if ( is_wp_error( $result ) ) {
 				add_settings_error( 'bt_mcp', $result->get_error_code(), 'Action policy NOT saved: ' . $result->get_error_message(), 'error' );
 				return;
@@ -318,7 +318,8 @@ class BT_MCP_Admin {
 	 * works without JavaScript).
 	 */
 	private static function policy_section() {
-		$rows = bt_mcp_ability_policy_catalog();
+		$stored = bt_mcp_ability_policy_stored();
+		$rows   = bt_mcp_ability_policy_catalog( $stored );
 		echo '<h2 id="bt-mcp-other-actions">' . esc_html__( 'Actions from other plugins', 'bt-mcp' ) . '</h2>';
 		echo '<p>' . esc_html__( "This can't give an app more access than its password allows.", 'bt-mcp' ) . '</p>';
 		if ( ! $rows ) {
@@ -331,7 +332,7 @@ class BT_MCP_Admin {
 		}
 		$modes = array( 'safe' => 'Safe', 'smart' => 'Smart', 'yolo' => 'YOLO' );
 		$mode  = BT_MCP_Capabilities::mode();
-		$state = bt_mcp_ability_policy_state();
+		$state = bt_mcp_ability_policy_state( $rows, $stored );
 		foreach ( $groups as $plugin => $list ) {
 			echo '<form method="post">';
 			wp_nonce_field( 'bt_mcp_save_ability_policy' );

@@ -68,7 +68,11 @@ function bt_mcp_upgrade_schema() {
 		update_option( 'bt_mcp_mode', 'smart' );
 		BT_MCP_Audit::log( 'bt-mcp/admin-mode', array( 'key' => 'bt_mcp_mode' ), 'ok', 'migration yolo->smart (no ack)' );
 	}
-	update_option( 'bt_mcp_db_version', '6' );
+	$target = BT_MCP_Queue::has_scope_column() ? '6' : '5';
+	if ( '6' !== $target ) {
+		BT_MCP_Audit::log( 'bt-mcp/schema', array( 'version' => $target ), 'error', 'upgrade incomplete: pending queue scope column missing' );
+	}
+	update_option( 'bt_mcp_db_version', $target );
 }
 
 function bt_mcp_activate() {

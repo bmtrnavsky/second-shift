@@ -24,24 +24,46 @@ const BT_MCP_ABILITY_POLICY_LOCK = 'bt_mcp_ability_policy_lock';
 /**
  * Take the atomic save lock, reclaiming an expired one.
  *
- * @return true|WP_Error
+ * @return string|WP_Error Owner token for this lock, or a refusal.
  */
 function bt_mcp_ability_policy_lock_acquire() {
-	if ( ! add_option( BT_MCP_ABILITY_POLICY_LOCK, time(), '', false ) ) {
-		$held = (int) get_option( BT_MCP_ABILITY_POLICY_LOCK, 0 );
-		if ( $held < 1 || $held < time() - 60 ) {
+	$token = bin2hex( random_bytes( 8 ) );
+	if ( ! add_option( BT_MCP_ABILITY_POLICY_LOCK, array( 'token' => $token, 'at' => time() ), '', false ) ) {
+		$held = get_option( BT_MCP_ABILITY_POLICY_LOCK, null );
+		$at   = is_array( $held ) && isset( $held['at'] ) ? (int) $held['at'] : ( is_numeric( $held ) ? (int) $held : 0 );
+		if ( $at < 1 || $at < time() - 60 ) {
 			delete_option( BT_MCP_ABILITY_POLICY_LOCK );
 		}
-		if ( ! add_option( BT_MCP_ABILITY_POLICY_LOCK, time(), '', false ) ) {
+		if ( ! add_option( BT_MCP_ABILITY_POLICY_LOCK, array( 'token' => $token, 'at' => time() ), '', false ) ) {
 			return new WP_Error( 'bt_mcp_policy_busy', 'Another save of this page is in progress. Reload the page and try again.' );
 		}
 	}
-	return true;
+	return $token;
 }
 
-/** Release the save lock. */
-function bt_mcp_ability_policy_lock_release() {
-	delete_option( BT_MCP_ABILITY_POLICY_LOCK );
+/**
+ * Whether this request still owns the save lock: a save paused past the
+ * expiry must not write over the one that reclaimed it.
+ *
+ * @param string $token Owner token from acquire.
+ * @return bool
+ */
+function bt_mcp_ability_policy_lock_owned( $token ) {
+	$held = get_option( BT_MCP_ABILITY_POLICY_LOCK, null );
+	return is_string( $token ) && '' !== $token && is_array( $held ) && isset( $held['token'] ) && hash_equals( (string) $held['token'], $token );
+}
+
+/**
+ * Release the save lock only when this request owns it.
+ *
+ * @param string $token Owner token from acquire.
+ */
+function bt_mcp_ability_policy_lock_release( $token = '' ) {
+	$held       = get_option( BT_MCP_ABILITY_POLICY_LOCK, null );
+	$held_token = is_array( $held ) && isset( $held['token'] ) ? (string) $held['token'] : '';
+	if ( '' === $token || ( '' !== $held_token && hash_equals( $held_token, $token ) ) ) {
+		delete_option( BT_MCP_ABILITY_POLICY_LOCK );
+	}
 }
 
 /**
@@ -261,9 +283,9 @@ function bt_mcp_ability_policy_stored() {
  * @param object $ability Ability.
  * @return array {choice, changed, stored}
  */
-function bt_mcp_ability_policy_choice( $ability ) {
+function bt_mcp_ability_policy_choice( $ability, $rows = null ) {
 	$name  = (string) $ability->get_name();
-	$rows  = bt_mcp_ability_policy_stored();
+	$rows  = is_array( $rows ) ? $rows : bt_mcp_ability_policy_stored();
 	if ( ! isset( $rows[ $name ] ) ) {
 		return array( 'choice' => '', 'changed' => false, 'stored' => '' );
 	}
@@ -565,7 +587,7 @@ function bt_mcp_abilities_blocked_verdict( $args ) {
  *
  * @return array name => row.
  */
-function bt_mcp_ability_policy_catalog() {
+function bt_mcp_ability_policy_catalog( $stored = null ) {
 	if ( ! function_exists( 'bt_mcp_abilities_exclusion' ) ) {
 		$file = BT_MCP_DIR . 'includes/tools/class-bt-mcp-handlers-abilities.php';
 		if ( file_exists( $file ) ) {
@@ -575,8 +597,9 @@ function bt_mcp_ability_policy_catalog() {
 	if ( ! function_exists( 'wp_get_abilities' ) ) {
 		return array();
 	}
-	$mode = BT_MCP_Capabilities::mode();
-	$out  = array();
+	$mode   = BT_MCP_Capabilities::mode();
+	$stored = is_array( $stored ) ? $stored : bt_mcp_ability_policy_stored();
+	$out    = array();
 	foreach ( wp_get_abilities() as $ability ) {
 		if ( ! $ability instanceof WP_Ability || '' !== bt_mcp_abilities_exclusion( $ability ) ) {
 			continue;
@@ -584,7 +607,7 @@ function bt_mcp_ability_policy_catalog() {
 		$name  = (string) $ability->get_name();
 		$class = bt_mcp_abilities_classified( $ability );
 		$cat   = bt_mcp_ability_policy_category( $ability, array() );
-		$pol   = bt_mcp_ability_policy_choice( $ability );
+		$pol   = bt_mcp_ability_policy_choice( $ability, $stored );
 		$out[ $name ] = array(
 			'name'           => $name,
 			'namespace'      => (string) strtok( $name, '/' ),
@@ -611,13 +634,15 @@ function bt_mcp_ability_policy_catalog() {
  *
  * @return string sha256.
  */
-function bt_mcp_ability_policy_state() {
+function bt_mcp_ability_policy_state( $catalog = null, $stored = null ) {
+	$stored  = is_array( $stored ) ? $stored : bt_mcp_ability_policy_stored();
+	$catalog = is_array( $catalog ) ? $catalog : bt_mcp_ability_policy_catalog( $stored );
 	return hash(
 		'sha256',
 		(string) wp_json_encode(
 			array(
-				'stored'  => bt_mcp_ability_policy_stored(),
-				'catalog' => bt_mcp_ability_policy_catalog(),
+				'stored'  => $stored,
+				'catalog' => $catalog,
 			)
 		)
 	);
@@ -631,6 +656,9 @@ function bt_mcp_ability_policy_state() {
  */
 function bt_mcp_ability_input_touches_own_settings( $args ) {
 	$scan = function ( $value ) use ( &$scan ) {
+		if ( is_object( $value ) ) {
+			$value = get_object_vars( $value );
+		}
 		if ( is_string( $value ) ) {
 			return (bool) preg_match( '/bt_mcp_[a-z0-9_]+/i', $value ) || false !== stripos( $value, 'BT_MCP_MODE' );
 		}
@@ -672,11 +700,13 @@ function bt_mcp_ability_policy_apply( $choices, $confirms = array(), $shown = ar
 	$shown       = is_array( $shown ) ? $shown : array();
 	$was_changed = is_array( $was_changed ) ? $was_changed : array();
 	$forced      = is_array( $forced ) ? $forced : array();
-	if ( ! $lock_owned ) {
+	$owned = is_string( $lock_owned ) && '' !== $lock_owned ? $lock_owned : '';
+	if ( '' === $owned ) {
 		$lock = bt_mcp_ability_policy_lock_acquire();
 		if ( is_wp_error( $lock ) ) {
 			return $lock;
 		}
+		$owned = $lock;
 	}
 	try {
 		if ( function_exists( 'wp_cache_delete' ) ) {
@@ -690,6 +720,10 @@ function bt_mcp_ability_policy_apply( $choices, $confirms = array(), $shown = ar
 		if ( is_wp_error( $next ) ) {
 			return $next;
 		}
+		if ( ! bt_mcp_ability_policy_lock_owned( $owned ) ) {
+			BT_MCP_Audit::log( 'bt-mcp/admin-ability-policy', array(), 'denied', 'bt_mcp_policy_busy' );
+			return new WP_Error( 'bt_mcp_policy_busy', 'The save lock expired before the write. Reload the page and save again.' );
+		}
 		$encoded = (string) wp_json_encode( $next );
 		update_option( BT_MCP_ABILITY_POLICY_OPTION, $next, false );
 		$ok = hash_equals( hash( 'sha256', $encoded ), hash( 'sha256', (string) wp_json_encode( get_option( BT_MCP_ABILITY_POLICY_OPTION, null ) ) ) );
@@ -702,9 +736,7 @@ function bt_mcp_ability_policy_apply( $choices, $confirms = array(), $shown = ar
 		);
 		return $ok ? true : new WP_Error( 'bt_mcp_write_mismatch', 'The action policy did not read back as written.' );
 	} finally {
-		if ( ! $lock_owned ) {
-			bt_mcp_ability_policy_lock_release();
-		}
+		bt_mcp_ability_policy_lock_release( $owned );
 	}
 }
 

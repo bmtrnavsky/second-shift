@@ -643,11 +643,17 @@ public static function search_tools( $args ) {
 				return $ability_refusal;
 			}
 		}
-		return array(
+		$report = array(
 			'would_park' => false,
 			'rule'       => $verdict['rule'],
 			'reason'     => $approved ? 'The owner already approved this exact call.' : $verdict['reason'],
 		);
+		if ( 'wp_run_ability' === $name && BT_MCP_Risk::is_preview( $name, $call_args ) && function_exists( 'bt_mcp_abilities_preview_needs_approval' ) ) {
+			$prep      = function_exists( 'bt_mcp_abilities_prepare' ) ? bt_mcp_abilities_prepare( $call_args ) : null;
+			$permitted = is_array( $prep ) && null === $prep['input_error'] && ! empty( $prep['permission']['ok'] );
+			$report['would_need_approval'] = $permitted && ! $approved && bt_mcp_abilities_preview_needs_approval( $call_args );
+		}
+		return $report;
 	}
 
 	/**
