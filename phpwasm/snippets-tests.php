@@ -468,8 +468,10 @@ function test_save_update() {
  */
 function snip_apply( $args ) {
 	$p = run( 'wp_activate_snippet', $args );
-	code( $p, 'bt_mcp_approval_pending', 'activate parks (requires interaction)' );
-	return run( 'wp_activate_snippet', $args + array( 'approval_token' => bt_mcp_test_owner_token( $p ) ) );
+	if ( is_wp_error( $p ) && in_array( $p->get_error_code(), array( 'bt_mcp_approval_pending', 'bt_mcp_approval_required' ), true ) ) {
+		return run( 'wp_activate_snippet', $args + array( 'approval_token' => bt_mcp_test_owner_token( $p ) ) );
+	}
+	return $p;
 }
 
 function test_activate() {
@@ -483,16 +485,12 @@ function test_activate() {
 	eq( bt_mcp_snip_state(), $h, 'activate dry run changed nothing' );
 	eq( count( $GLOBALS['probes'] ), 0, 'dry run makes no request' );
 
-	$p0 = run( 'wp_activate_snippet', array( 'id' => 1, 'dry_run' => false ) );
-	code( $p0, 'bt_mcp_approval_pending', 'Smart: clean PHP activation parks (RI)' );
-	eq( is_wp_error( $p0 ) ? $p0->get_error_data()['rule'] : '', 'RI', 'Smart: parked under RI' );
-	eq( row( 1 )['active'], '0', 'parked: still inactive' );
-	$a = run( 'wp_activate_snippet', array( 'id' => 1, 'dry_run' => false, 'approval_token' => bt_mcp_test_owner_token( $p0 ) ) );
-	noerr( $a, 'activate applied' );
+	$a = run( 'wp_activate_snippet', array( 'id' => 1, 'dry_run' => false ) );
+	noerr( $a, 'Smart: clean PHP activation runs without asking' );
 	eq( row( 1 )['active'], '1', 'active in table' );
 	eq( $a['verified'], true, 'verified' );
 	eq( $a['health'], 'ok', 'health ok' );
-	eq( count( $GLOBALS['probes'] ), 4, 'probed before and after, front and admin' );
+	eq( count( $GLOBALS['probes'] ), 4, 'Smart pre-check plus after probes, front and admin' );
 	ok( false !== strpos( $GLOBALS['probes'][2]['url'], 'bt_mcp_health=' ), 'probe busts caches' );
 	eq( $GLOBALS['probes'][0]['args']['timeout'], 10, 'probe timeout' );
 	$attempt = $GLOBALS['audit_rows'][ count( $GLOBALS['audit_rows'] ) - 1 ];
@@ -529,28 +527,38 @@ function test_activate() {
 	ok( false !== strpos( $x->get_error_message(), 'could NOT' ), 'failed rollback message is loud' );
 	$GLOBALS['cs_deactivate_fail']  = false;
 	$GLOBALS['cs_table'][1]['active'] = '0';
-	// health_check false: no probe, stays active.
+	// health_check false in Smart: waits under B6; an approved call then
+	// runs without the site check.
 	$GLOBALS['probes'] = array();
-	$s = snip_apply( array( 'id' => 1, 'dry_run' => false, 'health_check' => false ) );
+	$s0 = run( 'wp_activate_snippet', array( 'id' => 1, 'dry_run' => false, 'health_check' => false ) );
+	code( $s0, 'bt_mcp_approval_pending', 'Smart: health_check false parks (B6)' );
+	eq( is_wp_error( $s0 ) ? $s0->get_error_data()['rule'] : '', 'B6', 'Smart: health_check false parked under B6' );
+	$s = run( 'wp_activate_snippet', array( 'id' => 1, 'dry_run' => false, 'health_check' => false, 'approval_token' => bt_mcp_test_owner_token( $s0 ) ) );
+	noerr( $s, 'Smart: approved health_check false runs without the check' );
 	eq( $s['health'], 'skipped', 'health skipped' );
+	ok( isset( $s['health_note'] ), 'skipped result says the site check was not run' );
 	eq( count( $GLOBALS['probes'] ), 0, 'no probe when skipped' );
 	eq( row( 1 )['active'], '1', 'active without probe' );
 
-	// Loopback blocked: unknown, stays active (D4).
+	// Loopback blocked in Smart: the site check cannot run, so it waits
+	// under HC; an approved HC call runs without the site check.
 	bt_mcp_snip_reset();
 	$GLOBALS['probe_transport_fail'] = true;
-	$u = snip_apply( array( 'id' => 1, 'dry_run' => false ) );
-	eq( $u['health'], 'unknown', 'transport failure is unknown' );
-	ok( isset( $u['health_note'] ), 'unknown has a note' );
-	eq( row( 1 )['active'], '1', 'unknown does not roll back' );
+	$u0 = run( 'wp_activate_snippet', array( 'id' => 1, 'dry_run' => false ) );
+	code( $u0, 'bt_mcp_approval_pending', 'Smart: unknown site check parks under HC' );
+	eq( is_wp_error( $u0 ) ? $u0->get_error_data()['rule'] : '', 'HC', 'Smart: parked under HC' );
+	eq( row( 1 )['active'], '0', 'HC park left snippet inactive' );
+	ok( 2 <= count( $GLOBALS['probes'] ), 'HC park ran the site check before parking' );
+	$u = run( 'wp_activate_snippet', array( 'id' => 1, 'dry_run' => false, 'approval_token' => bt_mcp_test_owner_token( $u0 ) ) );
+	noerr( $u, 'HC approved call runs' );
+	eq( $u['health'], 'skipped', 'approved HC runs without the site check' );
+	ok( isset( $u['health_note'] ), 'approved HC result says it was not checked' );
+	eq( row( 1 )['active'], '1', 'HC approved activation active' );
 	// Site already failing.
 	bt_mcp_snip_reset();
 	$GLOBALS['probe_force_status'] = 503;
-	$p = run( 'wp_activate_snippet', array( 'id' => 1, 'dry_run' => false ) );
-	code( $p, 'bt_mcp_approval_pending', 'already-failing site: parks first' );
-	$tok = bt_mcp_test_owner_token( $p );
-	$cs  = hash( 'sha256', serialize( $GLOBALS['cs_table'] ) );
-	code( run( 'wp_activate_snippet', array( 'id' => 1, 'dry_run' => false, 'approval_token' => $tok ) ), 'bt_mcp_snippet_site_unhealthy', 'already-failing site refused' );
+	$cs = hash( 'sha256', serialize( $GLOBALS['cs_table'] ) );
+	code( run( 'wp_activate_snippet', array( 'id' => 1, 'dry_run' => false ) ), 'bt_mcp_snippet_site_unhealthy', 'already-failing site refused' );
 	eq( hash( 'sha256', serialize( $GLOBALS['cs_table'] ) ), $cs, 'unhealthy refusal changed nothing' );
 	eq( row( 1 )['active'], '0', 'unhealthy refusal left it inactive' );
 
@@ -578,13 +586,12 @@ function test_activate() {
 	code( run( 'wp_activate_snippet', array( 'id' => 1 ) ), 'bt_mcp_snippet_invalid', 'redeclare refused in dry run' );
 	code( snip_apply( array( 'id' => 1, 'dry_run' => false ) ), 'bt_mcp_snippet_invalid', 'redeclare refused on apply' );
 	eq( row( 1 )['active'], '0', 'validator refusal left it inactive' );
-	$yl = run( 'wp_activate_snippet', array( 'id' => 4, 'dry_run' => false ) );
-	code( $yl, 'bt_mcp_approval_pending', 'YOLO: locked PHP snippet parks first' );
-	code( run( 'wp_activate_snippet', array( 'id' => 4, 'dry_run' => false, 'approval_token' => bt_mcp_test_owner_token( $yl ) ) ), 'bt_mcp_snippet_locked', 'locked refused' );
-	$yt = run( 'wp_activate_snippet', array( 'id' => 5, 'dry_run' => false ) );
-	code( $yt, 'bt_mcp_approval_pending', 'YOLO: trashed PHP snippet parks first' );
-	code( run( 'wp_activate_snippet', array( 'id' => 5, 'dry_run' => false, 'approval_token' => bt_mcp_test_owner_token( $yt ) ) ), 'bt_mcp_snippet_trashed', 'trashed refused' );
+	code( run( 'wp_activate_snippet', array( 'id' => 4, 'dry_run' => false ) ), 'bt_mcp_snippet_locked', 'YOLO: locked PHP snippet runs into the handler refusal' );
+	code( run( 'wp_activate_snippet', array( 'id' => 5, 'dry_run' => false ) ), 'bt_mcp_snippet_trashed', 'YOLO: trashed PHP snippet refused' );
 	code( run( 'wp_activate_snippet', array( 'id' => 6, 'dry_run' => false ) ), 'bt_mcp_snippet_unsupported', 'condition refused' );
+	$hc = run( 'wp_activate_snippet', array( 'id' => 1, 'dry_run' => false, 'health_check' => false ) );
+	code( $hc, 'bt_mcp_health_check_required', 'YOLO: health_check false refused' );
+	eq( is_wp_error( $hc ) ? $hc->get_error_data()['status'] : 0, 409, 'YOLO: health_check refusal is 409' );
 	code( run( 'wp_activate_snippet', array( 'id' => 999 ) ), 'bt_mcp_snippet_not_found', 'unknown id' );
 	// Plugin says active but reads back inactive.
 	bt_mcp_snip_reset();
@@ -630,11 +637,19 @@ function test_safe_mode() {
 	bt_mcp_snip_reset();
 	eq( BT_MCP_Capabilities::mode(), 'smart', 'Smart is the default' );
 	noerr( run( 'wp_deactivate_snippet', array( 'id' => 2, 'dry_run' => false ) ), 'Smart: deactivate runs without a token (4.2 C)' );
-	$pa = run( 'wp_activate_snippet', array( 'id' => 2, 'dry_run' => false ) );
-	code( $pa, 'bt_mcp_approval_pending', 'Smart: clean PHP snippet parks (RI, no bypass)' );
-	eq( is_wp_error( $pa ) ? $pa->get_error_data()['rule'] : '', 'RI', 'Smart: parked under RI' );
-	noerr( run( 'wp_activate_snippet', array( 'id' => 2, 'dry_run' => false, 'approval_token' => bt_mcp_test_owner_token( $pa ) ) ), 'Smart: owner token activates the parked snippet' );
-	eq( row( 2 )['active'], '1', 'Smart: approved activation took effect' );
+	noerr( run( 'wp_activate_snippet', array( 'id' => 2, 'dry_run' => false ) ), 'Smart: clean PHP activation runs without asking' );
+	eq( row( 2 )['active'], '1', 'Smart: clean activation took effect' );
+	// A snippet that only changes a page title is clean; one that writes an
+	// option waits.
+	$GLOBALS['cs_table'][9] = array( 'id' => 9, 'name' => 'Title', 'description' => '', 'code' => 'add_filter( "the_title", function ( $t ) { return strtoupper( $t ); } );', 'tags' => '', 'scope' => 'global', 'priority' => '10', 'active' => '0', 'modified' => '2026-10-20 12:00:00' );
+	$GLOBALS['cs_cache'] = null;
+	noerr( run( 'wp_activate_snippet', array( 'id' => 9, 'dry_run' => false ) ), 'Smart: page-title filter runs without asking' );
+	eq( row( 9 )['active'], '1', 'Smart: page-title snippet active' );
+	$GLOBALS['cs_table'][10] = array( 'id' => 10, 'name' => 'Option', 'description' => '', 'code' => 'update_option( "blogname", "x" );', 'tags' => '', 'scope' => 'global', 'priority' => '10', 'active' => '0', 'modified' => '2026-10-20 12:00:00' );
+	$GLOBALS['cs_cache'] = null;
+	$op = run( 'wp_activate_snippet', array( 'id' => 10, 'dry_run' => false ) );
+	code( $op, 'bt_mcp_approval_pending', 'Smart: option-writing snippet waits' );
+	eq( is_wp_error( $op ) ? $op->get_error_data()['rule'] : '', 'B6', 'Smart: option writer parked B6' );
 	$GLOBALS['cs_table'][1]['code'] = 'add_action( "init", function () { wp_mail( "a@b.test", "x", "y" ); } );';
 	$GLOBALS['cs_cache']            = null;
 	$p = run( 'wp_activate_snippet', array( 'id' => 1, 'dry_run' => false ) );
@@ -652,7 +667,7 @@ function test_safe_mode() {
 	noerr( run( 'wp_save_snippet', array( 'id' => 1, 'name' => 'Safe edit', 'dry_run' => false ) ), 'safe: save needs no token' );
 	ok( false !== strpos( run( 'wp_activate_snippet', array( 'id' => 1 ) )['next_step'], 'approval' ), 'preview warns about approval' );
 
-	foreach ( array( array( 'wp_activate_snippet', 1, '1', 'RI' ), array( 'wp_deactivate_snippet', 2, '0', 'S0' ) ) as $case ) {
+	foreach ( array( array( 'wp_activate_snippet', 1, '1', 'S0' ), array( 'wp_deactivate_snippet', 2, '0', 'S0' ) ) as $case ) {
 		list( $tool, $id, $want, $rule ) = $case;
 		$args = array( 'id' => $id, 'dry_run' => false );
 		$h    = bt_mcp_snip_state();

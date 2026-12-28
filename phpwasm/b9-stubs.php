@@ -63,6 +63,10 @@ function apply_filters( $tag, $value, ...$rest ) {
 	if ( isset( $GLOBALS['filters'][ $tag ] ) && is_callable( $GLOBALS['filters'][ $tag ] ) ) {
 		return call_user_func( $GLOBALS['filters'][ $tag ], $value, ...$rest );
 	}
+	// Card 2 runner: a real callback stack (multiple priorities, removal).
+	if ( ! empty( $GLOBALS['stub_filter_hooks'] ) && function_exists( 'bt_mcp_stub_apply_filters' ) ) {
+		return bt_mcp_stub_apply_filters( $tag, $value, $rest );
+	}
 	return $value;
 }
 
@@ -82,10 +86,16 @@ function add_action( $tag, $callback, $priority = 10, $args = 1 ) {
 }
 
 function add_filter( $tag, $callback, $priority = 10, $args = 1 ) {
+	if ( ! empty( $GLOBALS['stub_filter_hooks'] ) && function_exists( 'bt_mcp_stub_add_filter' ) ) {
+		return bt_mcp_stub_add_filter( $tag, $callback, $priority, $args );
+	}
 	return true;
 }
 
 function remove_filter( $tag, $callback, $priority = 10 ) {
+	if ( ! empty( $GLOBALS['stub_filter_hooks'] ) && function_exists( 'bt_mcp_stub_remove_filter' ) ) {
+		return bt_mcp_stub_remove_filter( $tag, $callback, $priority );
+	}
 	return true;
 }
 

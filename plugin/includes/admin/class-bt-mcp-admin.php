@@ -156,6 +156,19 @@ class BT_MCP_Admin {
 			add_settings_error( 'bt_mcp', 'saved', 'Abilities bridge saved.', 'success' );
 			return;
 		}
+		if ( isset( $_POST['bt_mcp_save_extra_switches'] ) && current_user_can( 'manage_options' ) ) {
+			check_admin_referer( 'bt_mcp_save_extra_switches' );
+			// phpcs:disable WordPress.Security.NonceVerification.Missing -- verified by check_admin_referer() above.
+			$raw  = isset( $_POST['bt_mcp_extra_switches'] ) && is_array( $_POST['bt_mcp_extra_switches'] ) ? wp_unslash( $_POST['bt_mcp_extra_switches'] ) : array();
+			// phpcs:enable WordPress.Security.NonceVerification.Missing
+			$result = self::apply_extra_switches( $raw );
+			if ( is_wp_error( $result ) ) {
+				add_settings_error( 'bt_mcp', $result->get_error_code(), __( 'Switches NOT saved:', 'bt-mcp' ) . ' ' . $result->get_error_message(), 'error' );
+				return;
+			}
+			add_settings_error( 'bt_mcp', 'saved', __( 'Email and snippet switches saved.', 'bt-mcp' ), 'success' );
+			return;
+		}
 		if ( isset( $_POST['bt_mcp_save_mode'] ) && current_user_can( 'manage_options' ) ) {
 			check_admin_referer( 'bt_mcp_save_mode' );
 			// phpcs:disable WordPress.Security.NonceVerification.Missing -- verified by check_admin_referer() above.
@@ -311,6 +324,53 @@ class BT_MCP_Admin {
 			return new WP_Error( 'bt_mcp_forbidden', 'Changing other plugins\' actions needs manage_options.' );
 		}
 		return bt_mcp_ability_policy_apply( $choices, $confirms, $shown, $was_changed, $forced, $state, $lock_owned );
+	}
+
+	/**
+	 * Write the three extra switches (customer email, snippet email,
+	 * snippet files), with a read-back and an audit row.
+	 *
+	 * @param array $values Submitted key => truthy.
+	 * @return true|WP_Error
+	 */
+	public static function apply_extra_switches( $values ) {
+		if ( ! current_user_can( 'manage_options' ) ) {
+			BT_MCP_Audit::log( 'bt-mcp/admin-extra-switches', array(), 'denied', 'bt_mcp_forbidden' );
+			return new WP_Error( 'bt_mcp_forbidden', 'Changing these switches needs manage_options.' );
+		}
+		$next = BT_MCP_Mail_File_Switches::normalize( $values );
+		update_option( BT_MCP_Mail_File_Switches::OPTION, $next, false );
+		$ok = get_option( BT_MCP_Mail_File_Switches::OPTION, null ) === $next;
+		$on = array_keys( array_filter( $next, static function ( $v ) {
+			return '1' === $v;
+		} ) );
+		BT_MCP_Audit::log(
+			'bt-mcp/admin-extra-switches',
+			array( 'enabled' => $on ),
+			$ok ? 'ok' : 'error',
+			$ok ? 'switches ' . ( $on ? implode( ',', $on ) : 'none' ) . ' on' : 'read-back mismatch'
+		);
+		return $ok ? true : new WP_Error( 'bt_mcp_write_mismatch', 'The switches did not read back as written.' );
+	}
+
+	/**
+	 * Render the "Email and snippet switches" form.
+	 */
+	private static function extra_switches_section() {
+		$all   = BT_MCP_Mail_File_Switches::all();
+		$rows  = array(
+			'customer_email' => __( 'Send customer emails without asking (every mode; off holds customer email for your approval)', 'bt-mcp' ),
+			'snippet_email'  => __( 'Let snippets send email (YOLO only; off makes snippets that send email wait)', 'bt-mcp' ),
+			'snippet_files'  => __( 'Let snippets write files (YOLO only; off makes snippets that write files wait)', 'bt-mcp' ),
+		);
+		echo '<h2>' . esc_html__( 'Email and snippet switches', 'bt-mcp' ) . '</h2>';
+		echo '<form method="post">';
+		wp_nonce_field( 'bt_mcp_save_extra_switches' );
+		foreach ( $rows as $key => $label ) {
+			echo '<p><label><input type="checkbox" name="bt_mcp_extra_switches[' . esc_attr( $key ) . ']" value="1"' . checked( ! empty( $all[ $key ] ), true, false ) . ' /> ' . esc_html( $label ) . '</label></p>';
+		}
+		echo '<p><input type="submit" name="bt_mcp_save_extra_switches" class="button" value="' . esc_attr__( 'Save switches', 'bt-mcp' ) . '" /></p>';
+		echo '</form>';
 	}
 
 	/**
@@ -585,6 +645,7 @@ class BT_MCP_Admin {
 			}
 		}
 		$ported = count( BT_MCP_Registry::handler_map() );
+		$mail_replaced = class_exists( 'BT_MCP_Mail_Hold' ) && BT_MCP_Mail_Hold::wp_mail_replaced();
 		?>
 		<div class="wrap">
 			<h1>Second Shift MCP</h1>
@@ -609,6 +670,9 @@ class BT_MCP_Admin {
 				<input type="text" name="bt_mcp_app_password_uuid" value="<?php echo esc_attr( $uuid_pin ); ?>" size="40" /></label></p>
 				<p><input type="submit" name="bt_mcp_save" class="button button-primary" value="Save" /></p>
 			</form>
+			<?php if ( $mail_replaced ) : ?>
+				<div class="notice notice-warning"><p><?php echo esc_html__( 'A plugin has replaced WordPress\'s wp_mail() function. Second Shift\'s email hold listens inside core\'s wp_mail(), so it cannot hold or review email on this site.', 'bt-mcp' ); ?></p></div>
+			<?php endif; ?>
 			<h2>Mode</h2>
 			<form method="post">
 				<?php wp_nonce_field( 'bt_mcp_save_mode' ); ?>
@@ -618,7 +682,7 @@ class BT_MCP_Admin {
 				<label><input type="radio" name="bt_mcp_mode" value="safe" <?php checked( 'safe', $bt_mcp_mode ); ?> <?php disabled( $bt_mcp_locked ); ?> /> Safe: every dangerous call, and every call Smart would park, asks for approval first.</label><br />
 				<label><input type="radio" name="bt_mcp_mode" value="yolo" <?php checked( 'yolo', $bt_mcp_mode ); ?> <?php disabled( $bt_mcp_locked ); ?> /> YOLO (opt-in): runs nearly everything; the stop list still asks for your approval.</label>
 				<label><input type="checkbox" name="bt_mcp_yolo_confirm" value="1" <?php disabled( $bt_mcp_locked ); ?> /> Destructive calls run without approval. Before-state and audit stay on.</label></p>
-				<p>YOLO replaces the old full-autonomy checkbox: it runs nearly everything, and the stop list still waits.</p>
+				<p>YOLO replaces the old full-autonomy checkbox: it runs nearly everything, and the stop list still waits.<?php echo $mail_replaced ? ' ' . esc_html__( 'Warning: a plugin has replaced wp_mail(), so Second Shift cannot hold outgoing email on this site.', 'bt-mcp' ) : ''; ?></p>
 				<p>The audit log and the before-state ledger record every write in every mode.</p>
 				<p><label>Parked calls expire after (hours, 12-168):
 				<input type="number" name="bt_mcp_queue_expiry_hours" value="<?php echo esc_attr( (string) BT_MCP_Queue::expiry_hours() ); ?>" min="12" max="168" /></label></p>
@@ -626,6 +690,7 @@ class BT_MCP_Admin {
 				<input type="number" name="bt_mcp_snapshot_before_update" value="<?php echo esc_attr( (string) (int) get_option( 'bt_mcp_snapshot_before_update', 0 ) ); ?>" min="0" max="1440" /></label></p>
 				<p><input type="submit" name="bt_mcp_save_mode" class="button" value="Save mode" /></p>
 			</form>
+			<?php self::extra_switches_section(); ?>
 			<h2>Abilities bridge</h2>
 			<form method="post">
 				<?php wp_nonce_field( 'bt_mcp_save_bridge' ); ?>

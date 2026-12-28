@@ -52,6 +52,7 @@ class BT_MCP_Queue {
 		$charset = $wpdb->get_charset_collate();
 		$sql     = "CREATE TABLE {$table} (
 			id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+			type varchar(12) NOT NULL DEFAULT 'call',
 			approval_id char(16) NOT NULL DEFAULT '',
 			token_hash char(64) NOT NULL DEFAULT '',
 			user_id bigint(20) unsigned NOT NULL DEFAULT 0,
@@ -94,6 +95,19 @@ class BT_MCP_Queue {
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name is prefix plus a constant; the column name is a bound value.
 		$col = $wpdb->get_var( $wpdb->prepare( "SHOW COLUMNS FROM {$table} LIKE %s", 'scope' ) );
 		return 'scope' === $col;
+	}
+
+	/**
+	 * Whether the pending table has the held-email type column.
+	 *
+	 * @return bool
+	 */
+	public static function has_type_column() {
+		global $wpdb;
+		$table = self::table();
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name is prefix plus a constant; the column name is a bound value.
+		$col = $wpdb->get_var( $wpdb->prepare( "SHOW COLUMNS FROM {$table} LIKE %s", 'type' ) );
+		return 'type' === $col;
 	}
 
 	/**
@@ -387,6 +401,7 @@ class BT_MCP_Queue {
 		$scope       = ( class_exists( 'BT_MCP_Presets' ) && method_exists( 'BT_MCP_Presets', 'request_scope' ) ) ? BT_MCP_Presets::request_scope() : 'full';
 		$scope       = in_array( $scope, array( 'full', 'content', 'read' ), true ) ? $scope : 'read';
 		$row         = array(
+			'type'            => 'call',
 			'approval_id'     => $approval_id,
 			'token_hash'      => hash( 'sha256', bin2hex( random_bytes( 24 ) ) ),
 			'user_id'         => $user,
@@ -444,6 +459,7 @@ class BT_MCP_Queue {
 		$now  = gmdate( 'Y-m-d H:i:s' );
 		$user = (int) get_current_user_id();
 		$row  = array(
+			'type'            => 'call',
 			'approval_id'     => bin2hex( random_bytes( 8 ) ),
 			'token_hash'      => hash( 'sha256', bin2hex( random_bytes( 24 ) ) ),
 			'user_id'         => $user,
@@ -468,6 +484,120 @@ class BT_MCP_Queue {
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- our table.
 		$ok = $wpdb->insert( self::table(), $row );
 		return false === $ok ? false : (int) $wpdb->insert_id;
+	}
+
+	/**
+	 * Store one held email message, encrypted, as a pending queue row of
+	 * type email with rule H4. Returns false when the row cannot be saved.
+	 *
+	 * @param array  $atts wp_mail() attributes.
+	 * @param string $tool Tool that was running.
+	 * @return bool
+	 */
+	public static function hold_email( $atts, $tool = '' ) {
+		global $wpdb;
+		$atts    = is_array( $atts ) ? $atts : array();
+		$files   = isset( $atts['attachments'] ) ? $atts['attachments'] : array();
+		if ( is_string( $files ) ) {
+			// wp_mail() accepts a newline-delimited string; store it as a list.
+			$files = array_values( array_filter( array_map( 'trim', preg_split( '/\r\n|\r|\n/', $files ) ), 'strlen' ) );
+		} elseif ( ! is_array( $files ) ) {
+			$files = array();
+		}
+		$message = array(
+			'to'          => isset( $atts['to'] ) ? $atts['to'] : '',
+			'subject'     => isset( $atts['subject'] ) ? (string) $atts['subject'] : '',
+			'message'     => isset( $atts['message'] ) ? (string) $atts['message'] : '',
+			'headers'     => isset( $atts['headers'] ) ? $atts['headers'] : array(),
+			'attachments' => $files,
+		);
+		$enc = self::encrypt( $message );
+		if ( false === $enc ) {
+			return false;
+		}
+		$approval_id = bin2hex( random_bytes( 8 ) );
+		$scope       = ( class_exists( 'BT_MCP_Presets' ) && method_exists( 'BT_MCP_Presets', 'request_scope' ) ) ? BT_MCP_Presets::request_scope() : 'full';
+		$scope       = in_array( $scope, array( 'full', 'content', 'read' ), true ) ? $scope : 'read';
+		$to          = $message['to'];
+		$target      = is_array( $to ) ? implode( ', ', array_map( 'strval', $to ) ) : (string) $to;
+		$row         = array(
+			'type'            => 'email',
+			'approval_id'     => $approval_id,
+			'token_hash'      => hash( 'sha256', bin2hex( random_bytes( 24 ) ) ),
+			'user_id'         => (int) get_current_user_id(),
+			'tool_name'       => substr( (string) $tool, 0, 120 ),
+			'binding'         => hash( 'sha256', 'email|' . $approval_id ),
+			'args_enc'        => $enc,
+			'target'          => substr( $target, 0, 190 ),
+			'rule'            => 'H4',
+			'reason'          => __( 'Outgoing email held for your approval.', 'bt-mcp' ),
+			'mode'            => (string) BT_MCP_Capabilities::mode(),
+			'scope'           => $scope,
+			'before_sha'      => '',
+			'created_at'      => gmdate( 'Y-m-d H:i:s' ),
+			'expires_at'      => gmdate( 'Y-m-d H:i:s', time() + self::expiry_hours() * HOUR_IN_SECONDS ),
+			'status'          => 'pending',
+			'decided_by'      => 0,
+			'attempts'        => 0,
+			'result_audit_id' => 0,
+			'undo_id'         => 0,
+			'result'          => '',
+		);
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- direct write to the plugin's own approval table; never cached.
+		if ( false === $wpdb->insert( self::table(), $row ) ) {
+			return false;
+		}
+		$back = self::get( $approval_id );
+		return $back && hash_equals( $enc, (string) $back['args_enc'] );
+	}
+
+	/**
+	 * Atomically claim a pending held email for sending, so two requests
+	 * cannot both dispatch it.
+	 *
+	 * @param int $id Row id.
+	 * @return bool
+	 */
+	public static function claim_held_email( $id ) {
+		global $wpdb;
+		$table = self::table();
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table is prefix plus constant; row id is bound; state is read live.
+		$n = $wpdb->query( $wpdb->prepare( "UPDATE {$table} SET status = 'executing' WHERE id = %d AND type = 'email' AND status IN ('pending','stale') AND expires_at > %s", (int) $id, gmdate( 'Y-m-d H:i:s' ) ) );
+		return 1 === (int) $n;
+	}
+
+	/**
+	 * Held emails that expired without sending in the last day.
+	 *
+	 * @return int
+	 */
+	public static function expired_emails_count() {
+		global $wpdb;
+		$table = self::table();
+		$since = gmdate( 'Y-m-d H:i:s', time() - DAY_IN_SECONDS );
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table is prefix plus constant; cutoff is bound; count is read live.
+		return (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$table} WHERE type = 'email' AND status = 'expired' AND expires_at >= %s", $since ) );
+	}
+
+	/**
+	 * Settle a held email row after Send: executed or failed, args wiped.
+	 *
+	 * @param int    $id     Row id.
+	 * @param bool   $sent   Whether wp_mail returned true.
+	 * @param string $result Short result label.
+	 * @return bool
+	 */
+	public static function settle_held_email( $id, $sent, $result ) {
+		return self::update(
+			(int) $id,
+			array(
+				'status'     => $sent ? 'executed' : 'failed',
+				'args_enc'   => '',
+				'decided_by' => (int) get_current_user_id(),
+				'decided_at' => gmdate( 'Y-m-d H:i:s' ),
+				'result'     => substr( (string) $result, 0, 1000 ),
+			)
+		);
 	}
 
 	/**
@@ -663,6 +793,18 @@ class BT_MCP_Queue {
 	/* ---------------------------------------------------------------- */
 
 	/**
+	 * Rule code of the pending row for this exact call, or ''.
+	 *
+	 * @param string $tool Tool.
+	 * @param array  $args Args.
+	 * @return string
+	 */
+	public static function pending_rule( $tool, $args ) {
+		$row = self::pending_row( $tool, $args );
+		return $row ? (string) $row['rule'] : '';
+	}
+
+	/**
 	 * Whether the current user may decide queue rows (D4: the designated
 	 * admin user, with manage_options).
 	 *
@@ -671,7 +813,7 @@ class BT_MCP_Queue {
 	public static function can_decide() {
 		$admin = BT_MCP_Capabilities::admin_user_id();
 		if ( ! is_user_logged_in() || 0 === $admin || (int) get_current_user_id() !== $admin || ! current_user_can( 'manage_options' ) ) {
-			return new WP_Error( 'bt_mcp_admin_only', 'Only the designated admin user can approve or reject parked calls.', array( 'status' => 403 ) );
+			return new WP_Error( 'bt_mcp_admin_only', __( 'Only the designated admin user can approve or reject parked calls.', 'bt-mcp' ), array( 'status' => 403 ) );
 		}
 		return true;
 	}
@@ -683,6 +825,7 @@ class BT_MCP_Queue {
 	 * @return true|WP_Error
 	 */
 	public static function reject( $approval_id ) {
+		global $wpdb;
 		$can = self::can_decide();
 		$row = self::get( $approval_id );
 		if ( is_wp_error( $can ) ) {
@@ -691,17 +834,13 @@ class BT_MCP_Queue {
 		}
 		if ( ! $row || ! in_array( $row['status'], array( 'pending', 'stale' ), true ) ) {
 			BT_MCP_Audit::log( 'bt-mcp/queue-reject', array( 'id' => (string) $approval_id ), 'error', 'bt_mcp_approval_not_pending' );
-			return new WP_Error( 'bt_mcp_approval_not_pending', 'That row is not pending.', array( 'status' => 409 ) );
+			return new WP_Error( 'bt_mcp_approval_not_pending', __( 'That row is not pending.', 'bt-mcp' ), array( 'status' => 409 ) );
 		}
-		$ok = self::update(
-			(int) $row['id'],
-			array(
-				'status'     => 'rejected',
-				'args_enc'   => '',
-				'decided_by' => (int) get_current_user_id(),
-				'decided_at' => gmdate( 'Y-m-d H:i:s' ),
-			)
-		);
+		// Conditional update so a row that Send already claimed cannot be rejected too.
+		$table = self::table();
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table is prefix plus constant; id and time are bound; state is read live.
+		$changed = $wpdb->query( $wpdb->prepare( "UPDATE {$table} SET status = 'rejected', args_enc = '', decided_by = %d, decided_at = %s WHERE id = %d AND status IN ('pending','stale')", (int) get_current_user_id(), gmdate( 'Y-m-d H:i:s' ), (int) $row['id'] ) );
+		$ok      = 1 === (int) $changed;
 		BT_MCP_Audit::log( 'bt-mcp/queue-reject', array( 'id' => (string) $approval_id, 'tool' => $row['tool_name'] ), $ok ? 'ok' : 'error', 'approval=' . $row['approval_id'] . ' rule=' . $row['rule'] . ( $ok ? '' : ' read-back mismatch' ) );
 		return $ok ? true : new WP_Error( 'bt_mcp_write_mismatch', 'The rejection did not read back.', array( 'status' => 500 ) );
 	}
@@ -861,9 +1000,10 @@ class BT_MCP_Queue {
 				wp_set_current_user( $approver );
 			}
 		}
-		$audit_id = BT_MCP_Audit::max_id();
-		$undo_id  = is_array( $result ) && isset( $result['undo_id'] ) ? (int) $result['undo_id'] : 0;
-		$final    = ! ( is_array( $result ) && isset( $result['approval_final'] ) && false === $result['approval_final'] );
+		$audit_id    = BT_MCP_Audit::max_id();
+		$undo_id     = is_array( $result ) && isset( $result['undo_id'] ) ? (int) $result['undo_id'] : 0;
+		$held_emails = is_array( $result ) && ! empty( $result['held_emails'] ) ? (int) $result['held_emails'] : 0;
+		$final       = ! ( is_array( $result ) && isset( $result['approval_final'] ) && false === $result['approval_final'] );
 		if ( is_wp_error( $result ) ) {
 			$status = 'failed';
 			$text   = $result->get_error_code() . ': ' . wp_strip_all_tags( (string) $result->get_error_message() );
@@ -872,7 +1012,7 @@ class BT_MCP_Queue {
 			$text   = 'step done; repeat the same call to finish (this approval covers it)';
 		} else {
 			$status = 'executed';
-			$text   = 'ok';
+			$text   = $held_emails > 0 ? 'ok; ' . $held_emails . ' email(s) held for approval' : 'ok';
 		}
 		$data = array(
 			'status'          => $status,
@@ -887,12 +1027,16 @@ class BT_MCP_Queue {
 			$data['args_enc'] = '';
 		}
 		self::update( (int) $row['id'], $data );
-		return array(
+		$summary = array(
 			'approval_id' => (string) $row['approval_id'],
 			'status'      => $status,
 			'result'      => $text,
 			'undo_id'     => $undo_id,
 		);
+		if ( $held_emails > 0 ) {
+			$summary['held_emails'] = $held_emails;
+		}
+		return $summary;
 	}
 
 	/**
@@ -954,10 +1098,14 @@ class BT_MCP_Queue {
 	 * @param array $rows Pending rows.
 	 * @return string
 	 */
-	public static function digest_body( $rows ) {
+	public static function digest_body( $rows, $expired = 0 ) {
 		$lines = array( count( $rows ) . ' call(s) are waiting for your approval in Second Shift.', '' );
 		foreach ( $rows as $row ) {
 			$lines[] = '- ' . $row['tool_name'] . ' (rule ' . $row['rule'] . ', expires ' . $row['expires_at'] . ' UTC)';
+		}
+		if ( (int) $expired > 0 ) {
+			$lines[] = '';
+			$lines[] = (int) $expired . ' held email(s) expired without sending.';
 		}
 		$lines[] = '';
 		$lines[] = 'Review them in wp-admin: ' . admin_url( 'options-general.php?page=bt-mcp-approvals' );
@@ -970,14 +1118,18 @@ class BT_MCP_Queue {
 	 * @return bool Sent.
 	 */
 	public static function send_digest() {
-		$rows = self::pending();
-		if ( ! $rows ) {
+		$rows    = self::pending();
+		$expired = self::expired_emails_count();
+		if ( ! $rows && $expired < 1 ) {
 			return false;
 		}
 		$admin = get_userdata( BT_MCP_Capabilities::admin_user_id() );
 		if ( ! $admin || empty( $admin->user_email ) ) {
 			return false;
 		}
-		return (bool) wp_mail( $admin->user_email, '[Second Shift] ' . count( $rows ) . ' call(s) waiting for approval', self::digest_body( $rows ) );
+		$subject = $rows
+			? '[Second Shift] ' . count( $rows ) . ' call(s) waiting for approval'
+			: '[Second Shift] ' . $expired . ' held email(s) expired without sending';
+		return (bool) wp_mail( $admin->user_email, $subject, self::digest_body( $rows, $expired ) );
 	}
 }

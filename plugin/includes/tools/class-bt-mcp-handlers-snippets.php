@@ -1251,12 +1251,20 @@ function bt_mcp_handle_wp_activate_snippet( $args ) {
 	}
 
 	$pre = null;
-	if ( $health ) {
+	$prechecked = 'smart' === BT_MCP_Capabilities::mode() && class_exists( 'BT_MCP_Registry' ) && BT_MCP_Registry::site_check_passed();
+	if ( $health && ! $prechecked ) {
 		$pre = bt_mcp_snippets_probe( $scope );
 		if ( 'failed' === $pre['state'] ) {
 			return new WP_Error(
 				'bt_mcp_snippet_site_unhealthy',
 				'The site already fails before this snippet is switched on, so a health check could not tell whether the snippet is safe. Fix the site first, or repeat with health_check false. Nothing was changed.',
+				array( 'status' => 409, 'checks' => $pre['checks'] )
+			);
+		}
+		if ( 'unknown' === $pre['state'] && 'smart' === BT_MCP_Capabilities::mode() ) {
+			return new WP_Error(
+				'bt_mcp_snippet_site_unknown',
+				'The site check could not run before this snippet was switched on, so nothing was changed.',
 				array( 'status' => 409, 'checks' => $pre['checks'] )
 			);
 		}
@@ -1284,6 +1292,7 @@ function bt_mcp_handle_wp_activate_snippet( $args ) {
 		'health'       => 'skipped',
 	);
 	if ( ! $health ) {
+		$out['health_note'] = 'The site check was not run for this activation.';
 		return $out;
 	}
 

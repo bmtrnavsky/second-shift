@@ -59,9 +59,10 @@ function card1_park() {
 	ok( ! function_exists( 'bt_mcp_handle_wp_activate_snippet' ), 'no tool files loaded before parking' );
 	ok( ! class_exists( 'BT_MCP_Snippets_Adapter' ), 'snippets adapter not loaded before parking' );
 
-	// Snippet activation: PHP always waits for the owner. The secret literal
-	// is masked in the stored state, so the stale check must hash the real target.
-	$GLOBALS['cs_table'][1]['code'] = "\$password = 'first-placeholder';\nadd_filter( 'sanitize_file_name', 'strtolower' );";
+	// Snippet activation: a snippet the scan stops waits for the owner. The
+	// secret literal is masked in the stored state, so the stale check must
+	// hash the real target.
+	$GLOBALS['cs_table'][1]['code'] = "\$password = 'first-placeholder';\nwp_mail( 'customer@example.test', 'Hi', 'Body' );\nadd_filter( 'sanitize_file_name', 'strtolower' );";
 	$r = run( 'wp_activate_snippet', array( 'id' => 1, 'dry_run' => false ) );
 	code( $r, 'bt_mcp_approval_pending', 'snippet activation parks' );
 	eq( $r->get_error_data()['status'], 202, 'snippet park is 202' );

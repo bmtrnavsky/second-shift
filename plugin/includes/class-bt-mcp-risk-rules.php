@@ -201,11 +201,7 @@ class BT_MCP_Risk {
 	/**
 	 * Requires-interaction tools: these park in every mode, YOLO included,
 	 * with no standing approval and no do-not-ask-again. Each call needs a
-	 * fresh single-use owner approval.
-	 *
-	 * - wp_delete_user: every acting call (user deletion has no undo).
-	 * - wp_activate_snippet: PHP scope only; other scopes keep their verdict.
-	 *   It stays on this list until the snippet scan decides it in YOLO.
+	 * fresh single-use owner approval. User deletion is the only tool here.
 	 *
 	 * @param string $tool Tool name.
 	 * @param array  $args Validated arguments.
@@ -213,33 +209,7 @@ class BT_MCP_Risk {
 	 */
 	public static function requires_interaction( $tool, $args ) {
 		$catalog = function_exists( 'bt_mcp_get_tool_catalog' ) ? bt_mcp_get_tool_catalog() : array();
-		if ( empty( $catalog[ $tool ]['requires_interaction'] ) ) {
-			return false;
-		}
-		$args = is_array( $args ) ? $args : array();
-		if ( 'wp_activate_snippet' === $tool ) {
-			return self::snippet_is_php( $args );
-		}
-		return true;
-	}
-
-	/**
-	 * Whether activating a snippet runs PHP. Mirrors the scope lookup in
-	 * rule_b6: a missing snippet or an unavailable provider is not PHP (the
-	 * handler refuses those without acting).
-	 *
-	 * @param array $args Validated arguments.
-	 * @return bool
-	 */
-	private static function snippet_is_php( $args ) {
-		if ( ! class_exists( 'BT_MCP_Snippets_Adapter' ) || '' !== BT_MCP_Snippets_Adapter::unavailable_reason() ) {
-			return false;
-		}
-		$snippet = BT_MCP_Snippets_Adapter::find( isset( $args['id'] ) ? (int) $args['id'] : 0 );
-		if ( ! is_object( $snippet ) || ! isset( $snippet->scope ) ) {
-			return false;
-		}
-		return 'php' === BT_MCP_Snippets_Adapter::type_for_scope( (string) $snippet->scope );
+		return ! empty( $catalog[ $tool ]['requires_interaction'] );
 	}
 
 	/**
@@ -535,7 +505,7 @@ class BT_MCP_Risk {
 		if ( 'H3' === $stop ) {
 			return self::park( 'H3', 'A scheduled job whose name looks like it moves money waits for the owner in every mode.', true );
 		}
-		if ( 'H4' === $stop ) {
+		if ( 'H4' === $stop && ! ( class_exists( 'BT_MCP_Mail_File_Switches' ) && BT_MCP_Mail_File_Switches::is_on( 'customer_email' ) ) ) {
 			return self::park( 'H4', 'A scheduled job whose name looks like it sends email waits for the owner in every mode.', true );
 		}
 		if ( in_array( $hook, self::CRON_ALLOWLIST, true ) ) {
@@ -556,7 +526,7 @@ class BT_MCP_Risk {
 	 * @param string $hook Hook name.
 	 * @return string 'H3', 'H4' or ''.
 	 */
-	private static function hook_stop( $hook ) {
+	public static function hook_stop( $hook ) {
 		$words = self::hook_words( $hook );
 		if ( self::words_match( $words, self::MONEY_KEYWORDS ) ) {
 			return 'H3';
@@ -642,13 +612,14 @@ class BT_MCP_Risk {
 	 */
 	public static function snippet_functions() {
 		$groups = array(
-			'shell command'       => array( 'exec', 'system', 'shell_exec', 'passthru', 'proc_open', 'popen', 'pcntl_exec', 'pcntl_fork', 'proc_nice', 'proc_terminate', 'dl', 'putenv', 'mail', 'ini_set', 'ini_alter', 'set_include_path' ),
+			'shell command'       => array( 'exec', 'system', 'shell_exec', 'passthru', 'proc_open', 'popen', 'pcntl_exec', 'pcntl_fork', 'proc_nice', 'proc_terminate', 'dl', 'putenv', 'ini_set', 'ini_alter', 'set_include_path' ),
+			'sending email'       => array( 'mail', 'wp_mail' ),
 			'code execution'      => array( 'eval', 'assert', 'create_function', 'call_user_func', 'call_user_func_array', 'forward_static_call', 'forward_static_call_array', 'register_tick_function', 'extract', 'parse_str', 'unserialize', 'maybe_unserialize', 'constant', 'get_defined_vars', 'mb_ereg_replace', 'mb_eregi_replace', 'rest_do_request', 'rest_get_server' ),
 			'obfuscation'         => array( 'base64_decode', 'gzinflate', 'gzuncompress', 'gzdecode', 'str_rot13', 'convert_uudecode' ),
 			'file write'          => array( 'file_put_contents', 'fopen', 'fwrite', 'fputs', 'fputcsv', 'ftruncate', 'flock', 'tmpfile', 'tempnam', 'rename', 'copy', 'move_uploaded_file', 'mkdir', 'rmdir', 'chmod', 'chown', 'chgrp', 'touch', 'symlink', 'link', 'unlink', 'wp_delete_file', 'wp_upload_bits', 'insert_with_markers', 'save_mod_rewrite_rules', 'request_filesystem_credentials', 'wp_filesystem', 'wp_handle_upload', 'wp_handle_sideload', 'media_handle_sideload', 'download_url', 'unzip_file', 'copy_dir' ),
 			'file read'           => array( 'file_get_contents', 'file', 'readfile', 'fpassthru', 'fread', 'fgets', 'fgetc', 'fscanf', 'highlight_file', 'show_source', 'php_strip_whitespace', 'parse_ini_file', 'phpinfo', 'getenv', 'scandir', 'glob', 'opendir', 'readdir', 'dir' ),
 			'network'             => array( 'fsockopen', 'pfsockopen', 'stream_socket_client', 'stream_context_create', 'socket_create', 'socket_connect', 'get_headers', 'curl_exec', 'curl_multi_exec' ),
-			'option write'        => array( 'update_option', 'add_option', 'delete_option', 'update_site_option', 'add_site_option', 'delete_site_option', 'update_network_option', 'add_network_option', 'delete_network_option', 'wp_load_alloptions', 'wp_cache_set', 'wp_cache_replace', 'wp_cache_delete', 'wp_cache_flush', 'set_site_transient' ),
+			'option write'        => array( 'update_option', 'add_option', 'delete_option', 'update_site_option', 'add_site_option', 'delete_site_option', 'update_network_option', 'add_network_option', 'delete_network_option', 'wp_load_alloptions', 'wp_cache_set', 'wp_cache_replace', 'wp_cache_delete', 'wp_cache_flush', 'set_site_transient', 'set_transient', 'delete_transient', 'delete_site_transient' ),
 			'user or role write'  => array( 'wp_insert_user', 'wp_update_user', 'wp_create_user', 'wp_set_password', 'wp_set_auth_cookie', 'wp_set_current_user', 'wp_signon', 'grant_super_admin', 'revoke_super_admin', 'update_user_meta', 'add_user_meta', 'delete_user_meta', 'update_user_option', 'update_metadata', 'add_metadata', 'add_role', 'remove_role', 'set_role', 'add_cap', 'remove_cap', 'wp_generate_auth_cookie', 'wp_set_auth_cookie' ),
 			'plugin or theme'     => array( 'activate_plugin', 'activate_plugins', 'deactivate_plugins', 'delete_plugins', 'delete_theme', 'switch_theme', 'wp_update_plugins', 'wp_update_themes' ),
 		);
@@ -671,7 +642,7 @@ class BT_MCP_Risk {
 	 * @return string Regex.
 	 */
 	private static function snippet_hook_regex() {
-		return '/^(pre_)?(site_)?option_|^default_(site_)?option_|^pre_(site_)?option|^(pre_)?update_(site_)?option|^(add|delete|added|deleted|updated)_(site_)?option|alloptions|^pre_cache_alloptions|user_has_cap|map_meta_cap|role_has_cap|determine_current_user|authenticate|auth_cookie|^set_(logged_in_)?auth_cookie|rest_authentication_errors|rest_pre_dispatch|^wp_login|bt_?mcp|bt-mcp|yolo/i';
+		return '/^(pre_)?(site_)?option_|^default_(site_)?option_|^pre_(site_)?option|^(pre_)?update_(site_)?option|^(add|delete|added|deleted|updated)_(site_)?option|alloptions|^pre_cache_alloptions|user_has_cap|map_meta_cap|role_has_cap|determine_current_user|authenticate|auth_cookie|^set_(logged_in_)?auth_cookie|rest_authentication_errors|rest_pre_dispatch|^wp_login|^pre_wp_mail$|^wp_mail|^phpmailer_|bt_?mcp|bt-mcp|yolo/i';
 	}
 
 	/**
@@ -714,7 +685,7 @@ class BT_MCP_Risk {
 			++$k;
 		}
 		if ( $k >= $n || ! in_array( $t[ $k ][1], array( '(', '[' ), true ) ) {
-			return array( 'computed callback' );
+			return array( array( 'label' => 'computed callback', 'detail' => '' ) );
 		}
 		$depth = 1;
 		$arrow = false;
@@ -758,16 +729,16 @@ class BT_MCP_Risk {
 				}
 				$cbn = strtolower( ltrim( trim( $joined ), '\\' ) );
 				if ( isset( $fns[ $cbn ] ) ) {
-					$hits[] = $fns[ $cbn ] . ' (as a callback)';
+					$hits[] = array( 'label' => $fns[ $cbn ] . ' (as a callback)', 'detail' => $cbn );
 				}
 				continue;
 			}
 			if ( T_STRING === $id && in_array( strtolower( $c ), array( 'null', 'true', 'false' ), true ) ) {
 				continue;
 			}
-			$hits[] = 'computed callback';
+			$hits[] = array( 'label' => 'computed callback', 'detail' => '' );
 		}
-		return array_values( array_unique( $hits ) );
+		return $hits;
 	}
 
 	/**
@@ -871,10 +842,11 @@ class BT_MCP_Risk {
 	 * variable variables, include/require, eval, backticks, dynamic or
 	 * dangerous hooks, dynamic define(), and string literals (joined across
 	 * '.' concatenation) that name a listed function or Second Shift's own
-	 * settings.
+	 * settings. Each finding carries the group label and, where the scan can
+	 * read it, the option name, class, hook or path that triggered it.
 	 *
 	 * @param array $raw token_get_all() output.
-	 * @return string[] Labels.
+	 * @return array<int,array{label:string,detail:string}>
 	 */
 	private static function scan_tokens( $raw ) {
 		$skip = array( T_WHITESPACE, T_COMMENT, T_DOC_COMMENT, T_OPEN_TAG, T_INLINE_HTML );
@@ -908,27 +880,28 @@ class BT_MCP_Risk {
 			$prev = $i > 0 ? $t[ $i - 1 ] : array( 0, '' );
 			$next = $i + 1 < $n ? $t[ $i + 1 ][1] : '';
 			if ( isset( $code_ops[ $id ] ) ) {
-				$hits[] = $code_ops[ $id ];
+				$inc    = in_array( $id, array( T_INCLUDE, T_INCLUDE_ONCE, T_REQUIRE, T_REQUIRE_ONCE ), true );
+				$hits[] = array( 'label' => $code_ops[ $id ], 'detail' => $inc ? (string) self::include_path_text( $t, $i + 1 ) : '' );
 				continue;
 			}
 			if ( '`' === $text && 0 === $id ) {
-				$hits[] = 'shell command';
+				$hits[] = array( 'label' => 'shell command', 'detail' => '' );
 				continue;
 			}
 			if ( '$' === $text && 0 === $id ) {
-				$hits[] = 'variable variable';
+				$hits[] = array( 'label' => 'variable variable', 'detail' => '' );
 				continue;
 			}
 			if ( T_NEW === $id && $i + 1 < $n && in_array( $t[ $i + 1 ][0], $names, true ) ) {
 				$chunks = explode( '\\', (string) $t[ $i + 1 ][1] );
 				$short  = strtolower( (string) end( $chunks ) );
 				if ( in_array( $short, self::snippet_dangerous_classes(), true ) ) {
-					$hits[] = 'dangerous class';
+					$hits[] = array( 'label' => 'dangerous class', 'detail' => $short );
 					continue;
 				}
 			}
 			if ( T_NEW === $id && $i + 1 < $n && ( T_VARIABLE === $t[ $i + 1 ][0] || '(' === $t[ $i + 1 ][1] ) ) {
-				$hits[] = 'dynamic class';
+				$hits[] = array( 'label' => 'dynamic class', 'detail' => '' );
 				continue;
 			}
 			if ( T_CONSTANT_ENCAPSED_STRING === $id ) {
@@ -940,13 +913,13 @@ class BT_MCP_Risk {
 				}
 				$name = strtolower( ltrim( trim( $joined ), '\\' ) );
 				if ( isset( $fns[ $name ] ) && ! in_array( $name, self::SNIPPET_PLAIN_WORDS, true ) ) {
-					$hits[] = $fns[ $name ] . ' (named as a string)';
+					$hits[] = array( 'label' => $fns[ $name ] . ' (named as a string)', 'detail' => $name );
 				}
 				if ( preg_match( '/bt_?mcp|bt-mcp|yolo_ack/i', $joined ) ) {
-					$hits[] = 'second shift settings';
+					$hits[] = array( 'label' => 'second shift settings', 'detail' => '' );
 				}
 				if ( $i + 1 < $n && '(' === $t[ $i + 1 ][1] ) {
-					$hits[] = 'dynamic call';
+					$hits[] = array( 'label' => 'dynamic call', 'detail' => '' );
 				}
 				continue;
 			}
@@ -954,11 +927,11 @@ class BT_MCP_Risk {
 				continue;
 			}
 			if ( T_VARIABLE === $id ) {
-				$hits[] = in_array( $prev[0], $members, true ) ? 'dynamic method call' : 'variable function call';
+				$hits[] = array( 'label' => in_array( $prev[0], $members, true ) ? 'dynamic method call' : 'variable function call', 'detail' => '' );
 				continue;
 			}
 			if ( 0 === $id && ( ')' === $text || ']' === $text || '}' === $text ) ) {
-				$hits[] = 'dynamic call';
+				$hits[] = array( 'label' => 'dynamic call', 'detail' => '' );
 				continue;
 			}
 			if ( ! in_array( $id, $names, true ) || in_array( $prev[0], $members, true ) ) {
@@ -967,19 +940,27 @@ class BT_MCP_Risk {
 			$parts = explode( '\\', strtolower( $text ) );
 			$name  = (string) end( $parts );
 			if ( isset( $fns[ $name ] ) ) {
-				$hits[] = $fns[ $name ];
+				$detail = '';
+				if ( 'option write' === $fns[ $name ] ) {
+					$detail = self::option_call_detail( $name, $t, $i );
+				} elseif ( 'sending email' === $fns[ $name ] ) {
+					$detail = $name;
+				}
+				$hits[] = array( 'label' => $fns[ $name ], 'detail' => $detail );
+			} elseif ( preg_match( '/^wp_delete_[a-z_]+$/', $name ) ) {
+				$hits[] = array( 'label' => 'wp_delete_*', 'detail' => $name );
 			}
 			$arg = $i + 2 < $n ? $t[ $i + 2 ] : array( 0, '' );
 			$lit = T_CONSTANT_ENCAPSED_STRING === $arg[0] && $i + 3 < $n && in_array( $t[ $i + 3 ][1], array( ',', ')' ), true );
 			if ( in_array( $name, array( 'add_filter', 'add_action', 'remove_filter', 'remove_action', 'remove_all_filters', 'remove_all_actions', 'apply_filters', 'do_action' ), true ) ) {
 				if ( ! $lit ) {
-					$hits[] = 'dynamic hook name';
+					$hits[] = array( 'label' => 'dynamic hook name', 'detail' => '' );
 				} elseif ( preg_match( self::snippet_hook_regex(), self::literal_text( $arg[1] ) ) ) {
-					$hits[] = 'option, login or capability hook';
+					$hits[] = array( 'label' => 'option, login or capability hook', 'detail' => self::literal_text( $arg[1] ) );
 				}
 			}
 			if ( 'define' === $name && ! $lit ) {
-				$hits[] = 'dynamic define';
+				$hits[] = array( 'label' => 'dynamic define', 'detail' => '' );
 			}
 			$cbs = self::snippet_callback_args();
 			if ( isset( $cbs[ $name ] ) ) {
@@ -992,12 +973,12 @@ class BT_MCP_Risk {
 					$str   = T_CONSTANT_ENCAPSED_STRING === $cb[0] && in_array( $after, array( ',', ')' ), true );
 					$named = T_STRING === $cb[0] && ( in_array( strtolower( $cb[1] ), array( 'null', 'true', 'false' ), true ) || '(' === $after );
 					if ( ! $fn && ! $arr && ! $str && ! $named ) {
-						$hits[] = 'computed callback';
+						$hits[] = array( 'label' => 'computed callback', 'detail' => '' );
 					}
 					if ( $str ) {
 						$cbn = strtolower( ltrim( self::literal_text( $cb[1] ), '\\' ) );
 						if ( isset( $fns[ $cbn ] ) ) {
-							$hits[] = $fns[ $cbn ] . ' (as a callback)';
+							$hits[] = array( 'label' => $fns[ $cbn ] . ' (as a callback)', 'detail' => $cbn );
 						}
 					}
 					if ( 'preg_replace_callback_array' === $name && $arr ) {
@@ -1009,6 +990,109 @@ class BT_MCP_Risk {
 			}
 		}
 		return $hits;
+	}
+
+	/**
+	 * Literal argument text of a call, or null when it is not fixed text
+	 * (variables, function calls, concatenation of non-literals).
+	 *
+	 * @param array $t   Tokens.
+	 * @param int   $i   Function name index.
+	 * @param int   $pos Argument position.
+	 * @return string|null
+	 */
+	private static function call_literal_arg( $t, $i, $pos ) {
+		$start = self::arg_start( $t, $i, $pos );
+		if ( $start < 0 ) {
+			return null;
+		}
+		$out = '';
+		$val = false;
+		$n   = count( $t );
+		for ( $k = $start; $k < $n; $k++ ) {
+			list( $id, $text ) = $t[ $k ];
+			if ( T_CONSTANT_ENCAPSED_STRING === $id ) {
+				$out .= self::literal_text( $text );
+				$val  = true;
+				continue;
+			}
+			if ( '.' === $text && 0 === $id ) {
+				continue;
+			}
+			if ( ',' === $text || ')' === $text ) {
+				break;
+			}
+			return null;
+		}
+		return $val ? $out : null;
+	}
+
+	/**
+	 * Option name detail for an option write, '*' for caches and transients,
+	 * or '' when the name cannot be read.
+	 *
+	 * @param string $name Function name.
+	 * @param array  $t    Tokens.
+	 * @param int    $i    Name index.
+	 * @return string
+	 */
+	private static function option_call_detail( $name, $t, $i ) {
+		$any = array( 'wp_load_alloptions', 'wp_cache_set', 'wp_cache_replace', 'wp_cache_delete', 'wp_cache_flush', 'set_site_transient', 'set_transient', 'delete_transient', 'delete_site_transient' );
+		if ( in_array( $name, $any, true ) ) {
+			return '*';
+		}
+		$pos = in_array( $name, array( 'update_network_option', 'add_network_option', 'delete_network_option' ), true ) ? 1 : 0;
+		$arg = self::call_literal_arg( $t, $i, $pos );
+		return null === $arg ? '' : $arg;
+	}
+
+	/**
+	 * Fixed path of an include/require expression, or null when the path
+	 * depends on a variable or other expression.
+	 *
+	 * @param array $t     Tokens.
+	 * @param int   $start First token after include/require.
+	 * @return string|null
+	 */
+	private static function include_path_text( $t, $start ) {
+		$out  = '';
+		$val  = false;
+		$n    = count( $t );
+		$open = true;
+		for ( $k = $start; $k < $n; $k++ ) {
+			list( $id, $text ) = $t[ $k ];
+			if ( ';' === $text || T_CLOSE_TAG === $id ) {
+				break;
+			}
+			if ( $open && '(' === $text ) {
+				continue;
+			}
+			$open = false;
+			if ( T_CONSTANT_ENCAPSED_STRING === $id ) {
+				$out .= self::literal_text( $text );
+				$val  = true;
+				continue;
+			}
+			if ( T_STRING === $id ) {
+				$up = strtoupper( $text );
+				if ( 'ABSPATH' === $up ) {
+					$out .= defined( 'ABSPATH' ) ? ABSPATH : '';
+					$val  = true;
+					continue;
+				}
+				if ( 'WPINC' === $up ) {
+					$out .= defined( 'WPINC' ) ? WPINC : '';
+					$val  = true;
+					continue;
+				}
+				return null;
+			}
+			if ( '.' === $text || ( ')' === $text && 0 === $id ) ) {
+				continue;
+			}
+			return null;
+		}
+		return $val ? $out : null;
 	}
 
 	/**
@@ -1024,17 +1108,38 @@ class BT_MCP_Risk {
 	 * @return string[]|null
 	 */
 	public static function scan_snippet( $code, $type = 'php' ) {
-		$code = (string) $code;
-		$type = in_array( $type, array( 'php', 'html', 'js', 'css' ), true ) ? $type : 'php';
-		$hits = array();
-		$inline = '';
+		$findings = self::scan_snippet_findings( $code, $type );
+		if ( null === $findings ) {
+			return null;
+		}
+		$labels = array();
+		foreach ( $findings as $finding ) {
+			$labels[] = $finding['label'];
+		}
+		return array_values( array_unique( $labels ) );
+	}
+
+	/**
+	 * Static scan findings: one entry with label and readable detail per
+	 * hit. Labels match scan_snippet(); details name the option, table,
+	 * class, hook or path where the scan can read it.
+	 *
+	 * @param string $code Code.
+	 * @param string $type php, html, js or css.
+	 * @return array<int,array{label:string,detail:string}>|null
+	 */
+	public static function scan_snippet_findings( $code, $type = 'php' ) {
+		$code   = (string) $code;
+		$type   = in_array( $type, array( 'php', 'html', 'js', 'css' ), true ) ? $type : 'php';
+		$findings = array();
+		$inline   = '';
 		if ( 'php' === $type || 'html' === $type ) {
 			try {
 				$raw = token_get_all( ( 'php' === $type ? "<?php\n" : '' ) . $code, TOKEN_PARSE );
 			} catch ( Throwable $e ) {
 				return null;
 			}
-			$hits = self::scan_tokens( $raw );
+			$findings = self::scan_tokens( $raw );
 			if ( 'php' === $type ) {
 				foreach ( $raw as $tok ) {
 					if ( is_array( $tok ) && T_INLINE_HTML === $tok[0] ) {
@@ -1082,7 +1187,7 @@ class BT_MCP_Risk {
 					return null;
 				}
 				if ( $m ) {
-					$hits[] = $label;
+					$findings[] = self::pattern_finding( $label, $norm );
 				}
 			}
 		}
@@ -1104,7 +1209,7 @@ class BT_MCP_Risk {
 						return null;
 					}
 					if ( $m ) {
-						$hits[] = $label;
+						$findings[] = array( 'label' => $label, 'detail' => '' );
 					}
 				}
 			}
@@ -1120,7 +1225,7 @@ class BT_MCP_Risk {
 							$host = strtolower( $h[1] );
 						}
 						if ( '' === $host || $host !== $site ) {
-							$hits[] = 'remote call to a non-site host';
+							$findings[] = array( 'label' => 'remote call to a non-site host', 'detail' => $host );
 							break;
 						}
 					}
@@ -1148,14 +1253,220 @@ class BT_MCP_Risk {
 				if ( preg_match_all( $res[ $res_type ], $subject, $m ) ) {
 					foreach ( $m[1] as $host ) {
 						if ( strtolower( $host ) !== $site ) {
-							$hits[] = 'off-site resource';
+							$findings[] = array( 'label' => 'off-site resource', 'detail' => (string) $host );
 							break;
 						}
 					}
 				}
 			}
 		}
-		return array_values( array_unique( $hits ) );
+		$mail_host = self::mail_host_in_text( $norm );
+		if ( '' !== $mail_host && self::has_network_finding( $findings ) ) {
+			$findings[] = array( 'label' => 'sending email', 'detail' => $mail_host );
+		}
+		return $findings;
+	}
+
+	/**
+	 * Pattern finding with its detail where one can be read.
+	 *
+	 * @param string $label   Pattern label.
+	 * @param string $subject Normalised subject.
+	 * @return array{label:string,detail:string}
+	 */
+	private static function pattern_finding( $label, $subject ) {
+		$detail = '';
+		if ( 'wp_delete_*' === $label ) {
+			$names = array();
+			if ( preg_match_all( '/\b(wp_delete_[a-z_]+)\s*\(/i', $subject, $m ) ) {
+				$names = array_unique( array_map( 'strtolower', $m[1] ) );
+			}
+			$detail = implode( ',', $names );
+		} elseif ( 'dangerous class' === $label ) {
+			$names = array();
+			if ( preg_match_all( '/\bnew\s+([A-Za-z_\\\\][A-Za-z0-9_\\\\]*)\s*\(/i', $subject, $m ) ) {
+				foreach ( $m[1] as $name ) {
+					$chunks = explode( '\\', strtolower( $name ) );
+					$short  = (string) end( $chunks );
+					if ( in_array( $short, self::snippet_dangerous_classes(), true ) ) {
+						$names[] = $short;
+					}
+				}
+			}
+			$detail = implode( ',', array_unique( $names ) );
+		} elseif ( 'wpdb destructive query' === $label ) {
+			$tables = self::db_tables( $subject );
+			$detail = null === $tables ? '' : implode( ',', $tables );
+		}
+		return array( 'label' => $label, 'detail' => (string) $detail );
+	}
+
+	/**
+	 * Table names a snippet's database access names, or null when a table
+	 * cannot be read.
+	 *
+	 * @param string $subject Normalised subject.
+	 * @return string[]|null
+	 */
+	private static function db_tables( $subject ) {
+		$tables = array();
+		$w      = '(?:\$wpdb|\$GLOBALS\s*\[\s*[\'"]wpdb[\'"]\s*\])';
+		$table_calls = preg_match_all( '/' . $w . '\s*->\s*(?:delete|insert|update|replace)\s*\(/i', $subject );
+		$named_calls = 0;
+		if ( preg_match_all( '/' . $w . '\s*->\s*(?:delete|insert|update|replace)\s*\(\s*(' . $w . '\s*->\s*[A-Za-z_]+|\'[^\']*\')/i', $subject, $m ) ) {
+			foreach ( $m[1] as $token ) {
+				$name = self::table_name_from_token( $token );
+				if ( null === $name ) {
+					return null;
+				}
+				$tables[] = $name;
+				$named_calls++;
+			}
+		}
+		if ( $named_calls < (int) $table_calls ) {
+			return null;
+		}
+		$query_calls = preg_match_all( '/' . $w . '\s*->\s*query\s*\(/i', $subject );
+		$read_calls  = 0;
+		if ( preg_match_all( '/' . $w . '\s*->\s*query\s*\(\s*(?:\'((?:[^\'\\\\]|\\\\.)*)\'|"((?:[^"\\\\]|\\\\.)*)")/i', $subject, $m, PREG_SET_ORDER ) ) {
+			foreach ( $m as $hit ) {
+				$sql   = isset( $hit[1] ) && '' !== $hit[1] ? $hit[1] : ( isset( $hit[2] ) ? $hit[2] : '' );
+				$names = self::sql_tables( stripcslashes( $sql ) );
+				if ( null === $names ) {
+					return null;
+				}
+				$tables = array_merge( $tables, $names );
+				$read_calls++;
+			}
+		}
+		if ( $read_calls < (int) $query_calls ) {
+			return null;
+		}
+		$raw = self::sql_tables_from_text( $subject );
+		if ( null !== $raw ) {
+			$tables = array_merge( $tables, $raw );
+		}
+		return $tables ? array_values( array_unique( $tables ) ) : null;
+	}
+
+	/**
+	 * Table name from a wpdb property or quoted literal.
+	 *
+	 * @param string $token Token.
+	 * @return string|null
+	 */
+	private static function table_name_from_token( $token ) {
+		$token = trim( (string) $token );
+		if ( preg_match( '/^(?:\$wpdb|\$GLOBALS\s*\[\s*[\'"]wpdb[\'"]\s*\])\s*->\s*([A-Za-z_]+)$/i', $token, $m ) ) {
+			return strtolower( $m[1] );
+		}
+		$token = trim( $token, "'\"" );
+		if ( '' === $token || preg_match( '/[${}\s]/', $token ) ) {
+			return null;
+		}
+		return strtolower( str_replace( '`', '', $token ) );
+	}
+
+	/**
+	 * Tables named by SQL text, or null when the SQL names none.
+	 *
+	 * @param string $sql SQL.
+	 * @return string[]|null
+	 */
+	private static function sql_tables( $sql ) {
+		$sql = str_replace( array( '`', '"' ), '', (string) $sql );
+		if ( ! preg_match_all( '/\b(?:FROM|INTO|UPDATE|JOIN|TABLE)\s+(?:IF\s+EXISTS\s+)?([A-Za-z0-9_$.\-{}]+)/i', $sql, $m ) ) {
+			return null;
+		}
+		$out = array();
+		foreach ( $m[1] as $table ) {
+			if ( preg_match( '/\{\$wpdb->(?:base_)?prefix\}([A-Za-z0-9_]+)/i', $table, $pre ) ) {
+				$out[] = strtolower( $pre[1] );
+				continue;
+			}
+			if ( preg_match( '/\{\$wpdb->([a-z_]+)\}/i', $table, $pre ) ) {
+				if ( 'prefix' === strtolower( $pre[1] ) || 'base_prefix' === strtolower( $pre[1] ) ) {
+					return null;
+				}
+				$out[] = strtolower( $pre[1] );
+				continue;
+			}
+			if ( false !== strpos( $table, '$' ) || false !== strpos( $table, '{' ) ) {
+				return null;
+			}
+			$out[] = strtolower( trim( $table, '.' ) );
+		}
+		return $out ? array_values( array_unique( $out ) ) : null;
+	}
+
+	/**
+	 * Raw SQL table names found anywhere in a subject.
+	 *
+	 * @param string $subject Subject.
+	 * @return string[]|null
+	 */
+	private static function sql_tables_from_text( $subject ) {
+		if ( ! preg_match_all( '/\b(?:DROP|TRUNCATE|ALTER)\s+TABLE\s+(?:IF\s+EXISTS\s+)?([A-Za-z0-9_$.\-{}]+)/i', $subject, $m ) ) {
+			return null;
+		}
+		return self::sql_tables( 'TABLE ' . implode( ' TABLE ', $m[1] ) );
+	}
+
+	/**
+	 * Whether the findings include a call that reaches the network.
+	 *
+	 * @param array $findings Findings.
+	 * @return bool
+	 */
+	private static function has_network_finding( $findings ) {
+		$labels = array( 'network', 'remote call to a non-site host', 'network request', 'off-site resource' );
+		foreach ( $findings as $finding ) {
+			if ( in_array( $finding['label'], $labels, true ) ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Known mail service host found in text, or ''.
+	 *
+	 * @param string $text Text.
+	 * @return string
+	 */
+	private static function mail_host_in_text( $text ) {
+		if ( ! preg_match_all( '/[A-Za-z0-9][A-Za-z0-9.\-]*\.[A-Za-z]{2,}/', (string) $text, $m ) ) {
+			return '';
+		}
+		foreach ( $m[0] as $host ) {
+			if ( self::is_mail_host( $host ) ) {
+				return strtolower( $host );
+			}
+		}
+		return '';
+	}
+
+	/**
+	 * Whether a host is a known mail service.
+	 *
+	 * @param string $host Host.
+	 * @return bool
+	 */
+	public static function is_mail_host( $host ) {
+		$host = strtolower( trim( (string) $host ) );
+		if ( '' === $host ) {
+			return false;
+		}
+		$domains = array( 'sendgrid.net', 'sendgrid.com', 'mailgun.org', 'mailgun.net', 'postmarkapp.com', 'brevo.com', 'sendinblue.com', 'mailchimp.com', 'mandrillapp.com', 'sparkpost.com', 'sparkpostmail.com', 'resend.com' );
+		foreach ( $domains as $domain ) {
+			if ( $host === $domain || substr( $host, -strlen( '.' . $domain ) ) === '.' . $domain ) {
+				return true;
+			}
+		}
+		if ( preg_match( '/(^|\.)email(-smtp)?\.[a-z0-9-]+\.amazonaws\.com$/', $host ) || 'email.amazonaws.com' === $host ) {
+			return true;
+		}
+		return false;
 	}
 
 	/**
@@ -1170,7 +1481,7 @@ class BT_MCP_Risk {
 			'network request'         => '/\b(fetch|XMLHttpRequest|sendBeacon|WebSocket|EventSource|importScripts|RTCPeerConnection)\b|\$\s*\.\s*(ajax|post|get|getJSON|getScript|load)\s*\(|\bjQuery\s*\.\s*(ajax|post|get|getJSON|getScript)\s*\(|\.\s*load\s*\(\s*[\'"`]|\bwp\s*\.\s*(apiFetch|ajax)\b|\bimport\s*\(|\bnew\s+Image\b|\.\s*src\s*=|\blocation(\.href)?\s*=|\bwindow\s*\.\s*open\s*\(|\.\s*submit\s*\(/i',
 			'script execution'        => '/\beval\s*\(|(?-i:\bFunction\s*\()|\bnew\s+Function\b|\bset(Timeout|Interval)\s*\(\s*[\'"`]|\bdocument\s*\.\s*write|\binnerHTML\b|\bouterHTML\b|insertAdjacentHTML|createElement\s*\(\s*[\'"`](script|iframe|form|object|embed)|createContextualFragment|\bjavascript\s*:/i',
 			'cookie or storage'       => '/document\s*\.\s*cookie|localStorage|sessionStorage|indexedDB|navigator\s*\.\s*credentials|\bcookieStore\b/i',
-			'admin or REST endpoint'  => '/admin-ajax|admin-post|options(-general)?\.php|wp-admin|wp-json|rest_route|_wpnonce|wpApiSettings|X-WP-Nonce|wp-login/i',
+			'admin or REST endpoint'  => '/admin-ajax|admin-post|options(-general)?\.php|wp-admin|wp-json|rest_route|_wpnonce|wpApiSettings|X-WP-Nonce|wp-login|\bwp\s*\.\s*(apiFetch|ajax)\b/i',
 		);
 		$css = array(
 			'script-capable css'      => '/expression\s*\(|behavior\s*:|-moz-binding|javascript\s*:|vbscript\s*:/i',
@@ -1190,6 +1501,7 @@ class BT_MCP_Risk {
 		}
 		return $html + $css + array(
 			'script execution'       => $js['script execution'],
+			'network request'        => $js['network request'],
 			'admin or REST endpoint' => $js['admin or REST endpoint'],
 		);
 	}
@@ -1209,6 +1521,10 @@ class BT_MCP_Risk {
 			// The handler refuses with snippets_unavailable; nothing can run.
 			return self::run( 'B6', 'Code Snippets unavailable; the handler refuses.' );
 		}
+		$health = ! array_key_exists( 'health_check', $args ) || self::truthy( $args['health_check'] );
+		if ( ! $health ) {
+			return self::park( 'B6', 'health_check false is not allowed: a snippet activation keeps the site check on.', true );
+		}
 		$raw     = isset( $args['id'] ) ? $args['id'] : null;
 		$id      = is_int( $raw ) ? $raw : ( is_string( $raw ) && ctype_digit( trim( $raw ) ) ? (int) trim( $raw ) : 0 );
 		$snippet = $id > 0 ? BT_MCP_Snippets_Adapter::find( $id ) : null;
@@ -1222,12 +1538,26 @@ class BT_MCP_Risk {
 		$label = in_array( $type, array( 'php', 'html', 'js', 'css' ), true ) ? strtoupper( $type ) : 'PHP';
 		$hits  = self::scan_snippet( (string) $snippet->code, $type );
 		if ( null === $hits ) {
-			return self::park( 'B6', 'The ' . $label . ' snippet scan could not parse the code.' );
+			return self::park( 'B6', 'The ' . $label . ' snippet scan could not parse the code.', true );
+		}
+		$mode = BT_MCP_Capabilities::mode();
+		if ( 'yolo' === $mode ) {
+			if ( class_exists( 'BT_MCP_Snippet_Check' ) ) {
+				$decision = BT_MCP_Snippet_Check::yolo_decision( (string) $snippet->code, $type );
+				if ( ! $decision['allowed'] ) {
+					return self::park( 'B6', $decision['reason'], true );
+				}
+				return self::run( 'B6', 'The ' . $label . ' snippet is allowed in YOLO.' );
+			}
+			if ( $hits ) {
+				return self::park( 'B6', $label . ' snippet uses: ' . implode( ', ', $hits ) . '.', true );
+			}
+			return self::run( 'B6', 'Clean ' . $label . ' snippet in YOLO.' );
 		}
 		if ( $hits ) {
-			return self::park( 'B6', $label . ' snippet uses: ' . implode( ', ', $hits ) . '.' );
+			return self::park( 'B6', $label . ' snippet uses: ' . implode( ', ', $hits ) . '.', true );
 		}
-		return self::run( 'B6', 'Clean ' . $label . ' snippet (health check stays on).' );
+		return self::run( 'B6', 'Clean ' . $label . ' snippet.' );
 	}
 
 	/**

@@ -43,6 +43,16 @@ Lazy loading by design: the catalog (names, descriptions, caps) is a lightweight
 
 Settings → Second Shift MCP shows the latest 20 rows; the full `wp_bt_mcp_audit` table retains 90 days.
 
+= What does the snippet check not catch? =
+
+The snippet check reads code; it does not run it. A determined author can hide
+behavior from the scan, so it is a strong filter, not a wall. Email sent
+through a plugin's own service (not wp_mail()), email queued for a later cron
+run, and a snippet that posts to an unknown email service are not held. A
+snippet that posts to a known mail service waits while the snippet email
+switch is off. If a plugin replaces wp_mail() itself, the settings
+screen and YOLO opt-in show a warning because the hold cannot see that mail.
+
 == Privacy ==
 
 Second Shift MCP phones home to nothing. Tool calls run on your own server; the audit

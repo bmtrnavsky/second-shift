@@ -29,7 +29,7 @@ function get_current_user_id() { return $GLOBALS['uid']; }
 function is_user_logged_in() { return $GLOBALS['logged']; }
 class BT_MCP_Audit { static function create_table() {} static function log($t,$a,$r,$d='') { $GLOBALS['audit'][] = array($t,$r,$d); return 1; } }
 class BT_MCP_Undo { static function create_table() { $GLOBALS['tables_made'][] = 'undo'; } }
-class BT_MCP_Queue { public static $scope = true; static function create_table() { $GLOBALS['tables_made'][] = 'pending'; } static function has_scope_column() { return self::$scope; } }
+class BT_MCP_Queue { public static $scope = true; public static $type = true; static function create_table() { $GLOBALS['tables_made'][] = 'pending'; } static function has_scope_column() { return self::$scope; } static function has_type_column() { return self::$type; } }
 class BT_MCP_Presets { static function create_table() { $GLOBALS['tables_made'][] = 'tokens'; } static function migrate_existing() { $GLOBALS['migrated'][] = true; return array('migrated' => false, 'reason' => 'stub'); } }
 class BT_MCP_Capabilities { static function yolo_acked() { $a = get_option('bt_mcp_yolo_ack', false); return is_array($a) && !empty($a['user_id']) && !empty($a['time']); } }
 function get_transient($k) { return $GLOBALS['transients'][$k] ?? false; }
@@ -79,7 +79,7 @@ $GLOBALS['tables_made'] = array();
 $GLOBALS['opts'] = array('bt_mcp_mode' => 'yolo'); $GLOBALS['uid'] = 0; $GLOBALS['audit'] = array();
 bt_mcp_activate();
 ok('smart' === $GLOBALS['opts']['bt_mcp_mode'], 'stored yolo with no ack migrates to smart');
-ok('6' === $GLOBALS['opts']['bt_mcp_db_version'], 'db_version bumped to 6 (pending queue keeps credential scope)');
+ok('7' === $GLOBALS['opts']['bt_mcp_db_version'], 'db_version bumped to 7 (pending queue keeps credential scope and row type)');
 ok(array('undo','pending','tokens') === $GLOBALS['tables_made'], 'activation creates the undo, pending and tokens tables');
 ok(!empty($GLOBALS['audit']) && false !== strpos(end($GLOBALS['audit'])[2], 'yolo->smart'), 'migration is audited');
 $GLOBALS['opts'] = array('bt_mcp_mode' => 'yolo', 'bt_mcp_yolo_ack' => array('user_id' => 1, 'time' => 1700000000));
@@ -92,7 +92,7 @@ $GLOBALS['opts'] = array();
 bt_mcp_activate();
 ok(!array_key_exists('bt_mcp_mode', $GLOBALS['opts']), 'missing mode is left missing (resolves to smart at read time)');
 
-// --- Schema v6 only stamps when the pending queue scope column exists
+// --- Schema v7 only stamps when the pending queue scope and type columns exist
 $GLOBALS['opts'] = array('bt_mcp_db_version' => '5'); $GLOBALS['audit'] = array();
 BT_MCP_Queue::$scope = false;
 bt_mcp_activate();
@@ -101,7 +101,7 @@ ok(!empty($GLOBALS['audit']) && false !== strpos(end($GLOBALS['audit'])[2], 'upg
 BT_MCP_Queue::$scope = true;
 $GLOBALS['opts'] = array('bt_mcp_db_version' => '5');
 bt_mcp_activate();
-ok('6' === $GLOBALS['opts']['bt_mcp_db_version'], 'schema advances to 6 once the column exists');
+ok('7' === $GLOBALS['opts']['bt_mcp_db_version'], 'schema advances to 7 once the columns exist');
 
 echo 'RESULT passes=' . $GLOBALS['passes'] . ' fails=' . $GLOBALS['fails'] . "\\n";
 `;

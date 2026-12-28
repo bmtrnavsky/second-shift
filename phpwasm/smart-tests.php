@@ -499,7 +499,7 @@ function test_modes() {
 	smart_snip( 310, 'add_filter( "the_title", function ( $t ) { return $t; } );' );
 	smart_snip( 311, 'body { color: #222; }', 'site-css' );
 	eq( BT_MCP_Capabilities::parks( 'wp_activate_snippet', array( 'id' => 300, 'dry_run' => false ) )['rule'], 'B6', 'yolo keeps the B6 rule for a destructive PHP snippet' );
-	eq( BT_MCP_Capabilities::parks( 'wp_activate_snippet', array( 'id' => 310, 'dry_run' => false ) )['rule'], 'RI', 'yolo parks a clean PHP snippet under RI' );
+	ok( ! BT_MCP_Capabilities::needs_approval( 'wp_activate_snippet', array( 'id' => 310, 'dry_run' => false ) ), 'yolo runs a clean PHP snippet (L17)' );
 	ok( ! BT_MCP_Capabilities::needs_approval( 'wp_activate_snippet', array( 'id' => 311, 'dry_run' => false ) ), 'yolo still runs a clean CSS snippet' );
 	ok( ! BT_MCP_Capabilities::needs_approval( 'wp_activate_snippet', array( 'id' => 999, 'dry_run' => false ) ), 'yolo missing snippet: the handler refuses, no park' );
 }
@@ -517,35 +517,34 @@ function test_requires_interaction() {
 	ok( ! BT_MCP_Risk::requires_interaction( 'wp_update_litespeed_config', array( 'dry_run' => false ) ), 'RI: litespeed is no longer requires_interaction' );
 	ok( ! BT_MCP_Risk::requires_interaction( 'wp_update_rankmath_globals', array( 'dry_run' => false ) ), 'RI: rankmath globals is no longer requires_interaction' );
 	ok( ! BT_MCP_Risk::requires_interaction( 'wp_run_cron_event', array( 'hook' => 'wp_version_check' ) ), 'RI: unflagged tools stay unflagged' );
-	ok( ! BT_MCP_Risk::requires_interaction( 'wp_activate_snippet', array( 'id' => 999, 'dry_run' => false ) ), 'RI: missing snippet is not PHP' );
-	smart_snip( 400, 'add_filter( "the_title", function ( $t ) { return $t; } );' );
-	smart_snip( 401, 'body { color: #222; }', 'site-css' );
-	ok( BT_MCP_Risk::requires_interaction( 'wp_activate_snippet', array( 'id' => 400, 'dry_run' => false ) ), 'RI: PHP scope' );
-	ok( ! BT_MCP_Risk::requires_interaction( 'wp_activate_snippet', array( 'id' => 401, 'dry_run' => false ) ), 'RI: CSS scope keeps its verdict' );
-	$GLOBALS['snip_unavailable'] = 'plugin_inactive';
-	ok( ! BT_MCP_Risk::requires_interaction( 'wp_activate_snippet', array( 'id' => 400, 'dry_run' => false ) ), 'RI: inactive plugin is not PHP' );
-	$GLOBALS['snip_unavailable'] = '';
+	ok( ! BT_MCP_Risk::requires_interaction( 'wp_activate_snippet', array( 'id' => 999, 'dry_run' => false ) ), 'RI: snippets are no longer requires_interaction' );
 	$c = bt_mcp_get_tool_catalog();
-	foreach ( array( 'wp_delete_user', 'wp_activate_snippet' ) as $t ) {
-		ok( ! empty( $c[ $t ]['requires_interaction'] ), 'catalog flags ' . $t );
-	}
+	ok( ! empty( $c['wp_delete_user']['requires_interaction'] ), 'catalog flags wp_delete_user' );
+	ok( empty( $c['wp_activate_snippet']['requires_interaction'] ), 'catalog no longer flags wp_activate_snippet' );
 	foreach ( array( 'wp_restore_snapshot', 'wp_update_author_social', 'wp_update_litespeed_config', 'wp_update_rankmath_globals' ) as $t ) {
 		ok( empty( $c[ $t ]['requires_interaction'] ), 'catalog no longer flags ' . $t );
 	}
 
-	// A clean PHP activation parks under RI in every mode (the park
-	// happens before the handler, so the snippet is untouched).
+	// Snippet activation by mode: Safe asks every time (S0), Smart runs a
+	// clean PHP snippet (L17), and a snippet the scan stops parks under B6
+	// in every mode.
+	smart_reset();
+	smart_snip( 400, 'add_filter( "the_title", function ( $t ) { return $t; } );' );
+	smart_snip( 300, 'wp_delete_user( 2 );' );
 	foreach ( array( 'safe', 'smart', 'yolo' ) as $mode ) {
 		smart_reset();
 		smart_snip( 400, 'add_filter( "the_title", function ( $t ) { return $t; } );' );
+		smart_snip( 300, 'wp_delete_user( 2 );' );
 		set_mode( $mode );
-		$r = run( 'wp_activate_snippet', array( 'id' => 400, 'dry_run' => false ) );
-		code( $r, 'safe' === $mode ? 'bt_mcp_approval_required' : 'bt_mcp_approval_pending', $mode . ': clean PHP activation parks' );
+		$clean = BT_MCP_Capabilities::parks( 'wp_activate_snippet', array( 'id' => 400, 'dry_run' => false ) );
+		eq( false === $clean ? false : $clean['rule'], 'safe' === $mode ? 'S0' : false, $mode . ': clean PHP snippet verdict' );
+		$r = run( 'wp_activate_snippet', array( 'id' => 300, 'dry_run' => false ) );
+		code( $r, 'safe' === $mode ? 'bt_mcp_approval_required' : 'bt_mcp_approval_pending', $mode . ': destructive snippet parks' );
 		$d = is_wp_error( $r ) ? $r->get_error_data() : array();
-		eq( isset( $d['rule'] ) ? $d['rule'] : null, 'RI', $mode . ': parked under RI' );
+		eq( isset( $d['rule'] ) ? $d['rule'] : null, 'B6', $mode . ': parked under B6' );
 		eq( isset( $d['mode'] ) ? $d['mode'] : null, $mode, $mode . ': error carries the mode' );
 		ok( ! array_key_exists( 'approval_token', $d ), $mode . ': no token in the payload' );
-		eq( $GLOBALS['snips'][400]->active, 0, $mode . ': snippet untouched while parked' );
+		eq( $GLOBALS['snips'][300]->active, 0, $mode . ': snippet untouched while parked' );
 	}
 
 	// YOLO user deletion: parks, repeat parks again (no do-not-ask-again),
@@ -1644,7 +1643,7 @@ function test_no_self_approve() {
 	preg_match_all( '/BT_MCP_Queue::(\w+)/', $reg, $m );
 	$calls = array_values( array_unique( $m[1] ) );
 	sort( $calls );
-	eq( $calls, array( 'approval_fresh', 'approved_open', 'available', 'binding', 'close_by_binding', 'executing', 'finish_open', 'park' ), 'registry queue calls are park/read/close only' );
+	eq( $calls, array( 'approval_fresh', 'approved_open', 'available', 'binding', 'close_by_binding', 'executing', 'finish_open', 'park', 'pending_rule' ), 'registry queue calls are park/read/close only' );
 	// finish_open is only reachable for a row the owner already approved.
 	ok( false !== strpos( $reg, "\$open && \$open['rule'] === \$park['rule']" ), 'finish_open only follows an owner-approved open row' );
 	// Handler map: no tool maps to the queue or approvals file.

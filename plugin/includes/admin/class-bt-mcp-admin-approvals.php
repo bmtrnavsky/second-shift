@@ -136,6 +136,9 @@ class BT_MCP_Admin_Approvals {
 		if ( 'approve' === $decision ) {
 			return BT_MCP_Queue::approve( $approval_id, $confirm_stale );
 		}
+		if ( 'send_email' === $decision ) {
+			return BT_MCP_Mail_Hold::send_held( $approval_id );
+		}
 		if ( 'sweep' === $decision ) {
 			return array( 'pending' => BT_MCP_Queue::reject_expired() );
 		}
@@ -213,6 +216,55 @@ class BT_MCP_Admin_Approvals {
 	}
 
 	/**
+	 * One held email card: recipient, subject and body as plain text, with
+	 * Send email and Decline.
+	 *
+	 * @param array       $row  Queue row.
+	 * @param array|null  $args Decrypted message.
+	 * @param true|WP_Error $can Whether the viewer may decide.
+	 */
+	private static function render_email_row( $row, $args, $can ) {
+		$to = '';
+		if ( is_array( $args ) ) {
+			$to = isset( $args['to'] ) ? ( is_array( $args['to'] ) ? implode( ', ', array_map( 'strval', $args['to'] ) ) : (string) $args['to'] ) : '';
+			$headers = isset( $args['headers'] ) ? $args['headers'] : array();
+			$copy    = class_exists( 'BT_MCP_Mail_Hold' ) ? BT_MCP_Mail_Hold::display_copy_headers( $headers ) : '';
+			if ( '' !== $copy ) {
+				$to .= ( '' !== $to ? "\n" : '' ) . $copy;
+			}
+		}
+		?>
+		<div class="card" style="max-width:none">
+			<h2><?php echo esc_html__( 'Held email', 'bt-mcp' ); ?> <small>(<?php echo esc_html( sprintf( __( 'rule %1$s, %2$s', 'bt-mcp' ), (string) $row['rule'], (string) $row['status'] ) ); ?>)</small></h2>
+			<p><?php echo esc_html( (string) $row['reason'] ); ?></p>
+			<p><?php echo esc_html( sprintf( __( 'Parked %1$s UTC · expires %2$s UTC', 'bt-mcp' ), (string) $row['created_at'], (string) $row['expires_at'] ) ); ?></p>
+			<?php if ( is_wp_error( $can ) ) : ?>
+				<p><strong><?php echo esc_html__( 'Only the designated admin can read this held email.', 'bt-mcp' ); ?></strong></p>
+			<?php elseif ( ! is_array( $args ) ) : ?>
+				<p><strong><?php echo esc_html__( 'The held email cannot be decrypted (key_rotated). Decline it.', 'bt-mcp' ); ?></strong></p>
+			<?php else : ?>
+				<p><strong><?php echo esc_html__( 'To:', 'bt-mcp' ); ?></strong><br /><code style="white-space:pre-wrap"><?php echo esc_html( $to ); ?></code></p>
+				<p><strong><?php echo esc_html__( 'Subject:', 'bt-mcp' ); ?></strong> <?php echo esc_html( isset( $args['subject'] ) ? (string) $args['subject'] : '' ); ?></p>
+				<p><strong><?php echo esc_html__( 'Body:', 'bt-mcp' ); ?></strong></p>
+				<pre style="white-space:pre-wrap"><?php echo esc_html( isset( $args['message'] ) ? (string) $args['message'] : '' ); ?></pre>
+				<?php if ( ! empty( $args['attachments'] ) ) : ?>
+					<p><strong><?php echo esc_html__( 'Attachments:', 'bt-mcp' ); ?></strong> <?php echo esc_html( implode( ', ', array_map( 'strval', (array) $args['attachments'] ) ) ); ?></p>
+				<?php endif; ?>
+			<?php endif; ?>
+			<?php if ( ! is_wp_error( $can ) ) : ?>
+			<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" style="display:inline">
+				<?php wp_nonce_field( self::ACTION ); ?>
+				<input type="hidden" name="action" value="<?php echo esc_attr( self::ACTION ); ?>" />
+				<input type="hidden" name="approval_id" value="<?php echo esc_attr( $row['approval_id'] ); ?>" />
+				<button class="button button-primary" name="decision" value="send_email"><?php echo esc_html__( 'Send email', 'bt-mcp' ); ?></button>
+				<button class="button" name="decision" value="reject"><?php echo esc_html__( 'Decline', 'bt-mcp' ); ?></button>
+			</form>
+			<?php endif; ?>
+		</div>
+		<?php
+	}
+
+	/**
 	 * The screen.
 	 */
 	public static function page() {
@@ -242,7 +294,12 @@ class BT_MCP_Admin_Approvals {
 			<?php if ( ! $rows ) : ?><p>Nothing is waiting.</p><?php endif; ?>
 			<?php foreach ( $rows as $row ) : ?>
 				<?php
-				$args    = BT_MCP_Queue::decrypt( $row['args_enc'] );
+				if ( isset( $row['type'] ) && 'email' === $row['type'] ) {
+					$args = is_wp_error( $can ) ? null : BT_MCP_Queue::decrypt( $row['args_enc'] );
+					self::render_email_row( $row, $args, $can );
+					continue;
+				}
+				$args = BT_MCP_Queue::decrypt( $row['args_enc'] );
 				$preview = null === $args ? null : BT_MCP_Undo::capture( $row['tool_name'], $args );
 				if ( is_array( $preview ) ) {
 					$preview_text = (string) wp_json_encode( $preview['state'], JSON_PRETTY_PRINT );

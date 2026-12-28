@@ -155,10 +155,13 @@ function bt_mcp_ability_keyword_category( $name, $label, $description ) {
 	if ( bt_mcp_ability_has_words( $tokens, array( 'refund', 'payment', 'payout', 'charge', 'invoice', 'subscription', 'gateway' ) ) ) {
 		return 'money';
 	}
+	if ( bt_mcp_ability_has_words( $tokens, array( 'php', 'snippet', 'script', 'eval' ) ) ) {
+		return 'code';
+	}
 	if ( bt_mcp_ability_has_words( $tokens, array( 'email', 'mail', 'send', 'campaign', 'notify', 'newsletter' ) ) ) {
 		return 'email';
 	}
-	if ( bt_mcp_ability_has_words( $tokens, array( 'php', 'snippet', 'script', 'code', 'eval' ) ) ) {
+	if ( bt_mcp_ability_has_words( $tokens, array( 'code' ) ) ) {
 		return 'code';
 	}
 	if ( bt_mcp_ability_has_words( $tokens, array( 'setting', 'option', 'configure' ) ) ) {
@@ -512,6 +515,12 @@ function bt_mcp_ability_decision( $ability, $args ) {
 	if ( bt_mcp_ability_touches_own_settings( $ability, $category, $args ) ) {
 		return $out( 'park', 'H2', 'Changing Second Shift\'s own settings waits for the owner in every mode, including YOLO. One approval covers this call only.', true );
 	}
+	if ( 'code' === $category && class_exists( 'BT_MCP_Snippet_Check' ) ) {
+		$stop = BT_MCP_Snippet_Check::ability_stop( $ability, $args );
+		if ( null !== $stop ) {
+			return $out( 'park', 'B6', $stop, true );
+		}
+	}
 	if ( 'ask' === $choice ) {
 		return $out( 'park', 'OA', 'The owner set this action to Ask, so it waits in every mode, including YOLO. One approval covers this call only.', true );
 	}
@@ -521,8 +530,12 @@ function bt_mcp_ability_decision( $ability, $args ) {
 	if ( 'money' === $category ) {
 		return $out( 'park', 'H3', 'Money actions wait for the owner in every mode, including YOLO. One approval covers this call only.', true );
 	}
-	if ( 'email' === $category ) {
+	$email_switch_on = class_exists( 'BT_MCP_Mail_File_Switches' ) && BT_MCP_Mail_File_Switches::is_on( 'customer_email' );
+	if ( 'email' === $category && ! $email_switch_on ) {
 		return $out( 'park', 'H4', 'Email actions wait for the owner in every mode, including YOLO. One approval covers this call only.', true );
+	}
+	if ( 'email' === $category && $email_switch_on ) {
+		return $out( 'run', bt_mcp_ability_risk_rule( $risk ), 'The customer email switch is on, so email actions run.' );
 	}
 	$action = bt_mcp_ability_default_action( $category, $risk, $mode );
 	$rule   = bt_mcp_ability_risk_rule( $risk );

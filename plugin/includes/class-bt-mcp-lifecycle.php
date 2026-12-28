@@ -70,6 +70,7 @@ class BT_MCP_Lifecycle {
 		'bt_mcp_abilities_bridge',
 		'bt_mcp_ability_policy',
 		'bt_mcp_ability_policy_lock',
+		'bt_mcp_extra_switches',
 		'bt_mcp_db_version',
 		'bt_mcp_snapshot_ledger',
 		'bt_mcp_snapshot_before_update',

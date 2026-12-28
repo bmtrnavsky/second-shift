@@ -92,8 +92,10 @@ function doing_action( $tag = null ) {
 	return in_array( $tag, $GLOBALS['stub_doing'], true );
 }
 
-function __( $text, $domain = 'default' ) {
-	return $text;
+if ( ! function_exists( '__' ) ) {
+	function __( $text, $domain = 'default' ) {
+		return $text;
+	}
 }
 
 function _n( $single, $plural, $number, $domain = 'default' ) {

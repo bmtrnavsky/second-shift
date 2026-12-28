@@ -10,6 +10,12 @@
 
 $GLOBALS['filters'] = array();
 
+if ( ! function_exists( '__' ) ) {
+	function __( $text, $domain = 'default' ) {
+		return $text;
+	}
+}
+
 if ( ! function_exists( 'wp_parse_url' ) ) {
 	function wp_parse_url( $url, $component = -1 ) {
 		return parse_url( (string) $url, $component );
@@ -20,8 +26,13 @@ function admin_url( $path = '' ) {
 	return 'https://example.test/wp-admin/' . ltrim( (string) $path, '/' );
 }
 
-function wp_mail( $to, $subject, $body ) {
-	$GLOBALS['mail'][] = array( 'to' => $to, 'subject' => $subject, 'body' => $body );
+function wp_mail( $to, $subject, $body, $headers = '', $attachments = array() ) {
+	$atts = array( 'to' => $to, 'subject' => $subject, 'message' => $body, 'headers' => $headers, 'attachments' => $attachments );
+	$pre  = apply_filters( 'pre_wp_mail', null, $atts );
+	if ( null !== $pre ) {
+		return $pre;
+	}
+	$GLOBALS['mail'][] = array( 'to' => $to, 'subject' => $subject, 'body' => $body, 'headers' => $headers, 'attachments' => $attachments );
 	return true;
 }
 
@@ -181,6 +192,9 @@ function smart_reset() {
 	$GLOBALS['mail']         = array();
 	$GLOBALS['seq']          = array();
 	$GLOBALS['throw_in_update_user'] = false;
+	if ( class_exists( 'BT_MCP_Mail_Hold' ) ) {
+		BT_MCP_Mail_Hold::reset();
+	}
 	unset( $GLOBALS['salt'] );
 	smart_full_provider( false );
 	$GLOBALS['roles']['site_boss']  = array( 'name' => 'Site boss', 'capabilities' => array( 'read' => true, 'manage_options' => true ) );

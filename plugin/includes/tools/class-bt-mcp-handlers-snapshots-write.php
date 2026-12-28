@@ -457,6 +457,7 @@ function bt_mcp_snapshot_kept_options() {
 		'bt_mcp_queue_expiry_hours',
 		'bt_mcp_abilities_bridge',
 		'bt_mcp_ability_policy',
+		'bt_mcp_extra_switches',
 		BT_MCP_SNAPSHOT_LEDGER_OPTION,
 		BT_MCP_SNAPSHOT_GATE_OPTION,
 	);

@@ -597,6 +597,10 @@ public static function search_tools( $args ) {
 	 * @return array
 	 */
 	private static function gating_decision( $name, $call_args, $verdict ) {
+		$health_refusal = self::health_check_refusal( $name, $call_args );
+		if ( is_wp_error( $health_refusal ) ) {
+			return self::refused_report( $health_refusal );
+		}
 		if ( 'wp_run_ability' === $name && function_exists( 'bt_mcp_abilities_blocked_error' ) ) {
 			$blocked = bt_mcp_abilities_blocked_error( $call_args );
 			if ( is_wp_error( $blocked ) ) {
@@ -654,6 +658,27 @@ public static function search_tools( $args ) {
 			$report['would_need_approval'] = $permitted && ! $approved && bt_mcp_abilities_preview_needs_approval( $call_args );
 		}
 		return $report;
+	}
+
+	/**
+	 * YOLO refuses a snippet activation that skips the site check.
+	 *
+	 * @param string $name Tool.
+	 * @param array  $args Call arguments.
+	 * @return true|WP_Error
+	 */
+	private static function health_check_refusal( $name, $args ) {
+		if ( 'yolo' !== BT_MCP_Capabilities::mode() || 'wp_activate_snippet' !== $name ) {
+			return true;
+		}
+		if ( ! is_array( $args ) || ! array_key_exists( 'health_check', $args ) || BT_MCP_Risk::truthy( $args['health_check'] ) ) {
+			return true;
+		}
+		return new WP_Error(
+			'bt_mcp_health_check_required',
+			'health_check false is not allowed in YOLO: a snippet activation keeps the site check on. Nothing was changed.',
+			array( 'status' => 409 )
+		);
 	}
 
 	/**
@@ -985,6 +1010,12 @@ public static function search_tools( $args ) {
 		$mode   = BT_MCP_Capabilities::mode();
 		$writes = ! empty( $catalog[ $name ]['writes'] );
 
+		$health_refusal = self::health_check_refusal( $name, $handler_args );
+		if ( is_wp_error( $health_refusal ) ) {
+			BT_MCP_Audit::log( $name, $tool_args, 'denied', $health_refusal->get_error_code() );
+			return self::with_mode( $health_refusal );
+		}
+
 		// Step 1 of the decision order: a blocked action is refused before
 		// the admin pin, preview, approval row or token can let it run.
 		if ( 'wp_run_ability' === $name && function_exists( 'bt_mcp_abilities_blocked_error' ) ) {
@@ -1029,10 +1060,11 @@ public static function search_tools( $args ) {
 			BT_MCP_Audit::log( $name, $tool_args, 'denied', 'bt_mcp_owner_blocked' );
 			return self::with_mode( $blocked );
 		}
-		$approval  = '';
-		$open_row  = null;
-		$accept_l1 = false;
-		$exec      = BT_MCP_Queue::executing();
+		$approval      = '';
+		$open_row      = null;
+		$accept_l1     = false;
+		$approved_rule = '';
+		$exec          = BT_MCP_Queue::executing();
 		if ( $exec && hash_equals( (string) $exec['binding'], BT_MCP_Queue::binding( $name, $handler_args ) ) ) {
 			// An approved queue row is re-running: only its own rule passes.
 			if ( false !== $park && ! self::rule_matches( $name, $park['rule'], $exec['rule'] ) ) {
@@ -1056,6 +1088,7 @@ public static function search_tools( $args ) {
 			if ( ! is_wp_error( $token_check ) ) {
 				$approval = $token_check;
 				if ( BT_MCP_Queue::available() ) {
+					$approved_rule = BT_MCP_Queue::pending_rule( $name, null !== $token_matched ? $token_matched : $handler_args );
 					$closed = BT_MCP_Queue::close_by_binding( $name, null !== $token_matched ? $token_matched : $handler_args );
 					if ( is_wp_error( $closed ) ) {
 						BT_MCP_Audit::log( $name, $tool_args, 'denied', $closed->get_error_code() );
@@ -1082,6 +1115,7 @@ public static function search_tools( $args ) {
 				return self::with_mode( $approval );
 			}
 			if ( BT_MCP_Queue::available() ) {
+				$approved_rule = BT_MCP_Queue::pending_rule( $name, null !== $token_matched ? $token_matched : $handler_args );
 				$closed = BT_MCP_Queue::close_by_binding( $name, null !== $token_matched ? $token_matched : $handler_args );
 				if ( is_wp_error( $closed ) ) {
 					// The target changed since parking: the token path gets
@@ -1124,6 +1158,14 @@ public static function search_tools( $args ) {
 
 		if ( false !== $park ) {
 			return self::park_call( $name, $handler_args, $park );
+		}
+
+		$accept_hc = ( $exec && 'HC' === $exec['rule'] ) || ( $open_row && 'HC' === $open_row['rule'] ) || 'HC' === $approved_rule;
+		if ( 'smart' === $mode && 'wp_activate_snippet' === $name && ! $accept_hc && ! BT_MCP_Risk::is_preview( $name, $handler_args ) ) {
+			$site_check = self::smart_site_check( $handler_args );
+			if ( false !== $site_check ) {
+				return self::park_call( $name, $handler_args, $site_check );
+			}
 		}
 
 		$fn = 'bt_mcp_handle_' . str_replace( '-', '_', sanitize_key( $name ) );
@@ -1181,8 +1223,16 @@ public static function search_tools( $args ) {
 			}
 		}
 
+		$hold_started = false;
+		if ( class_exists( 'BT_MCP_Mail_Hold' ) && ! BT_MCP_Risk::is_preview( $name, $handler_args ) ) {
+			BT_MCP_Mail_Hold::start( $name, $handler_args, self::mail_context( $name, $handler_args, $verdict, $exec, $open_row, $approval ) );
+			$hold_started = true;
+		}
 		try {
 			$call_args = $handler_args;
+			if ( $accept_hc && 'wp_activate_snippet' === $name ) {
+				$call_args['health_check'] = false;
+			}
 			if ( 'wp_run_ability' === $name ) {
 				// The bridge reports how the acting call would gate, so it sees the envelope flags the registry keeps out of bindings and allowlists.
 				foreach ( array( 'approval_token', 'untrusted_ack' ) as $key ) {
@@ -1193,9 +1243,16 @@ public static function search_tools( $args ) {
 			}
 			$result = call_user_func( $fn, $call_args );
 		} catch ( Throwable $e ) {
+			if ( $hold_started ) {
+				BT_MCP_Mail_Hold::finish();
+			}
 			self::release( $approval, $open_row );
 			self::close( $attempt_id, $name, $tool_args, 'error', 'exception:' . get_class( $e ) );
 			return self::with_mode( new WP_Error( 'bt_mcp_handler_exception', 'The tool failed unexpectedly; see the audit log.', array( 'status' => 500 ) ) );
+		}
+		$held_emails = $hold_started ? BT_MCP_Mail_Hold::finish() : 0;
+		if ( $held_emails > 0 && is_array( $result ) ) {
+			$result['held_emails'] = $held_emails;
 		}
 		$not_final = is_array( $result ) && isset( $result['approval_final'] ) && false === $result['approval_final'];
 		// A consumed token stays consumed, even when the call failed or was
@@ -1230,6 +1287,99 @@ public static function search_tools( $args ) {
 			$result = self::tag_untrusted( $result, $name, $sources );
 		}
 		return $result;
+	}
+
+	/**
+	 * Whether the Smart site check already ran and was not unknown for the
+	 * current call, so the handler need not probe again before activating.
+	 *
+	 * @var bool
+	 */
+	private static $site_check_passed = false;
+
+	/**
+	 * Whether this call's Smart site check already ran successfully.
+	 *
+	 * @return bool
+	 */
+	public static function site_check_passed() {
+		return self::$site_check_passed;
+	}
+
+	/**
+	 * Smart waits under rule HC when the site check cannot run before a
+	 * snippet activation. Returns the park verdict, or false to go on.
+	 *
+	 * @param array $args Handler arguments.
+	 * @return array|false
+	 */
+	private static function smart_site_check( $args ) {
+		self::$site_check_passed = false;
+		if ( ! class_exists( 'BT_MCP_Snippets_Adapter' ) || '' !== BT_MCP_Snippets_Adapter::unavailable_reason() ) {
+			return false;
+		}
+		if ( ! function_exists( 'bt_mcp_snippets_probe' ) ) {
+			return false;
+		}
+		if ( array_key_exists( 'health_check', $args ) && ! BT_MCP_Risk::truthy( $args['health_check'] ) ) {
+			return false;
+		}
+		$raw  = isset( $args['id'] ) ? $args['id'] : null;
+		$id   = is_int( $raw ) ? $raw : ( is_string( $raw ) && ctype_digit( trim( $raw ) ) ? (int) trim( $raw ) : 0 );
+		$snippet = $id > 0 ? BT_MCP_Snippets_Adapter::find( $id ) : null;
+		if ( ! $snippet || ! isset( $snippet->scope ) ) {
+			return false;
+		}
+		$scope = (string) $snippet->scope;
+		if ( ! in_array( BT_MCP_Snippets_Adapter::type_for_scope( $scope ), array( 'php', 'html', 'js', 'css' ), true ) ) {
+			return false;
+		}
+		$probe = bt_mcp_snippets_probe( $scope );
+		if ( 'ok' === $probe['state'] ) {
+			self::$site_check_passed = true;
+			return false;
+		}
+		if ( 'unknown' !== $probe['state'] ) {
+			// The site already fails; let the handler's pre-check refuse it.
+			return false;
+		}
+		return array(
+			'verdict' => 'park',
+			'rule'    => 'HC',
+			'reason'  => 'The site check could not run (the site could not be fetched from itself), so Smart waits before switching on a snippet.',
+		);
+	}
+
+	/**
+	 * Email hold context for one handler call: whether the call itself is
+	 * an email action and whether the owner's approval or Run covers it.
+	 *
+	 * @param string     $name      Tool.
+	 * @param array      $args      Handler arguments.
+	 * @param array      $verdict   Classifier verdict.
+	 * @param array|null $exec      Approved queue row being re-run.
+	 * @param array|null $open_row  Claimed approved row.
+	 * @param string     $approval  Approval token hash.
+	 * @return array
+	 */
+	private static function mail_context( $name, $args, $verdict, $exec, $open_row, $approval ) {
+		$category = isset( $verdict['action_category'] ) ? (string) $verdict['action_category'] : '';
+		if ( '' === $category && 'wp_run_ability' === $name && function_exists( 'bt_mcp_abilities_call_category' ) ) {
+			$category = (string) bt_mcp_abilities_call_category( $args );
+		}
+		$email_action = ( 'email' === $category );
+		if ( 'wp_run_cron_event' === $name ) {
+			$hook = isset( $args['hook'] ) && is_string( $args['hook'] ) ? $args['hook'] : '';
+			if ( 'H4' === BT_MCP_Risk::hook_stop( $hook ) ) {
+				$email_action = true;
+			}
+		}
+		$human     = null !== $exec || null !== $open_row || '' !== $approval;
+		$owner_run = isset( $verdict['owner_choice'] ) && 'run' === $verdict['owner_choice'];
+		return array(
+			'email_action' => $email_action,
+			'covered'      => $human || ( $email_action && $owner_run ),
+		);
 	}
 
 	/**
