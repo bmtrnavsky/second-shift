@@ -178,13 +178,21 @@ function bt_mcp_abilities_risk_is_destructive( $risk ) {
 }
 
 /**
- * Whether an acting call of this risk needs approval in this mode (section 6).
+ * Whether an acting call needs approval. With an ability given, the owner's
+ * Run / Ask / Block choice and the action category decide; without one, the
+ * content/read defaults for a risk class apply.
  *
- * @param string $mode safe, smart or yolo.
- * @param string $risk Risk.
+ * @param string      $mode    safe, smart or yolo.
+ * @param string      $risk    Risk.
+ * @param object|null $ability Ability when known.
+ * @param array       $args    Call arguments.
  * @return bool
  */
-function bt_mcp_abilities_needs_approval( $mode, $risk ) {
+function bt_mcp_abilities_needs_approval( $mode, $risk, $ability = null, $args = array() ) {
+	if ( $ability instanceof WP_Ability ) {
+		$decision = bt_mcp_ability_decision( $ability, $args );
+		return 'park' === $decision['verdict'];
+	}
 	if ( 'read' === $risk || 'yolo' === $mode ) {
 		return false;
 	}
@@ -323,6 +331,7 @@ function bt_mcp_abilities_row( $ability, $hint = true ) {
 		'description'      => bt_mcp_abilities_clip( $ability->get_description(), BT_MCP_ABILITIES_DESC_MAX ),
 		'namespace'        => (string) strtok( $name, '/' ),
 		'category'         => (string) $ability->get_category(),
+		'action_category'  => bt_mcp_ability_policy_category( $ability, array() ),
 		'risk'             => $class['risk'],
 		'annotations'      => $class['annotations'],
 		'has_input_schema' => ! empty( $ability->get_input_schema() ),
@@ -334,20 +343,27 @@ function bt_mcp_abilities_row( $ability, $hint = true ) {
 }
 
 /**
- * Gating block: how this mode treats this risk.
+ * Gating block: how this mode treats this ability.
  *
- * @param string $risk Risk.
+ * @param string      $risk    Risk.
+ * @param object|null $ability Ability when known.
  * @return array
  */
-function bt_mcp_abilities_gating( $risk ) {
+function bt_mcp_abilities_gating( $risk, $ability = null ) {
 	$mode = BT_MCP_Capabilities::mode();
-	return array(
+	$g    = array(
 		'mode'                => $mode,
 		'risk'                => $risk,
 		'needs_dry_run_false' => 'read' !== $risk,
-		'needs_approval'      => bt_mcp_abilities_needs_approval( $mode, $risk ),
+		'needs_approval'      => bt_mcp_abilities_needs_approval( $mode, $risk, $ability ),
 		'admin_only'          => bt_mcp_abilities_risk_is_destructive( $risk ),
 	);
+	if ( $ability instanceof WP_Ability ) {
+		$policy           = bt_mcp_ability_policy_choice( $ability );
+		$g['action_category'] = bt_mcp_ability_policy_category( $ability, array() );
+		$g['owner_choice']    = $policy['choice'];
+	}
+	return $g;
 }
 
 /**
@@ -403,6 +419,10 @@ function bt_mcp_abilities_prepare( $args ) {
 	$ability = bt_mcp_abilities_lookup( isset( $args['ability'] ) ? $args['ability'] : null );
 	if ( is_wp_error( $ability ) ) {
 		return $ability;
+	}
+	$blocked = bt_mcp_abilities_blocked_error( $args );
+	if ( is_wp_error( $blocked ) ) {
+		return $blocked;
 	}
 	$class = bt_mcp_abilities_classified( $ability );
 	$risk  = $class['risk'];
@@ -527,35 +547,37 @@ function bt_mcp_abilities_verdict( $args ) {
 	if ( is_wp_error( $ability ) ) {
 		return $run( 'AX', 'No such ability; the handler refuses the call.', '' );
 	}
-	$risk = bt_mcp_abilities_classified( $ability )['risk'];
-	$ids  = array(
-		'read'        => 'AR',
-		'additive'    => 'AA',
-		'destructive' => 'AD',
-		'unknown'     => 'AU',
-	);
-	$rule = $ids[ $risk ];
-	$mode = BT_MCP_Capabilities::mode();
-	if ( ! bt_mcp_abilities_needs_approval( $mode, $risk ) ) {
-		return $run( $rule, 'read' === $risk ? 'Read ability: runs in every mode.' : 'Runs in ' . $mode . ' mode without approval.', $risk );
+	if ( bt_mcp_ability_policy_is_blocked( $ability ) ) {
+		$block                  = bt_mcp_ability_verdict( 'block', 'OB', 'blocked by the owner' );
+		$block['ability_risk']  = bt_mcp_abilities_classified( $ability )['risk'];
+		return $block;
+	}
+	$risk     = bt_mcp_abilities_classified( $ability )['risk'];
+	$decision = bt_mcp_ability_decision( $ability, $args );
+	$decision['ability_risk'] = $risk;
+	if ( 'run' === $decision['verdict'] ) {
+		return $decision;
 	}
 	$prep = bt_mcp_abilities_prepare( $args );
 	if ( is_wp_error( $prep ) || null !== $prep['input_error'] || ! $prep['permission']['ok'] ) {
-		return $run( $rule, 'Refused before approval; the handler reports why.', $risk );
+		return $run( $decision['rule'], 'Refused before approval; the handler reports why.', $risk );
 	}
-	if ( 'additive' === $risk ) {
-		$what = 'declares itself non-destructive; ' . $mode . ' mode still asks first';
-	} elseif ( 'destructive' === $risk ) {
-		$what = 'declares itself destructive';
-	} else {
-		$what = 'has no usable risk annotations, so it is treated as destructive';
+	return $decision;
+}
+
+/**
+ * Category of one bridge call (BT_MCP_Capabilities gates). '' when the call
+ * does not resolve to a visible ability (the handler refuses it).
+ *
+ * @param array $args Arguments.
+ * @return string
+ */
+function bt_mcp_abilities_call_category( $args ) {
+	if ( is_wp_error( bt_mcp_abilities_guard() ) ) {
+		return '';
 	}
-	return array(
-		'verdict'      => 'park',
-		'rule'         => $rule,
-		'reason'       => 'Ability ' . $prep['name'] . ' ' . $what . '. ' . bt_mcp_abilities_snapshot_hint(),
-		'ability_risk' => $risk,
-	);
+	$ability = bt_mcp_abilities_lookup( isset( $args['ability'] ) ? $args['ability'] : null );
+	return is_wp_error( $ability ) ? '' : bt_mcp_ability_policy_category( $ability, (array) $args );
 }
 
 /**
@@ -586,7 +608,7 @@ function bt_mcp_abilities_search( $q ) {
 	}
 	$out = array();
 	foreach ( wp_get_abilities() as $ability ) {
-		if ( ! $ability instanceof WP_Ability || '' !== bt_mcp_abilities_exclusion( $ability ) ) {
+		if ( ! $ability instanceof WP_Ability || '' !== bt_mcp_abilities_exclusion( $ability ) || bt_mcp_ability_policy_is_blocked( $ability ) ) {
 			continue;
 		}
 		$hay = strtolower( $ability->get_name() . ' ' . $ability->get_label() . ' ' . $ability->get_description() );
@@ -677,6 +699,9 @@ function bt_mcp_handle_wp_list_abilities( $args ) {
 			$excluded[ $why ] = isset( $excluded[ $why ] ) ? $excluded[ $why ] + 1 : 1;
 			continue;
 		}
+		if ( bt_mcp_ability_policy_is_blocked( $ability ) ) {
+			continue;
+		}
 		$risk = bt_mcp_abilities_classified( $ability )['risk'];
 		if ( isset( $args['risk'] ) && $risk !== $args['risk'] ) {
 			continue;
@@ -730,6 +755,9 @@ function bt_mcp_handle_wp_get_ability( $args ) {
 	if ( is_wp_error( $ability ) ) {
 		return $ability;
 	}
+	if ( bt_mcp_ability_policy_is_blocked( $ability ) ) {
+		return new WP_Error( 'bt_mcp_owner_blocked', 'This action is blocked by the owner. Nothing was run.', array( 'status' => 403 ) );
+	}
 	$row  = bt_mcp_abilities_row( $ability );
 	$meta = $ability->get_meta();
 	return array_merge(
@@ -738,9 +766,60 @@ function bt_mcp_handle_wp_get_ability( $args ) {
 			'input_schema'  => $ability->get_input_schema(),
 			'output_schema' => $ability->get_output_schema(),
 			'meta_mcp'      => isset( $meta['mcp'] ) && is_array( $meta['mcp'] ) ? $meta['mcp'] : null,
-			'gating'        => bt_mcp_abilities_gating( $row['risk'] ),
+			'gating'        => bt_mcp_abilities_gating( $row['risk'], $ability ),
 		)
 	);
+}
+
+/**
+ * Approval token status for the acting shapes of one bridge call: an owner
+ * token bound to dry_run false, null or omitted remains valid on a preview
+ * and when untrusted_ack is added.
+ *
+ * @param array $args Call arguments.
+ * @return array {present, approved, error}
+ */
+function bt_mcp_abilities_acting_token( $args ) {
+	$args    = is_array( $args ) ? $args : array();
+	$present = isset( $args['approval_token'] ) && '' !== (string) $args['approval_token'];
+	if ( ! $present ) {
+		return array( 'present' => false, 'approved' => false, 'error' => null );
+	}
+	$error = null;
+	foreach ( array( 'explicit', 'default', 'null' ) as $shape ) {
+		$acting_args = $args;
+		if ( 'explicit' === $shape ) {
+			$acting_args['dry_run'] = false;
+		} elseif ( 'null' === $shape ) {
+			$acting_args['dry_run'] = null;
+		} else {
+			unset( $acting_args['dry_run'] );
+		}
+		unset( $acting_args['untrusted_ack'] );
+		$check = BT_MCP_Capabilities::check_approval( 'wp_run_ability', $acting_args, '', false );
+		if ( ! is_wp_error( $check ) ) {
+			return array( 'present' => true, 'approved' => true, 'error' => null );
+		}
+		if ( null === $error || ( 'bt_mcp_approval_invalid' === (string) $error->get_error_code() && 'bt_mcp_approval_invalid' !== (string) $check->get_error_code() ) ) {
+			$error = $check;
+		}
+	}
+	return array( 'present' => true, 'approved' => false, 'error' => $error );
+}
+
+/**
+ * Whether the acting call for a previewed ability would need approval.
+ *
+ * @param array $args Call arguments.
+ * @return bool
+ */
+function bt_mcp_abilities_preview_needs_approval( $args ) {
+	$ability = bt_mcp_abilities_lookup( isset( $args['ability'] ) ? $args['ability'] : null );
+	if ( is_wp_error( $ability ) ) {
+		return false;
+	}
+	$risk = bt_mcp_abilities_classified( $ability )['risk'];
+	return bt_mcp_abilities_needs_approval( BT_MCP_Capabilities::mode(), $risk, $ability, $args );
 }
 
 /**
@@ -765,15 +844,15 @@ function bt_mcp_handle_wp_run_ability( $args ) {
 	if ( $prep['dry_run'] ) {
 		$taint     = class_exists( 'BT_MCP_Registry' ) ? BT_MCP_Registry::untrusted_taint() : array();
 		$permitted = null === $prep['input_error'] && $prep['permission']['ok'];
-		// An exact owner token for the acting call still covers the same call
-		// when it is previewed.
-		$acting_args            = $args;
-		$acting_args['dry_run'] = false;
-		unset( $acting_args['untrusted_ack'] );
-		$approved = BT_MCP_Capabilities::approval_token_valid( 'wp_run_ability', $acting_args );
+		$token     = bt_mcp_abilities_acting_token( $args );
+		$approved  = $token['approved'];
 		// A call refused for bad input or permission never parks, so the
 		// preview reports the same answer as the acting call would get.
-		$needs_approval = ( $permitted && ! $approved ) ? bt_mcp_abilities_needs_approval( $mode, $risk ) : false;
+		$needs_approval = ( $permitted && ! $approved ) ? bt_mcp_abilities_needs_approval( $mode, $risk, $prep['ability'], $args ) : false;
+		if ( $token['present'] && ! $approved && $permitted && $needs_approval && is_wp_error( $token['error'] ) ) {
+			// An invalid token makes the acting call refuse, not wait.
+			return $token['error'];
+		}
 		// The taint gate only applies to a call that would actually run.
 		$ack            = isset( $args['untrusted_ack'] ) ? $args['untrusted_ack'] : null;
 		$ack_ok         = ! empty( $taint ) && class_exists( 'BT_MCP_Registry' ) && BT_MCP_Registry::untrusted_ack_ok( $ack, $taint );

@@ -153,6 +153,23 @@ if ( ! function_exists( 'rest_get_authenticated_app_password' ) ) {
 		return isset( $GLOBALS['authenticated_app_password'] ) ? $GLOBALS['authenticated_app_password'] : null;
 	}
 }
+if ( ! function_exists( 'has_filter' ) ) {
+	function has_filter( $tag, $callback = false ) {
+		return isset( $GLOBALS['filters'][ $tag ] );
+	}
+}
+
+if ( ! function_exists( 'check_admin_referer' ) ) {
+	function check_admin_referer( $action, $field = '_wpnonce' ) {
+		$GLOBALS['nonce_checked'] = $action;
+		return 1;
+	}
+}
+if ( ! function_exists( 'add_settings_error' ) ) {
+	function add_settings_error( $setting, $code, $message, $type = 'error' ) {
+		$GLOBALS['settings_errors'][] = array( $code, $type, $message );
+	}
+}
 
 /**
  * Reset per-test state, keeping the abilities registry (a per-request

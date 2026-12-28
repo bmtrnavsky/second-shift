@@ -445,8 +445,11 @@ function scheduled_restore( $entities = array( 'db', 'plugins' ) ) {
 function test_restore_runner() {
 	// DB restore clobbers BT-MCP options: the runner puts them back.
 	$pre = scheduled_restore();
+	$policy = array( 'woocommerce/order-update' => array( 'choice' => 'block', 'fingerprint' => 'fp', 'set_by' => 1, 'set_at' => 1 ) );
+	$GLOBALS['options']['bt_mcp_ability_policy'] = $policy;
 	eq( $GLOBALS['options']['updraft_backup_history'][1700000500]['always_keep'], true, 'source pinned while the restore is scheduled' );
 	eq( bt_mcp_snapshot_run_restore( $pre ), 'done', 'db restore done' );
+	eq( get_option( 'bt_mcp_ability_policy' ), $policy, 'policy kept after the DB restore' );
 	eq( empty( $GLOBALS['options']['updraft_backup_history'][1700000500]['always_keep'] ), true, 'source unpinned after the restore' );
 	eq( get_option( 'bt_mcp_admin_user' ), 1, 'admin pin restored after the DB restore' );
 	eq( get_option( 'bt_mcp_mode' ), 'safe', 'mode restored after the DB restore' );
@@ -495,8 +498,12 @@ function test_restore_runner() {
 	update_option( 'bt_mcp_snapshot_ledger', $l );
 	bt_mcp_snapshot_maintenance( true );
 	update_site_option( 'updraft_restore_in_progress', 'deadbeef0001' );
+	$policy = array( 'woocommerce/order-update' => array( 'choice' => 'block', 'fingerprint' => 'fp', 'set_by' => 1, 'set_at' => 1 ) );
+	$GLOBALS['options']['bt_mcp_ability_policy'] = array( 'woocommerce/order-update' => array( 'choice' => 'run', 'fingerprint' => 'old', 'set_by' => 1, 'set_at' => 1 ) );
+	$GLOBALS['bt_mcp_restore_kept'] = array( 'bt_mcp_ability_policy' => $policy );
 	$GLOBALS['bt_mcp_restore_running'] = $pre;
 	bt_mcp_snapshot_restore_shutdown( $pre, 0, array( 'nonce' => 'x' ) );
+	eq( get_option( 'bt_mcp_ability_policy' ), $policy, 'fatal: the policy from before the restore is put back' );
 	ok( ! file_exists( ABSPATH . '.maintenance' ), 'fatal: maintenance off' );
 	eq( get_site_option( 'updraft_restore_in_progress', false ), false, 'fatal: provider marker cleared (busy() not stuck)' );
 	eq( ledger()[0]['restore']['state'], 'interrupted', 'fatal: ledger row interrupted, not stuck running' );

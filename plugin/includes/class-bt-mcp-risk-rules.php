@@ -155,13 +155,19 @@ class BT_MCP_Risk {
 	 * @return bool Whether the bridge helpers are available.
 	 */
 	private static function load_ability_bridge() {
+		if ( ! function_exists( 'bt_mcp_ability_decision' ) ) {
+			$policy = BT_MCP_DIR . 'includes/class-bt-mcp-ability-policy.php';
+			if ( file_exists( $policy ) ) {
+				require_once $policy;
+			}
+		}
 		if ( ! function_exists( 'bt_mcp_abilities_verdict' ) ) {
 			$file = BT_MCP_DIR . 'includes/tools/class-bt-mcp-handlers-abilities.php';
 			if ( file_exists( $file ) ) {
 				require_once $file;
 			}
 		}
-		return function_exists( 'bt_mcp_abilities_verdict' ) && function_exists( 'bt_mcp_abilities_is_preview' ) && function_exists( 'bt_mcp_abilities_call_risk' );
+		return function_exists( 'bt_mcp_ability_decision' ) && function_exists( 'bt_mcp_abilities_verdict' ) && function_exists( 'bt_mcp_abilities_is_preview' ) && function_exists( 'bt_mcp_abilities_call_risk' );
 	}
 
 	/**
@@ -246,6 +252,12 @@ class BT_MCP_Risk {
 	public static function classify( $tool, $args ) {
 		$args = is_array( $args ) ? $args : array();
 		unset( $args['approval_token'] );
+		if ( self::ability_bridged( $tool ) && self::load_ability_bridge() ) {
+			$blocked = bt_mcp_abilities_blocked_verdict( $args );
+			if ( null !== $blocked ) {
+				return $blocked;
+			}
+		}
 		if ( self::is_preview( $tool, $args ) ) {
 			return self::run( 'preview', 'Preview (dry_run) changes nothing.' );
 		}

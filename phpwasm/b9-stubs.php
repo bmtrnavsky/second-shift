@@ -438,6 +438,10 @@ function update_option( $name, $value, $autoload = null ) {
 		$value = htmlspecialchars( (string) $value, ENT_QUOTES, 'UTF-8' );
 	}
 	$GLOBALS['options'][ $name ] = $value;
+	if ( ! isset( $GLOBALS['option_autoload'] ) ) {
+		$GLOBALS['option_autoload'] = array();
+	}
+	$GLOBALS['option_autoload'][ $name ] = $autoload;
 	return true;
 }
 
@@ -448,11 +452,18 @@ function add_option( $name, $value = '', $deprecated = '', $autoload = 'yes' ) {
 		return false;
 	}
 	$GLOBALS['options'][ $name ] = $value;
+	if ( ! isset( $GLOBALS['option_autoload'] ) ) {
+		$GLOBALS['option_autoload'] = array();
+	}
+	$GLOBALS['option_autoload'][ $name ] = $autoload;
 	return true;
 }
 
 function delete_option( $name ) {
 	unset( $GLOBALS['options'][ $name ] );
+	if ( isset( $GLOBALS['option_autoload'][ $name ] ) ) {
+		unset( $GLOBALS['option_autoload'][ $name ] );
+	}
 	return true;
 }
 

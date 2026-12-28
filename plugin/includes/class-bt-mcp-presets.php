@@ -37,6 +37,9 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 class BT_MCP_Presets {
 
+	/** Replay override set by queue approval so a parked call keeps its original credential scope. */
+	private static $scope_override = null;
+
 	/**
 	 * Fixed v1 templates: each mirrors a WordPress role (D5). The preset
 	 * carries no tool list; the effective tool set is whatever the role's
@@ -406,11 +409,28 @@ class BT_MCP_Presets {
 	 * @return string 'full', 'content' or 'read'.
 	 */
 	public static function request_scope() {
+		if ( null !== self::$scope_override ) {
+			return self::$scope_override;
+		}
 		$uuid = function_exists( 'rest_get_authenticated_app_password' ) ? rest_get_authenticated_app_password() : null;
 		if ( ! is_string( $uuid ) || '' === $uuid ) {
 			return 'full';
 		}
 		return self::scope_for_app_password( $uuid );
+	}
+
+	/**
+	 * Override the request scope while an approved queue row replays, then
+	 * clear it again with null. Unknown values fail closed as 'read'.
+	 *
+	 * @param string|null $scope full, content, read or null to clear.
+	 */
+	public static function set_scope_override( $scope ) {
+		if ( null === $scope ) {
+			self::$scope_override = null;
+			return;
+		}
+		self::$scope_override = in_array( $scope, array( 'full', 'content', 'read' ), true ) ? (string) $scope : 'read';
 	}
 
 	/**

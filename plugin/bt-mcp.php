@@ -31,6 +31,7 @@ require_once BT_MCP_DIR . 'includes/bt-mcp-redact.php';
 require_once BT_MCP_DIR . 'includes/class-bt-mcp-capabilities.php';
 require_once BT_MCP_DIR . 'includes/class-bt-mcp-audit.php';
 require_once BT_MCP_DIR . 'includes/class-bt-mcp-risk-rules.php';
+require_once BT_MCP_DIR . 'includes/class-bt-mcp-ability-policy.php';
 require_once BT_MCP_DIR . 'includes/class-bt-mcp-lifecycle.php';
 require_once BT_MCP_DIR . 'includes/class-bt-mcp-presets.php';
 require_once BT_MCP_DIR . 'includes/class-bt-mcp-onboarding.php';
@@ -48,6 +49,8 @@ if ( is_admin() ) {
  * Activation: create audit table, pin the connecting user to whoever activates.
  */
 /**
+ * Schema v6: the approval queue keeps the credential scope so an approved
+ * replay stays within the original password's limit.
  * Schema v5 (0.2.2): undo restore_hint becomes LONGTEXT.
  * Schema v4 (scoped credentials): the seat table gains app_password_uuid.
  * Schema v3 (Smart mode): audit, undo ledger and approval queue tables, and
@@ -65,7 +68,7 @@ function bt_mcp_upgrade_schema() {
 		update_option( 'bt_mcp_mode', 'smart' );
 		BT_MCP_Audit::log( 'bt-mcp/admin-mode', array( 'key' => 'bt_mcp_mode' ), 'ok', 'migration yolo->smart (no ack)' );
 	}
-	update_option( 'bt_mcp_db_version', '5' );
+	update_option( 'bt_mcp_db_version', '6' );
 }
 
 function bt_mcp_activate() {
@@ -97,8 +100,9 @@ register_deactivation_hook( __FILE__, array( 'BT_MCP_Lifecycle', 'deactivate' ) 
  */
 function bt_mcp_boot() {
 	// Schema upgrade (v2: audit `target`; v3: undo + pending tables; v5:
-	// undo restore_hint LONGTEXT); dbDelta is idempotent.
-	if ( '5' !== (string) get_option( 'bt_mcp_db_version', '1' ) ) {
+	// undo restore_hint LONGTEXT; v6: pending queue keeps credential scope);
+	// dbDelta is idempotent.
+	if ( '6' !== (string) get_option( 'bt_mcp_db_version', '1' ) ) {
 		bt_mcp_upgrade_schema();
 	}
 	BT_MCP_Server::init();

@@ -28,6 +28,72 @@ class BT_MCP_Admin {
 	 * accepted or refused, leaves an audit row.
 	 */
 	public static function save() {
+		if ( ( isset( $_POST['bt_mcp_save_ability_policy'] ) || isset( $_POST['bt_mcp_ability_policy_all'] ) ) && current_user_can( 'manage_options' ) ) {
+			check_admin_referer( 'bt_mcp_save_ability_policy' );
+			// phpcs:disable WordPress.Security.NonceVerification.Missing -- verified by check_admin_referer() above.
+			$raw_choices = isset( $_POST['bt_mcp_ability_policy'] ) && is_array( $_POST['bt_mcp_ability_policy'] ) ? wp_unslash( $_POST['bt_mcp_ability_policy'] ) : array();
+			$raw_confirm = isset( $_POST['bt_mcp_ability_policy_confirm'] ) && is_array( $_POST['bt_mcp_ability_policy_confirm'] ) ? wp_unslash( $_POST['bt_mcp_ability_policy_confirm'] ) : array();
+			$raw_all     = isset( $_POST['bt_mcp_ability_policy_all'] ) && is_array( $_POST['bt_mcp_ability_policy_all'] ) ? wp_unslash( $_POST['bt_mcp_ability_policy_all'] ) : array();
+			$raw_all_ok  = isset( $_POST['bt_mcp_ability_policy_all_confirm'] ) && is_array( $_POST['bt_mcp_ability_policy_all_confirm'] ) ? wp_unslash( $_POST['bt_mcp_ability_policy_all_confirm'] ) : array();
+			$raw_shown   = isset( $_POST['bt_mcp_ability_policy_shown'] ) && is_array( $_POST['bt_mcp_ability_policy_shown'] ) ? wp_unslash( $_POST['bt_mcp_ability_policy_shown'] ) : array();
+			$raw_changed = isset( $_POST['bt_mcp_ability_policy_was_changed'] ) && is_array( $_POST['bt_mcp_ability_policy_was_changed'] ) ? wp_unslash( $_POST['bt_mcp_ability_policy_was_changed'] ) : array();
+			$raw_state   = isset( $_POST['bt_mcp_ability_policy_state'] ) ? sanitize_text_field( wp_unslash( $_POST['bt_mcp_ability_policy_state'] ) ) : '';
+			// phpcs:enable WordPress.Security.NonceVerification.Missing
+			if ( '' === $raw_state ) {
+				add_settings_error( 'bt_mcp', 'bt_mcp_policy_stale', 'Action policy NOT saved: This page is out of date. Reload it and save again.', 'error' );
+				return;
+			}
+			$lock = bt_mcp_ability_policy_lock_acquire();
+			if ( is_wp_error( $lock ) ) {
+				add_settings_error( 'bt_mcp', $lock->get_error_code(), 'Action policy NOT saved: ' . $lock->get_error_message(), 'error' );
+				return;
+			}
+			$choices     = array();
+			$confirms    = array();
+			$shown       = array();
+			$was_changed = array();
+			$forced      = array();
+			foreach ( $raw_choices as $name => $choice ) {
+				$choices[ (string) $name ] = is_scalar( $choice ) ? sanitize_text_field( (string) $choice ) : '';
+			}
+			foreach ( $raw_confirm as $name => $value ) {
+				if ( ! empty( $value ) ) {
+					$confirms[ (string) $name ] = true;
+				}
+			}
+			foreach ( $raw_shown as $name => $value ) {
+				$shown[ (string) $name ] = is_scalar( $value ) ? sanitize_text_field( (string) $value ) : '';
+			}
+			foreach ( $raw_changed as $name => $value ) {
+				if ( ! empty( $value ) ) {
+					$was_changed[ (string) $name ] = true;
+				}
+			}
+			foreach ( $raw_all as $group => $choice ) {
+				$group  = (string) $group;
+				$choice = is_scalar( $choice ) ? sanitize_key( (string) $choice ) : '';
+				if ( '' === $group || ! in_array( $choice, array( 'run', 'ask', 'block' ), true ) ) {
+					continue;
+				}
+				foreach ( bt_mcp_ability_policy_catalog() as $name => $row ) {
+					if ( $row['namespace'] === $group ) {
+						$choices[ $name ] = $choice;
+						$forced[ $name ]  = true;
+						if ( ! empty( $raw_all_ok[ $group ] ) ) {
+							$confirms[ $name ] = true;
+						}
+					}
+				}
+			}
+			$result = self::apply_ability_policy( $choices, $confirms, $shown, $was_changed, $forced, $raw_state, true );
+			bt_mcp_ability_policy_lock_release();
+			if ( is_wp_error( $result ) ) {
+				add_settings_error( 'bt_mcp', $result->get_error_code(), 'Action policy NOT saved: ' . $result->get_error_message(), 'error' );
+				return;
+			}
+			add_settings_error( 'bt_mcp', 'saved', 'Action policy saved.', 'success' );
+			return;
+		}
 		if ( isset( $_POST['bt_mcp_preset_assign'] ) && current_user_can( 'manage_options' ) ) {
 			check_admin_referer( 'bt_mcp_preset_assign' );
 			// phpcs:disable WordPress.Security.NonceVerification.Missing -- verified by check_admin_referer() above.
@@ -224,6 +290,98 @@ class BT_MCP_Admin {
 	 */
 	public static function apply_preset_assign( $user_id, $preset, $confirm ) {
 		return BT_MCP_Presets::mint( (int) $user_id, (string) $preset, true === $confirm );
+	}
+
+	/**
+	 * Write and audit the owner's Run / Ask / Block choices for other
+	 * plugins' actions. Permission, read-back and audit are enforced here;
+	 * a missing confirm for a money or email Run refuses the whole save.
+	 *
+	 * @param array $choices     Ability name => run, ask, block or '' (default).
+	 * @param array $confirms    Ability name => true when the confirm box is ticked.
+	 * @param array $shown       Ability name => choice the form showed.
+	 * @param array $was_changed Ability name => true when the form showed the changed note.
+	 * @param array $forced      Ability name => true when a set-all button chose it.
+	 * @param string $state      Policy state the form loaded with.
+	 * @return true|WP_Error
+	 */
+	public static function apply_ability_policy( $choices, $confirms = array(), $shown = array(), $was_changed = array(), $forced = array(), $state = '', $lock_owned = false ) {
+		if ( ! current_user_can( 'manage_options' ) ) {
+			BT_MCP_Audit::log( 'bt-mcp/admin-ability-policy', array(), 'denied', 'bt_mcp_forbidden' );
+			return new WP_Error( 'bt_mcp_forbidden', 'Changing other plugins\' actions needs manage_options.' );
+		}
+		return bt_mcp_ability_policy_apply( $choices, $confirms, $shown, $was_changed, $forced, $state, $lock_owned );
+	}
+
+	/**
+	 * Render the "Actions from other plugins" settings section (plain form,
+	 * works without JavaScript).
+	 */
+	private static function policy_section() {
+		$rows = bt_mcp_ability_policy_catalog();
+		echo '<h2 id="bt-mcp-other-actions">' . esc_html__( 'Actions from other plugins', 'bt-mcp' ) . '</h2>';
+		echo '<p>' . esc_html__( "This can't give an app more access than its password allows.", 'bt-mcp' ) . '</p>';
+		if ( ! $rows ) {
+			echo '<p>' . esc_html__( 'No abilities from other plugins are available yet.', 'bt-mcp' ) . '</p>';
+			return;
+		}
+		$groups = array();
+		foreach ( $rows as $row ) {
+			$groups[ $row['namespace'] ][] = $row;
+		}
+		$modes = array( 'safe' => 'Safe', 'smart' => 'Smart', 'yolo' => 'YOLO' );
+		$mode  = BT_MCP_Capabilities::mode();
+		$state = bt_mcp_ability_policy_state();
+		foreach ( $groups as $plugin => $list ) {
+			echo '<form method="post">';
+			wp_nonce_field( 'bt_mcp_save_ability_policy' );
+			echo '<input type="hidden" name="bt_mcp_ability_policy_state" value="' . esc_attr( $state ) . '" />';
+			echo '<h3>' . esc_html( $plugin ) . '</h3>';
+			echo '<table class="widefat striped"><thead><tr><th>Action</th><th>What it does</th><th>Category</th><th>Current default</th><th>Run / Ask / Block</th><th>Confirm</th></tr></thead><tbody>';
+			foreach ( $list as $row ) {
+				echo self::policy_row( $row, $modes, $mode );
+			}
+			echo '</tbody></table><p>';
+			foreach ( array( 'run' => __( 'Run', 'bt-mcp' ), 'ask' => __( 'Ask', 'bt-mcp' ), 'block' => __( 'Block', 'bt-mcp' ) ) as $value => $label ) {
+				echo '<button type="submit" class="button" name="bt_mcp_ability_policy_all[' . esc_attr( $plugin ) . ']" value="' . esc_attr( $value ) . '">' . esc_html( sprintf( __( 'Set all to %s', 'bt-mcp' ), $label ) ) . '</button> ';
+			}
+			echo '<label><input type="checkbox" name="bt_mcp_ability_policy_all_confirm[' . esc_attr( $plugin ) . ']" value="1" /> ' . esc_html__( 'Confirm Run for money or email actions in this group', 'bt-mcp' ) . '</label>';
+			echo '</p><p><input type="submit" name="bt_mcp_save_ability_policy" class="button button-primary" value="' . esc_attr__( 'Save actions', 'bt-mcp' ) . '" /></p>';
+			echo '</form>';
+		}
+	}
+
+	/**
+	 * One HTML table row for the policy section.
+	 *
+	 * @param array $row   Catalog row.
+	 * @param array $modes Mode labels.
+	 * @param string $mode Current mode.
+	 * @return string Escaped HTML.
+	 */
+	private static function policy_row( $row, $modes, $mode ) {
+		$name    = $row['name'];
+		$confirm = in_array( $row['category'], array( 'money', 'email' ), true );
+		$checked = $confirm && 'run' === $row['stored_choice'] && ! $row['changed'];
+		$default = ( 'run' === $row['default_action'] ? __( 'Runs', 'bt-mcp' ) : __( 'Waits', 'bt-mcp' ) ) . ' ' . __( 'in', 'bt-mcp' ) . ' ' . ( isset( $modes[ $mode ] ) ? $modes[ $mode ] : ucfirst( $mode ) );
+		$html    = '<tr><td><strong>' . esc_html( $row['label'] ) . '</strong><br><code>' . esc_html( $name ) . '</code></td>';
+		$html   .= '<td>' . esc_html( $row['description'] ) . '</td>';
+		$html   .= '<td><code>' . esc_html( $row['category'] ) . '</code></td>';
+		$html   .= '<td>' . esc_html( $default ) . '</td><td><select name="bt_mcp_ability_policy[' . esc_attr( $name ) . ']">';
+		foreach ( array( '' => __( 'Default', 'bt-mcp' ), 'run' => __( 'Run', 'bt-mcp' ), 'ask' => __( 'Ask', 'bt-mcp' ), 'block' => __( 'Block', 'bt-mcp' ) ) as $value => $label ) {
+			$selected = ( $row['choice'] === $value ) ? ' selected' : '';
+			$html    .= '<option value="' . esc_attr( $value ) . '"' . $selected . '>' . esc_html( $label ) . '</option>';
+		}
+		$html .= '</select><input type="hidden" name="bt_mcp_ability_policy_shown[' . esc_attr( $name ) . ']" value="' . esc_attr( $row['choice'] ) . '" />';
+		if ( $row['changed'] ) {
+			$html .= '<input type="hidden" name="bt_mcp_ability_policy_was_changed[' . esc_attr( $name ) . ']" value="1" />';
+			$html .= '<br><strong>' . esc_html__( 'Changed since you chose.', 'bt-mcp' ) . '</strong>';
+		}
+		$html .= '</td><td>';
+		if ( $confirm ) {
+			$html .= '<label><input type="checkbox" name="bt_mcp_ability_policy_confirm[' . esc_attr( $name ) . ']" value="1"' . ( $checked ? ' checked' : '' ) . ' /> ' . esc_html__( 'Confirm Run for money or email', 'bt-mcp' ) . '</label>';
+		}
+		return $html . '</td></tr>';
 	}
 
 	/**
@@ -473,6 +631,7 @@ class BT_MCP_Admin {
 				<p><label><input type="checkbox" name="bt_mcp_abilities_bridge" value="1" <?php checked( '0' !== (string) get_option( 'bt_mcp_abilities_bridge', '1' ) ); ?> /> On: abilities other plugins register with WordPress can be listed and run through wp_list_abilities, wp_get_ability and wp_run_ability. Each ability's own permission check always applies. Destructive and unannotated abilities need the admin user and your approval in Smart and Safe.</label></p>
 				<p><input type="submit" name="bt_mcp_save_bridge" class="button" value="Save bridge" /></p>
 			</form>
+			<?php self::policy_section(); ?>
 			<h2>Access presets (free)</h2>
 			<p>Every user gets everything their WordPress role allows — presets only name the seat, they never widen access. Templates mirror roles: <code>admin</code>, <code>editor</code>, <code>author</code>, <code>contributor</code>, <code>subscriber</code>. Any account with <code>manage_options</code> may assign, with the are-you-sure box ticked; revoking a seat always needs the box too.</p>
 			<p><strong>Credential scope:</strong> bind a seat to one Application Password and that password is capped at the seat's scope — <code>read</code> (catalog reads only), <code>content</code> (posts, pages, media, taxonomy, comments, blocks, revisions, meta, search) or <code>full</code>. Scope is applied on top of the capability gates, so it can only narrow access. An unbound password keeps full access. Create one Application Password per client (Users → Profile) and bind each one here.</p>

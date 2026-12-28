@@ -62,6 +62,7 @@ class BT_MCP_Queue {
 			rule varchar(8) NOT NULL DEFAULT '',
 			reason varchar(255) NOT NULL DEFAULT '',
 			mode varchar(8) NOT NULL DEFAULT '',
+			scope varchar(8) NOT NULL DEFAULT 'full',
 			before_sha char(64) NOT NULL DEFAULT '',
 			created_at datetime NOT NULL,
 			expires_at datetime NOT NULL,
@@ -108,7 +109,7 @@ class BT_MCP_Queue {
 	 * @return string
 	 */
 	public static function binding( $tool, $args ) {
-		unset( $args['approval_token'] );
+		unset( $args['approval_token'], $args['untrusted_ack'] );
 		ksort( $args );
 		return hash( 'sha256', $tool . '|' . wp_json_encode( $args ) );
 	}
@@ -369,6 +370,8 @@ class BT_MCP_Queue {
 			return new WP_Error( 'bt_mcp_queue_unavailable', 'The approval queue cannot encrypt arguments on this site.', array( 'status' => 500 ) );
 		}
 		$approval_id = bin2hex( random_bytes( 8 ) );
+		$scope       = ( class_exists( 'BT_MCP_Presets' ) && method_exists( 'BT_MCP_Presets', 'request_scope' ) ) ? BT_MCP_Presets::request_scope() : 'full';
+		$scope       = in_array( $scope, array( 'full', 'content', 'read' ), true ) ? $scope : 'read';
 		$row         = array(
 			'approval_id'     => $approval_id,
 			'token_hash'      => hash( 'sha256', bin2hex( random_bytes( 24 ) ) ),
@@ -380,6 +383,7 @@ class BT_MCP_Queue {
 			'rule'            => substr( (string) $verdict['rule'], 0, 8 ),
 			'reason'          => substr( (string) $verdict['reason'], 0, 255 ),
 			'mode'            => (string) $mode,
+			'scope'           => $scope,
 			'before_sha'      => self::target_sha( $tool, $args ),
 			'created_at'      => gmdate( 'Y-m-d H:i:s' ),
 			'expires_at'      => gmdate( 'Y-m-d H:i:s', time() + self::expiry_hours() * HOUR_IN_SECONDS ),
@@ -821,6 +825,12 @@ class BT_MCP_Queue {
 			'id'      => (int) $row['id'],
 		);
 		$before = BT_MCP_Audit::max_id();
+		$scope  = isset( $row['scope'] ) && in_array( $row['scope'], array( 'full', 'content', 'read' ), true ) ? (string) $row['scope'] : 'full';
+		if ( class_exists( 'BT_MCP_Presets' ) ) {
+			// The admin approval request has no Application Password, so
+			// restore the scope the parked call was made under.
+			BT_MCP_Presets::set_scope_override( $scope );
+		}
 		try {
 			$result = BT_MCP_Registry::execute_tool(
 				array(
@@ -829,6 +839,9 @@ class BT_MCP_Queue {
 				)
 			);
 		} finally {
+			if ( class_exists( 'BT_MCP_Presets' ) ) {
+				BT_MCP_Presets::set_scope_override( null );
+			}
 			self::$executing = null;
 			if ( $switch ) {
 				wp_set_current_user( $approver );

@@ -442,6 +442,10 @@ function update_option( $name, $value, $autoload = null ) {
 		$value = htmlspecialchars( (string) $value, ENT_QUOTES, 'UTF-8' );
 	}
 	$GLOBALS['options'][ $name ] = $value;
+	if ( ! isset( $GLOBALS['option_autoload'] ) ) {
+		$GLOBALS['option_autoload'] = array();
+	}
+	$GLOBALS['option_autoload'][ $name ] = $autoload;
 	return true;
 }
 
@@ -452,11 +456,18 @@ function add_option( $name, $value = '', $deprecated = '', $autoload = 'yes' ) {
 		return false;
 	}
 	$GLOBALS['options'][ $name ] = $value;
+	if ( ! isset( $GLOBALS['option_autoload'] ) ) {
+		$GLOBALS['option_autoload'] = array();
+	}
+	$GLOBALS['option_autoload'][ $name ] = $autoload;
 	return true;
 }
 
 function delete_option( $name ) {
 	unset( $GLOBALS['options'][ $name ] );
+	if ( isset( $GLOBALS['option_autoload'][ $name ] ) ) {
+		unset( $GLOBALS['option_autoload'][ $name ] );
+	}
 	return true;
 }
 
@@ -9502,12 +9513,18 @@ class BT_MCP_Capabilities {
 			return true;
 		}
 		$risk = self::call_risk( $tool_name, $args );
-		if ( class_exists( 'BT_MCP_Presets' ) && 'read' === BT_MCP_Presets::request_scope() && 'read' !== $risk ) {
-			return new WP_Error(
-				'bt_mcp_scope_denied',
-				'This credential is scoped read-only, so ' . $tool_name . ' is refused before it runs: only an ability labeled read-only may run. Nothing was changed. Use a credential scoped for content or full access if the change is intended.',
-				array( 'status' => 403, 'scope' => 'read', 'tool' => $tool_name, 'domain' => 'abilities' )
-			);
+		if ( class_exists( 'BT_MCP_Presets' ) && 'read' === BT_MCP_Presets::request_scope() ) {
+			// One answer everywhere: a read-only credential may run only an
+			// ability whose action category is read, not a label the shipped
+			// category table overrides.
+			$category = function_exists( 'bt_mcp_abilities_call_category' ) ? bt_mcp_abilities_call_category( $args ) : '';
+			if ( 'read' !== $category ) {
+				return new WP_Error(
+					'bt_mcp_scope_denied',
+					'This credential is scoped read-only, so ' . $tool_name . ' is refused before it runs: only an ability in the read category may run. Nothing was changed. Use a credential scoped for content or full access if the change is intended.',
+					array( 'status' => 403, 'scope' => 'read', 'tool' => $tool_name, 'domain' => 'abilities' )
+				);
+			}
 		}
 		if ( ! self::is_dangerous_call( $tool_name, $args ) ) {
 			return true;
@@ -9530,6 +9547,9 @@ class BT_MCP_Capabilities {
 	 */
 	public static function needs_untrusted_ack( $tool_name, $args ) {
 		if ( BT_MCP_Risk::ability_bridged( $tool_name ) ) {
+			if ( function_exists( 'bt_mcp_abilities_call_category' ) ) {
+				return 'read' !== bt_mcp_abilities_call_category( $args );
+			}
 			return 'read' !== self::call_risk( $tool_name, $args );
 		}
 		$catalog = bt_mcp_get_tool_catalog();
@@ -9623,6 +9643,9 @@ class BT_MCP_Capabilities {
 		if ( null === $verdict ) {
 			$verdict = BT_MCP_Risk::classify( $tool_name, $args );
 		}
+		if ( isset( $verdict['verdict'] ) && 'block' === $verdict['verdict'] ) {
+			return $verdict;
+		}
 		if ( 'preview' === $verdict['rule'] ) {
 			return false;
 		}
@@ -9675,7 +9698,7 @@ class BT_MCP_Capabilities {
 	 * @return string sha256.
 	 */
 	private static function binding( $tool_name, $args ) {
-		unset( $args['approval_token'] );
+		unset( $args['approval_token'], $args['untrusted_ack'] );
 		ksort( $args );
 		return hash( 'sha256', $tool_name . '|' . wp_json_encode( $args ) );
 	}
@@ -10528,13 +10551,19 @@ class BT_MCP_Risk {
 	 * @return bool Whether the bridge helpers are available.
 	 */
 	private static function load_ability_bridge() {
+		if ( ! function_exists( 'bt_mcp_ability_decision' ) ) {
+			$policy = BT_MCP_DIR . 'includes/class-bt-mcp-ability-policy.php';
+			if ( file_exists( $policy ) ) {
+				require_once $policy;
+			}
+		}
 		if ( ! function_exists( 'bt_mcp_abilities_verdict' ) ) {
 			$file = BT_MCP_DIR . 'includes/tools/class-bt-mcp-handlers-abilities.php';
 			if ( file_exists( $file ) ) {
 				require_once $file;
 			}
 		}
-		return function_exists( 'bt_mcp_abilities_verdict' ) && function_exists( 'bt_mcp_abilities_is_preview' ) && function_exists( 'bt_mcp_abilities_call_risk' );
+		return function_exists( 'bt_mcp_ability_decision' ) && function_exists( 'bt_mcp_abilities_verdict' ) && function_exists( 'bt_mcp_abilities_is_preview' ) && function_exists( 'bt_mcp_abilities_call_risk' );
 	}
 
 	/**
@@ -10619,6 +10648,12 @@ class BT_MCP_Risk {
 	public static function classify( $tool, $args ) {
 		$args = is_array( $args ) ? $args : array();
 		unset( $args['approval_token'] );
+		if ( self::ability_bridged( $tool ) && self::load_ability_bridge() ) {
+			$blocked = bt_mcp_abilities_blocked_verdict( $args );
+			if ( null !== $blocked ) {
+				return $blocked;
+			}
+		}
 		if ( self::is_preview( $tool, $args ) ) {
 			return self::run( 'preview', 'Preview (dry_run) changes nothing.' );
 		}
@@ -13370,6 +13405,7 @@ class BT_MCP_Queue {
 			rule varchar(8) NOT NULL DEFAULT '',
 			reason varchar(255) NOT NULL DEFAULT '',
 			mode varchar(8) NOT NULL DEFAULT '',
+			scope varchar(8) NOT NULL DEFAULT 'full',
 			before_sha char(64) NOT NULL DEFAULT '',
 			created_at datetime NOT NULL,
 			expires_at datetime NOT NULL,
@@ -13416,7 +13452,7 @@ class BT_MCP_Queue {
 	 * @return string
 	 */
 	public static function binding( $tool, $args ) {
-		unset( $args['approval_token'] );
+		unset( $args['approval_token'], $args['untrusted_ack'] );
 		ksort( $args );
 		return hash( 'sha256', $tool . '|' . wp_json_encode( $args ) );
 	}
@@ -13677,6 +13713,8 @@ class BT_MCP_Queue {
 			return new WP_Error( 'bt_mcp_queue_unavailable', 'The approval queue cannot encrypt arguments on this site.', array( 'status' => 500 ) );
 		}
 		$approval_id = bin2hex( random_bytes( 8 ) );
+		$scope       = ( class_exists( 'BT_MCP_Presets' ) && method_exists( 'BT_MCP_Presets', 'request_scope' ) ) ? BT_MCP_Presets::request_scope() : 'full';
+		$scope       = in_array( $scope, array( 'full', 'content', 'read' ), true ) ? $scope : 'read';
 		$row         = array(
 			'approval_id'     => $approval_id,
 			'token_hash'      => hash( 'sha256', bin2hex( random_bytes( 24 ) ) ),
@@ -13688,6 +13726,7 @@ class BT_MCP_Queue {
 			'rule'            => substr( (string) $verdict['rule'], 0, 8 ),
 			'reason'          => substr( (string) $verdict['reason'], 0, 255 ),
 			'mode'            => (string) $mode,
+			'scope'           => $scope,
 			'before_sha'      => self::target_sha( $tool, $args ),
 			'created_at'      => gmdate( 'Y-m-d H:i:s' ),
 			'expires_at'      => gmdate( 'Y-m-d H:i:s', time() + self::expiry_hours() * HOUR_IN_SECONDS ),
@@ -14129,6 +14168,12 @@ class BT_MCP_Queue {
 			'id'      => (int) $row['id'],
 		);
 		$before = BT_MCP_Audit::max_id();
+		$scope  = isset( $row['scope'] ) && in_array( $row['scope'], array( 'full', 'content', 'read' ), true ) ? (string) $row['scope'] : 'full';
+		if ( class_exists( 'BT_MCP_Presets' ) ) {
+			// The admin approval request has no Application Password, so
+			// restore the scope the parked call was made under.
+			BT_MCP_Presets::set_scope_override( $scope );
+		}
 		try {
 			$result = BT_MCP_Registry::execute_tool(
 				array(
@@ -14137,6 +14182,9 @@ class BT_MCP_Queue {
 				)
 			);
 		} finally {
+			if ( class_exists( 'BT_MCP_Presets' ) ) {
+				BT_MCP_Presets::set_scope_override( null );
+			}
 			self::$executing = null;
 			if ( $switch ) {
 				wp_set_current_user( $approver );
@@ -14815,6 +14863,19 @@ public static function search_tools( $args ) {
 	}
 
 	/**
+	 * Arguments as the queue binding sees them: the acknowledgement flag is
+	 * an envelope flag, not part of the bound call.
+	 *
+	 * @param array $args Tool arguments.
+	 * @return array
+	 */
+	private static function without_ack( $args ) {
+		$args = is_array( $args ) ? $args : array();
+		unset( $args['untrusted_ack'] );
+		return $args;
+	}
+
+	/**
 	 * How an exact call would gate right now: refused before the decision,
 	 * parked, or allowed to run. Mirrors execute_tool()'s decision order so
 	 * a lookup never promises a path the real call refuses.
@@ -14825,6 +14886,12 @@ public static function search_tools( $args ) {
 	 * @return array
 	 */
 	private static function gating_decision( $name, $call_args, $verdict ) {
+		if ( 'wp_run_ability' === $name && function_exists( 'bt_mcp_abilities_blocked_error' ) ) {
+			$blocked = bt_mcp_abilities_blocked_error( $call_args );
+			if ( is_wp_error( $blocked ) ) {
+				return self::refused_report( $blocked );
+			}
+		}
 		$gate = BT_MCP_Capabilities::check_call( $name );
 		if ( true === $gate ) {
 			$gate = BT_MCP_Capabilities::check_call_risk( $name, $call_args );
@@ -14834,20 +14901,22 @@ public static function search_tools( $args ) {
 			return self::refused_report( $gate );
 		}
 		$has_token   = isset( $call_args['approval_token'] ) && '' !== $call_args['approval_token'];
-		$token_check = $has_token ? BT_MCP_Capabilities::check_approval( $name, $call_args, '', false ) : null;
+		// The acknowledgement flag is not part of the bound call, so adding it
+		// to a repeat call must not invalidate the owner's token.
+		$token_args  = self::without_ack( $call_args );
+		$token_check = $has_token ? BT_MCP_Capabilities::check_approval( $name, $token_args, '', false ) : null;
 		$approved    = $has_token && ! is_wp_error( $token_check );
-		$parks       = $approved ? false : BT_MCP_Capabilities::parks( $name, $call_args, $verdict );
+		if ( $has_token && ! $approved ) {
+			return self::refused_report( $token_check );
+		}
+		$parks = $approved ? false : BT_MCP_Capabilities::parks( $name, $call_args, $verdict );
 		if ( false !== $parks ) {
-			if ( $has_token ) {
-				// The park path checks the token before queueing; an unusable token refuses.
-				return self::refused_report( $token_check );
-			}
 			// A parked call queues before the taint gate, so the report names the hold.
 			return array( 'would_park' => true, 'rule' => $parks['rule'], 'reason' => $parks['reason'] );
 		}
 		if ( $approved && BT_MCP_Queue::available() ) {
 			// The token path still refuses a pending row whose target moved.
-			$stale = BT_MCP_Queue::approval_fresh( $name, $call_args );
+			$stale = BT_MCP_Queue::approval_fresh( $name, $token_args );
 			if ( is_wp_error( $stale ) ) {
 				return self::refused_report( $stale );
 			}
@@ -15117,6 +15186,12 @@ public static function search_tools( $args ) {
 		if ( $park_rule === $stored_rule ) {
 			return true;
 		}
+		// An ability row the owner approved is an exact approval; a policy or
+		// upgrade change in its rule code must not block that human decision
+		// (Block is still refused earlier, before any approval row runs).
+		if ( 'wp_run_ability' === $tool ) {
+			return true;
+		}
 		$legacy = array(
 			'wp_update_author_social'    => 'A3',
 			'wp_update_litespeed_config' => 'A4',
@@ -15193,6 +15268,16 @@ public static function search_tools( $args ) {
 		$mode   = BT_MCP_Capabilities::mode();
 		$writes = ! empty( $catalog[ $name ]['writes'] );
 
+		// Step 1 of the decision order: a blocked action is refused before
+		// the admin pin, preview, approval row or token can let it run.
+		if ( 'wp_run_ability' === $name && function_exists( 'bt_mcp_abilities_blocked_error' ) ) {
+			$blocked = bt_mcp_abilities_blocked_error( $handler_args );
+			if ( is_wp_error( $blocked ) ) {
+				BT_MCP_Audit::log( $name, $tool_args, 'denied', $blocked->get_error_code() );
+				return self::with_mode( $blocked );
+			}
+		}
+
 		// Gate 2, per call: a bridged ability that is destructive or unknown
 		// needs the designated admin in every mode (true for other tools).
 		$pinned = BT_MCP_Capabilities::check_call_risk( $name, $handler_args );
@@ -15200,10 +15285,33 @@ public static function search_tools( $args ) {
 			BT_MCP_Audit::log( $name, $tool_args, 'denied', $pinned->get_error_code() );
 			return self::with_mode( $pinned );
 		}
+		// A supplied token must be valid even when the call would run anyway;
+		// an invalid token is refused, not silently ignored.
+		if ( isset( $tool_args['approval_token'] ) && '' !== (string) $tool_args['approval_token'] ) {
+			$token_args  = self::without_ack( $tool_args );
+			if ( 'wp_run_ability' === $name && function_exists( 'bt_mcp_abilities_acting_token' ) ) {
+				$token_state = bt_mcp_abilities_acting_token( $tool_args );
+				$token_valid = $token_state['approved'] ? true : $token_state['error'];
+			} else {
+				$token_valid = BT_MCP_Capabilities::check_approval( $name, $token_args, '', false );
+			}
+			if ( is_wp_error( $token_valid ) ) {
+				BT_MCP_Audit::log( $name, $tool_args, 'denied', $token_valid->get_error_code() );
+				return self::with_mode( $token_valid );
+			}
+		}
 
 		// Gate 3: classify, then the mode decides whether the verdict parks.
 		$verdict   = BT_MCP_Risk::classify( $name, $handler_args );
 		$park      = BT_MCP_Capabilities::parks( $name, $handler_args, $verdict );
+		if ( isset( $park['verdict'] ) && 'block' === $park['verdict'] ) {
+			$blocked = function_exists( 'bt_mcp_abilities_blocked_error' ) ? bt_mcp_abilities_blocked_error( $handler_args ) : null;
+			if ( ! is_wp_error( $blocked ) ) {
+				$blocked = new WP_Error( 'bt_mcp_owner_blocked', 'This action is blocked by the owner. Do not retry. Nothing was run.', array( 'status' => 403, 'executed' => false ) );
+			}
+			BT_MCP_Audit::log( $name, $tool_args, 'denied', 'bt_mcp_owner_blocked' );
+			return self::with_mode( $blocked );
+		}
 		$approval  = '';
 		$open_row  = null;
 		$accept_l1 = false;
@@ -15226,7 +15334,8 @@ public static function search_tools( $args ) {
 			}
 		}
 		if ( false === $park && isset( $tool_args['approval_token'] ) && '' !== $tool_args['approval_token'] ) {
-			$token_check = BT_MCP_Capabilities::check_approval( $name, $tool_args, '' );
+			$token_args  = self::without_ack( $tool_args );
+			$token_check = BT_MCP_Capabilities::check_approval( $name, $token_args, '' );
 			if ( ! is_wp_error( $token_check ) ) {
 				$approval = $token_check;
 				if ( BT_MCP_Queue::available() ) {
@@ -15249,7 +15358,8 @@ public static function search_tools( $args ) {
 			}
 		}
 		if ( false !== $park && isset( $tool_args['approval_token'] ) && '' !== $tool_args['approval_token'] ) {
-			$approval = BT_MCP_Capabilities::check_approval( $name, $tool_args, $park['rule'] );
+			$token_args = self::without_ack( $tool_args );
+			$approval   = BT_MCP_Capabilities::check_approval( $name, $token_args, $park['rule'] );
 			if ( is_wp_error( $approval ) ) {
 				BT_MCP_Audit::log( $name, $tool_args, 'denied', $approval->get_error_code() );
 				return self::with_mode( $approval );

@@ -56,6 +56,7 @@ const PLUGIN_SOURCES = [
   path.join(PLUGIN, 'includes', 'class-bt-mcp-capabilities.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-audit.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-risk-rules.php'),
+  path.join(PLUGIN, 'includes', 'class-bt-mcp-ability-policy.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-presets.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-undo.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-queue.php'),
@@ -80,6 +81,7 @@ const MAIN_GROUPS = [
   'test_zero_plugin_code',
   'test_lookups_not_writes',
   'test_read_scope_abilities',
+  'test_ability_policy',
 ];
 
 // Seeded faults (spec section 11 asks for the first four).
@@ -182,6 +184,11 @@ const stripLazyLoad = (src) =>
     const tests = stripOpen(fs.readFileSync(TESTS, 'utf8'));
     const handlers = TOOL_SOURCES.map((n) => stripRequire(stripOpen(sources[path.posix.normalize('includes/tools/' + n)]))).join('\n');
     const plugin = PLUGIN_SOURCES.map((f) => stripLazyLoad(stripOpen(sources[rel(f)]))).join('\n');
+    // The shipped category table is loaded from disk in production; in the
+    // concatenated harness turn its `return array(...)` into the override the
+    // loader reads, so the real table is exercised.
+    const categoryTable = stripOpen(sources['includes/data/ability-categories.php'])
+      .replace(/\breturn\s+array\(/, "$GLOBALS['bt_mcp_ability_category_table_override'] = array(");
     const footer =
       "\n$GLOBALS['plugin_sources'] = json_decode( base64_decode('" + srcB64 + "'), true );\n" +
       "$GLOBALS['plugin_sha_before'] = '" + shaBefore + "';\n" +
@@ -201,7 +208,7 @@ const stripLazyLoad = (src) =>
       "}\n" +
       "if ( $GLOBALS['doing_it_wrong'] ) { echo 'NOTE doing_it_wrong ' . count( $GLOBALS['doing_it_wrong'] ) . \"\\n\"; }\n" +
       "echo 'RESULT passes=' . $GLOBALS['passes'] . ' fails=' . $GLOBALS['fails'] . \"\\n\";\n";
-    return '<?php\n' + stubs + '\n' + core + '\n' + fixture + '\n' + tests + '\n' + handlers + '\n' + plugin + '\n' + footer;
+    return '<?php\n' + stubs + '\n' + core + '\n' + fixture + '\n' + tests + '\n' + handlers + '\n' + plugin + '\n' + categoryTable + '\n' + footer;
   };
 
   const runPhp = async (code) => {

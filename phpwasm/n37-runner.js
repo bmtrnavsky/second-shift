@@ -79,7 +79,7 @@ $GLOBALS['tables_made'] = array();
 $GLOBALS['opts'] = array('bt_mcp_mode' => 'yolo'); $GLOBALS['uid'] = 0; $GLOBALS['audit'] = array();
 bt_mcp_activate();
 ok('smart' === $GLOBALS['opts']['bt_mcp_mode'], 'stored yolo with no ack migrates to smart');
-ok('5' === $GLOBALS['opts']['bt_mcp_db_version'], 'db_version bumped to 5 (undo restore_hint LONGTEXT)');
+ok('6' === $GLOBALS['opts']['bt_mcp_db_version'], 'db_version bumped to 6 (pending queue keeps credential scope)');
 ok(array('undo','pending','tokens') === $GLOBALS['tables_made'], 'activation creates the undo, pending and tokens tables');
 ok(!empty($GLOBALS['audit']) && false !== strpos(end($GLOBALS['audit'])[2], 'yolo->smart'), 'migration is audited');
 $GLOBALS['opts'] = array('bt_mcp_mode' => 'yolo', 'bt_mcp_yolo_ack' => array('user_id' => 1, 'time' => 1700000000));

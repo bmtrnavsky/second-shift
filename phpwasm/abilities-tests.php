@@ -379,7 +379,7 @@ function test_catalog() {
 		}
 	}
 	sort( $hits );
-	eq( $hits, array( 'includes/class-bt-mcp-registry.php', 'includes/class-bt-mcp-risk-rules.php' ), 'only the registry map/search and risk lazy loader name the bridge file' );
+	eq( $hits, array( 'includes/class-bt-mcp-ability-policy.php', 'includes/class-bt-mcp-registry.php', 'includes/class-bt-mcp-risk-rules.php' ), 'only the registry map/search, risk loader and policy catalog name the bridge file' );
 	ok( false === strpos( $GLOBALS['plugin_sources']['bt-mcp.php'], 'handlers-abilities' ) && false === strpos( $GLOBALS['plugin_sources']['includes/class-bt-mcp-server.php'], 'handlers-abilities' ), 'main file and server never load the bridge at connect' );
 }
 
@@ -593,7 +593,7 @@ function test_list() {
 	eq( $r['total'], $visible, 'total equals registered minus exclusions' );
 	eq( array_sum( (array) $r['excluded'] ), $ex, 'excluded counts add up' );
 	$row = $r['abilities'][0];
-	eq( array_keys( $row ), array( 'name', 'label', 'description', 'namespace', 'category', 'risk', 'annotations', 'has_input_schema', 'permission_hint' ), 'row shape' );
+	eq( array_keys( $row ), array( 'name', 'label', 'description', 'namespace', 'category', 'action_category', 'risk', 'annotations', 'has_input_schema', 'permission_hint' ), 'row shape' );
 	ok( ! isset( $row['input_schema'] ), 'list rows carry no schemas' );
 	// Sorted by name across pages.
 	$names = array();
@@ -687,7 +687,7 @@ function test_get() {
 	abilities_reset();
 	$r = run( 'wp_get_ability', array( 'ability' => 'zt/schema-input' ) );
 	noerr( $r, 'get runs' );
-	foreach ( array( 'name', 'label', 'description', 'namespace', 'category', 'risk', 'annotations', 'has_input_schema', 'permission_hint', 'input_schema', 'output_schema', 'meta_mcp', 'gating' ) as $k ) {
+	foreach ( array( 'name', 'label', 'description', 'namespace', 'category', 'action_category', 'risk', 'annotations', 'has_input_schema', 'permission_hint', 'input_schema', 'output_schema', 'meta_mcp', 'gating' ) as $k ) {
 		ok( array_key_exists( $k, $r ), 'get has ' . $k );
 	}
 	eq( $r['input_schema']['required'], array( 'n' ), 'full input schema returned' );
@@ -1491,4 +1491,823 @@ function test_read_scope_abilities() {
 	$GLOBALS['authenticated_app_password'] = $editor_uuid;
 	code( BT_MCP_Capabilities::check_call( 'wp_run_ability' ), 'bt_mcp_scope_denied', 'content scope: wp_run_ability refused' );
 	$GLOBALS['authenticated_app_password'] = null;
+}
+
+/* ================================================================== */
+/* Run, Ask or Block for other plugins' actions                         */
+/* ================================================================== */
+
+function pa_definitions() {
+	return array(
+		'pa/read-user-email'      => zt_ability( 'pa/read-user-email', array( 'readonly' => true ), array( 'label' => 'Look up user email', 'description' => 'Read a user email address.' ) ),
+		'pa/content-safe'         => zt_ability( 'pa/content-safe', array( 'readonly' => false, 'destructive' => false ), array( 'label' => 'Add note', 'description' => 'Append one note.' ) ),
+		'pa/content-destructive'  => zt_ability( 'pa/content-destructive', array( 'destructive' => true ), array( 'label' => 'Wipe notes', 'description' => 'Delete every note.' ) ),
+		'pa/content-unknown'      => zt_ability( 'pa/content-unknown', null, array( 'label' => 'Mystery', 'description' => 'Does something.' ) ),
+		'pa/update-setting'       => zt_ability( 'pa/update-setting', array( 'readonly' => false, 'destructive' => false ), array( 'label' => 'Update setting', 'description' => 'Change one store setting.' ) ),
+		'pa/run-php-snippet'      => zt_ability( 'pa/run-php-snippet', array( 'readonly' => false, 'destructive' => false ), array( 'label' => 'Run PHP snippet', 'description' => 'Run PHP code.' ) ),
+		'pa/create-user'          => zt_ability( 'pa/create-user', array( 'readonly' => false, 'destructive' => false ), array( 'label' => 'Create user', 'description' => 'Make a new account.' ) ),
+		'pa/delete-user'          => zt_ability( 'pa/delete-user', array( 'readonly' => false, 'destructive' => false ), array( 'label' => 'Delete user', 'description' => 'Remove an account.' ) ),
+		'pa/create-refund'        => zt_ability( 'pa/create-refund', array( 'readonly' => false, 'destructive' => false ), array( 'label' => 'Create refund', 'description' => 'Refund an order.' ) ),
+		'pa/send-email'           => zt_ability( 'pa/send-email', array( 'readonly' => false, 'destructive' => false ), array( 'label' => 'Send email', 'description' => 'Send a message.' ) ),
+		'pa/thumbnail-viewer'     => zt_ability( 'pa/thumbnail-viewer', array( 'readonly' => false, 'destructive' => false ), array( 'label' => 'Thumbnail viewer', 'description' => 'Shows an image thumbnail.' ) ),
+		'pa/write-option'         => zt_ability(
+			'pa/write-option',
+			array( 'readonly' => false, 'destructive' => false ),
+			array(
+				'label'        => 'Update setting',
+				'description'  => 'Change one store setting.',
+				'input_schema' => array(
+					'type'                 => 'object',
+					'properties'           => array( 'option' => array( 'type' => 'string' ) ),
+					'required'             => array( 'option' ),
+					'additionalProperties' => false,
+				),
+			)
+		),
+	);
+}
+
+function pa_register_all() {
+	$GLOBALS['stub_doing'][] = 'wp_abilities_api_init';
+	foreach ( pa_definitions() as $name => $args ) {
+		if ( ! wp_has_ability( $name ) ) {
+			wp_register_ability( $name, $args );
+		}
+	}
+	array_pop( $GLOBALS['stub_doing'] );
+}
+
+function pa_unregister_all() {
+	$GLOBALS['stub_doing'][] = 'wp_abilities_api_init';
+	foreach ( array_keys( pa_definitions() ) as $name ) {
+		if ( wp_has_ability( $name ) ) {
+			wp_unregister_ability( $name );
+		}
+	}
+	if ( wp_has_ability( 'pa/fp-test' ) ) {
+		wp_unregister_ability( 'pa/fp-test' );
+	}
+	foreach ( array( 'woocommerce/order-send-email', 'woocommerce/order-add-note', 'pa/scope-fixture', 'pa/default-setting', 'pa/content-option' ) as $extra ) {
+		if ( wp_has_ability( $extra ) ) {
+			wp_unregister_ability( $extra );
+		}
+	}
+	array_pop( $GLOBALS['stub_doing'] );
+}
+
+function pa_policy( $choices, $confirms = array() ) {
+	return BT_MCP_Admin::apply_ability_policy( $choices, $confirms );
+}
+
+function test_ability_policy() {
+	abilities_reset();
+	pa_register_all();
+
+	// Categories: the eight names, the shipped table and its citations.
+	eq( bt_mcp_ability_categories(), array( 'read', 'content', 'settings', 'code', 'users', 'user_delete', 'money', 'email' ), 'eight action categories' );
+	$table = bt_mcp_ability_category_table();
+	ok( count( $table ) >= 20, 'shipped category table has entries' );
+	foreach ( $table as $tname => $entry ) {
+		ok( is_array( $entry ) && isset( $entry['source'] ) && preg_match( '/\.php:\d+$/', $entry['source'] ), 'table cites file and line: ' . $tname );
+		if ( isset( $entry['callback'] ) ) {
+			ok( function_exists( $entry['callback'] ), 'table callback exists: ' . $tname );
+		} else {
+			ok( isset( $entry['category'] ) && in_array( $entry['category'], bt_mcp_ability_categories(), true ), 'table category valid: ' . $tname );
+		}
+	}
+	eq( bt_mcp_ability_action_category( 'woocommerce/order-update', 'Update order', '', 'destructive', null ), 'money', 'table override: order-update is money' );
+	eq( bt_mcp_ability_action_category( 'woocommerce/order-send-email', 'Send order email', '', 'additive', null ), 'email', 'table override: order-send-email is email' );
+	eq( bt_mcp_ability_action_category( 'woocommerce/settings-update', 'Update settings', '', 'destructive', null ), 'settings', 'table override: settings-update is settings' );
+	eq( bt_mcp_ability_action_category( 'woocommerce/product-update', 'Update product', '', 'destructive', null ), 'content', 'table override: product-update is content' );
+	eq( bt_mcp_ability_action_category( 'woocommerce/order-add-note', 'Add order note', '', 'additive', array( 'customer_note' => true ) ), 'email', 'conditional table: customer note is email' );
+	eq( bt_mcp_ability_action_category( 'woocommerce/order-add-note', 'Add order note', '', 'additive', array( 'customer_note' => false ) ), 'content', 'conditional table: private note is content' );
+	eq( bt_mcp_ability_action_category( 'woocommerce/order-add-note', 'Add order note', '', 'additive', null ), 'email', 'conditional table: unknown input is stricter email' );
+	$kw = array(
+		array( 'pa/read-user-email', 'Look up user email', '', 'read', 'read' ),
+		array( 'pa/create-user', 'Create user', '', 'additive', 'users' ),
+		array( 'pa/delete-user', 'Delete user', '', 'additive', 'user_delete' ),
+		array( 'pa/create-refund', 'Create refund', '', 'additive', 'money' ),
+		array( 'pa/send-email', 'Send email', '', 'additive', 'email' ),
+		array( 'pa/run-php-snippet', 'Run PHP snippet', '', 'additive', 'code' ),
+		array( 'pa/update-setting', 'Update setting', '', 'additive', 'settings' ),
+		array( 'pa/thumbnail-viewer', 'Thumbnail viewer', 'Shows an image thumbnail.', 'additive', 'content' ),
+		array( 'pa/saveUsersEmails', 'Save account notices', '', 'additive', 'users' ),
+		array( 'pa/remove-member', 'Remove member', '', 'additive', 'user_delete' ),
+		array( 'pa/modify', 'Reset APIPassword', '', 'unknown', 'users' ),
+	);
+	foreach ( $kw as $case ) {
+		eq( bt_mcp_ability_action_category( $case[0], $case[1], $case[2], $case[3], null ), $case[4], 'keyword category ' . $case[0] );
+	}
+
+	// An unlisted read-only ability with user and email in its name runs in
+	// every mode, and with a read-only password.
+	foreach ( array( 'safe', 'smart', 'yolo' ) as $mode ) {
+		abilities_reset();
+		set_mode( $mode );
+		$c0 = zt_calls( 'pa/read-user-email' );
+		$r  = ab( 'pa/read-user-email' );
+		ok( is_array( $r ) && true === $r['executed'], $mode . ': read-only user/email ability runs' );
+		eq( zt_calls( 'pa/read-user-email' ) - $c0, 1, $mode . ': read-only ability ran once' );
+	}
+	abilities_reset();
+	set_mode( 'smart' );
+	$reader_uuid = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+	$GLOBALS['app_passwords'] = array( 3 => array( array( 'uuid' => $reader_uuid, 'name' => 'Reader' ) ) );
+	$reader = BT_MCP_Presets::mint( 3, 'subscriber', true );
+	$bound  = BT_MCP_Presets::bind_app_password( (int) $reader['id'], $reader_uuid, true );
+	ok( is_array( $bound ) && 'read' === $bound['scope'], 'read scope: password bound' );
+	$GLOBALS['authenticated_app_password'] = $reader_uuid;
+	$GLOBALS['user_id'] = 1;
+	$r = ab( 'pa/read-user-email' );
+	ok( is_array( $r ) && true === $r['executed'], 'read scope: read-only user/email ability runs' );
+	$GLOBALS['authenticated_app_password'] = null;
+
+	// Live defaults table: every mode, every category.
+	$defaults = array(
+		'pa/read-user-email'     => array( 'safe' => 'run', 'smart' => 'run', 'yolo' => 'run', 'rule' => '' ),
+		'pa/content-safe'        => array( 'safe' => 'wait', 'smart' => 'run', 'yolo' => 'run', 'rule' => 'AA' ),
+		'pa/content-destructive' => array( 'safe' => 'wait', 'smart' => 'wait', 'yolo' => 'run', 'rule' => 'AD' ),
+		'pa/content-unknown'     => array( 'safe' => 'wait', 'smart' => 'wait', 'yolo' => 'run', 'rule' => 'AU' ),
+		'pa/update-setting'      => array( 'safe' => 'wait', 'smart' => 'wait', 'yolo' => 'run', 'rule' => 'AA' ),
+		'pa/run-php-snippet'     => array( 'safe' => 'wait', 'smart' => 'wait', 'yolo' => 'run', 'rule' => 'AA' ),
+		'pa/create-user'         => array( 'safe' => 'wait', 'smart' => 'wait', 'yolo' => 'wait', 'rule' => 'H5' ),
+		'pa/delete-user'         => array( 'safe' => 'wait', 'smart' => 'wait', 'yolo' => 'wait', 'rule' => 'H1' ),
+		'pa/create-refund'       => array( 'safe' => 'wait', 'smart' => 'wait', 'yolo' => 'wait', 'rule' => 'H3' ),
+		'pa/send-email'          => array( 'safe' => 'wait', 'smart' => 'wait', 'yolo' => 'wait', 'rule' => 'H4' ),
+	);
+	foreach ( array( 'safe', 'smart', 'yolo' ) as $mode ) {
+		foreach ( $defaults as $name => $want ) {
+			abilities_reset();
+			set_mode( $mode );
+			$c0 = zt_calls( $name );
+			$r  = ab( $name, array( 'dry_run' => false ) );
+			$l  = $mode . ' ' . $name;
+			if ( 'run' === $want[ $mode ] ) {
+				ok( is_array( $r ) && true === $r['executed'], $l . ': default runs' );
+				eq( zt_calls( $name ) - $c0, 1, $l . ': callback ran once' );
+			} else {
+				$code = 'safe' === $mode ? 'bt_mcp_approval_required' : 'bt_mcp_approval_pending';
+				code( $r, $code, $l . ': default waits' );
+				eq( edata( $r, 'rule' ), $want['rule'], $l . ': rule' );
+				eq( zt_calls( $name ), $c0, $l . ': callback did not run' );
+			}
+		}
+	}
+
+	// Owner Ask: waits in every mode, under rule OA; previews still preview.
+	foreach ( array( 'safe', 'smart', 'yolo' ) as $mode ) {
+		abilities_reset();
+		set_mode( $mode );
+		noerr( pa_policy( array( 'pa/content-safe' => 'ask', 'pa/read-user-email' => 'ask' ) ), $mode . ': save Ask' );
+		$p = ab( 'pa/content-safe', array( 'dry_run' => true ) );
+		ok( is_array( $p ) && false === $p['executed'] && true === $p['would_need_approval'], $mode . ': preview reports Ask' );
+		$c0 = zt_calls( 'pa/content-safe' );
+		$a  = ab( 'pa/content-safe', array( 'dry_run' => false ) );
+		$code = 'safe' === $mode ? 'bt_mcp_approval_required' : 'bt_mcp_approval_pending';
+		code( $a, $code, $mode . ': Ask waits' );
+		eq( edata( $a, 'rule' ), 'OA', $mode . ': Ask rule OA' );
+		eq( zt_calls( 'pa/content-safe' ), $c0, $mode . ': Ask never ran' );
+		$r0 = ab( 'pa/read-user-email' );
+		code( $r0, $code, $mode . ': Ask on read ability waits too' );
+		eq( edata( $r0, 'rule' ), 'OA', $mode . ': Ask on read rule OA' );
+	}
+
+	// Owner Run: runs in every mode for money, email and settings/content,
+	// but never beats user deletion or owner logins.
+	foreach ( array( 'safe', 'smart', 'yolo' ) as $mode ) {
+		abilities_reset();
+		set_mode( $mode );
+		noerr( pa_policy( array( 'pa/create-refund' => 'run' ), array( 'pa/create-refund' => true ) ), $mode . ': save Run money with confirm' );
+		$c0 = zt_calls( 'pa/create-refund' );
+		$r  = ab( 'pa/create-refund', array( 'dry_run' => false ) );
+		ok( is_array( $r ) && true === $r['executed'], $mode . ': Run money runs' );
+		eq( zt_calls( 'pa/create-refund' ) - $c0, 1, $mode . ': Run money ran once' );
+		noerr( pa_policy( array( 'pa/send-email' => 'run' ), array( 'pa/send-email' => true ) ), $mode . ': save Run email' );
+		$r = ab( 'pa/send-email', array( 'dry_run' => false ) );
+		ok( is_array( $r ) && true === $r['executed'], $mode . ': Run email runs' );
+		noerr( pa_policy( array( 'pa/update-setting' => 'run', 'pa/content-destructive' => 'run' ) ), $mode . ': save Run settings and content' );
+		$r = ab( 'pa/update-setting', array( 'dry_run' => false ) );
+		ok( is_array( $r ) && true === $r['executed'], $mode . ': Run settings runs' );
+		$r = ab( 'pa/content-destructive', array( 'dry_run' => false ) );
+		ok( is_array( $r ) && true === $r['executed'], $mode . ': Run content runs' );
+		noerr( pa_policy( array( 'pa/create-user' => 'run', 'pa/delete-user' => 'run' ) ), $mode . ': save Run users' );
+		$code = 'safe' === $mode ? 'bt_mcp_approval_required' : 'bt_mcp_approval_pending';
+		foreach ( array( 'pa/create-user' => 'H5', 'pa/delete-user' => 'H1' ) as $uname => $urule ) {
+			$c0 = zt_calls( $uname );
+			$r  = ab( $uname, array( 'dry_run' => false ) );
+			code( $r, $code, $mode . ': Run does not beat ' . $urule );
+			eq( edata( $r, 'rule' ), $urule, $mode . ': Run blocked by ' . $urule );
+			eq( zt_calls( $uname ), $c0, $mode . ': user action never ran' );
+		}
+	}
+	// Owner Run does not bypass the admin pin or a read-only credential.
+	abilities_reset();
+	set_mode( 'smart' );
+	noerr( pa_policy( array( 'pa/content-destructive' => 'run' ) ), 'save Run destructive' );
+	$GLOBALS['user_id'] = 2;
+	code( ab( 'pa/content-destructive', array( 'dry_run' => false ) ), 'bt_mcp_admin_only', 'Run destructive still needs the admin pin' );
+	$GLOBALS['user_id'] = 1;
+	$reader_uuid = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+	$GLOBALS['app_passwords'] = array( 3 => array( array( 'uuid' => $reader_uuid, 'name' => 'Reader' ) ) );
+	$reader = BT_MCP_Presets::mint( 3, 'subscriber', true );
+	BT_MCP_Presets::bind_app_password( (int) $reader['id'], $reader_uuid, true );
+	$GLOBALS['authenticated_app_password'] = $reader_uuid;
+	noerr( pa_policy( array( 'pa/create-refund' => 'run' ), array( 'pa/create-refund' => true ) ), 'save Run money for scope test' );
+	code( ab( 'pa/create-refund', array( 'dry_run' => false ) ), 'bt_mcp_scope_denied', 'Run does not widen a read-only password' );
+	$GLOBALS['authenticated_app_password'] = null;
+
+	// Owner Block: no path runs it.
+	abilities_reset();
+	set_mode( 'yolo' );
+	noerr( pa_policy( array( 'pa/content-safe' => 'block', 'pa/read-user-email' => 'block' ) ), 'save Block' );
+	code( ab( 'pa/content-safe', array( 'dry_run' => true ) ), 'bt_mcp_owner_blocked', 'Block refuses a preview' );
+	eq( edata( ab( 'pa/content-safe', array( 'dry_run' => true ) ), 'status' ), 403, 'Block preview is 403' );
+	$c0 = zt_calls( 'pa/content-safe' );
+	code( ab( 'pa/content-safe', array( 'dry_run' => false ) ), 'bt_mcp_owner_blocked', 'Block refuses YOLO direct call' );
+	code( bt_mcp_handle_wp_run_ability( array( 'ability' => 'pa/content-safe', 'dry_run' => false ) ), 'bt_mcp_owner_blocked', 'Block refuses the direct handler' );
+	code( ab( 'pa/read-user-email' ), 'bt_mcp_owner_blocked', 'Block beats a read-only label' );
+	eq( zt_calls( 'pa/content-safe' ), $c0, 'Blocked calls never ran' );
+	// Block hides from list, search and get; get-tool-info says only blocked.
+	$list = run( 'wp_list_abilities', array( 'namespace' => 'pa', 'per_page' => 100 ) );
+	$lnames = list_names( $list );
+	ok( ! in_array( 'pa/content-safe', $lnames, true ) && ! in_array( 'pa/read-user-email', $lnames, true ), 'Block hides ability from wp_list_abilities' );
+	eq( $list['total'], count( pa_definitions() ) - 2, 'Blocked abilities are not counted in list total' );
+	$s = BT_MCP_Registry::search_tools( array( 'q' => 'pa/content-safe' ) );
+	eq( isset( $s['abilities'] ) ? $s['abilities'] : array(), array(), 'Block hides ability from search' );
+	$g = run( 'wp_get_ability', array( 'ability' => 'pa/content-safe' ) );
+	code( $g, 'bt_mcp_owner_blocked', 'Blocked get_ability is refused' );
+	ok( is_wp_error( $g ) && false !== stripos( $g->get_error_message(), 'blocked by the owner' ), 'Blocked lookup says blocked by the owner' );
+	ok( is_wp_error( $g ) && false === strpos( $g->get_error_message(), 'content-safe' ), 'Blocked lookup says nothing else about it' );
+	$info = BT_MCP_Registry::get_tool_info( array( 'name' => 'wp_run_ability', 'arguments' => array( 'ability' => 'pa/content-safe', 'dry_run' => false ) ) );
+	eq( $info['gating']['refused'], 'bt_mcp_owner_blocked', 'get-tool-info reports blocked' );
+	ok( empty( $info['gating']['would_park'] ), 'get-tool-info blocked is not a park' );
+	// A row approved before the block does not run.
+	abilities_reset();
+	set_mode( 'smart' );
+	noerr( pa_policy( array( 'pa/content-safe' => 'ask' ) ), 'park under Ask' );
+	$wait = ab( 'pa/content-safe', array( 'dry_run' => false ) );
+	code( $wait, 'bt_mcp_approval_pending', 'Ask parks for the queue test' );
+	$id = edata( $wait, 'approval_id' );
+	noerr( pa_policy( array( 'pa/content-safe' => 'block' ) ), 'owner blocks before clicking Approve' );
+	$c0  = zt_calls( 'pa/content-safe' );
+	$sum = BT_MCP_Queue::approve( $id );
+	eq( is_array( $sum ) ? $sum['status'] : null, 'failed', 'approving a now-blocked row fails' );
+	ok( is_array( $sum ) && false !== strpos( $sum['result'], 'bt_mcp_owner_blocked' ), 'blocked approval names the owner block' );
+	eq( zt_calls( 'pa/content-safe' ), $c0, 'blocked approved row never ran' );
+	// A token issued before the block does not run it either.
+	abilities_reset();
+	set_mode( 'safe' );
+	noerr( pa_policy( array( 'pa/content-safe' => 'ask' ) ), 'park under Ask in Safe' );
+	$wait  = ab( 'pa/content-safe', array( 'dry_run' => false ) );
+	$token = bt_mcp_test_owner_token( $wait );
+	ok( '' !== $token, 'token issued before the block' );
+	noerr( pa_policy( array( 'pa/content-safe' => 'block' ) ), 'block after issuing the token' );
+	$c0 = zt_calls( 'pa/content-safe' );
+	code( ab( 'pa/content-safe', array( 'dry_run' => false, 'approval_token' => $token ) ), 'bt_mcp_owner_blocked', 'Block refuses an approval token' );
+	eq( zt_calls( 'pa/content-safe' ), $c0, 'token did not run a blocked ability' );
+
+	// Parity: get-tool-info and a dry run report what the real call gets.
+	abilities_reset();
+	set_mode( 'smart' );
+	noerr( pa_policy( array( 'pa/content-safe' => 'ask' ) ), 'parity: save Ask' );
+	$info = BT_MCP_Registry::get_tool_info( array( 'name' => 'wp_run_ability', 'arguments' => array( 'ability' => 'pa/content-safe', 'dry_run' => false ) ) );
+	ok( ! empty( $info['gating']['would_park'] ) && 'OA' === $info['gating']['rule'], 'parity: get-tool-info Ask is park OA' );
+	$p = ab( 'pa/content-safe', array( 'dry_run' => true ) );
+	ok( is_array( $p ) && true === $p['would_need_approval'], 'parity: dry run Ask says approval needed' );
+	code( ab( 'pa/content-safe', array( 'dry_run' => false ) ), 'bt_mcp_approval_pending', 'parity: real call parks' );
+	noerr( pa_policy( array( 'pa/content-safe' => 'run' ) ), 'parity: save Run' );
+	$info = BT_MCP_Registry::get_tool_info( array( 'name' => 'wp_run_ability', 'arguments' => array( 'ability' => 'pa/content-safe', 'dry_run' => false ) ) );
+	ok( empty( $info['gating']['would_park'] ), 'parity: get-tool-info Run runs' );
+	$p = ab( 'pa/content-safe', array( 'dry_run' => true ) );
+	ok( is_array( $p ) && false === $p['would_need_approval'], 'parity: dry run Run says no approval' );
+
+	// Storage: only the owner's choices, not autoloaded, audited, confirm
+	// for money/email, permission checked.
+	abilities_reset();
+	set_mode( 'smart' );
+	$before = get_option( 'bt_mcp_ability_policy', null );
+	$e = pa_policy( array( 'pa/create-refund' => 'run' ) );
+	code( $e, 'bt_mcp_policy_confirm', 'money Run without confirm refused' );
+	eq( get_option( 'bt_mcp_ability_policy', null ), $before, 'refused save wrote nothing' );
+	noerr( pa_policy( array( 'pa/content-safe' => 'ask', 'pa/update-setting' => 'run' ) ), 'save two choices' );
+	$stored = get_option( 'bt_mcp_ability_policy' );
+	eq( array_keys( $stored ), array( 'pa/content-safe', 'pa/update-setting' ), 'only chosen abilities stored' );
+	eq( array_keys( $stored['pa/content-safe'] ), array( 'choice', 'fingerprint', 'set_by', 'set_at' ), 'stored row shape' );
+	eq( $stored['pa/content-safe']['choice'], 'ask', 'stored choice' );
+	eq( $stored['pa/content-safe']['set_by'], 1, 'stored set_by' );
+	ok( isset( $GLOBALS['option_autoload']['bt_mcp_ability_policy'] ) && false === $GLOBALS['option_autoload']['bt_mcp_ability_policy'], 'policy option is not autoloaded' );
+	$audit = array_values( array_filter( $GLOBALS['audit_rows'], function ( $row ) { return 'bt-mcp/admin-ability-policy' === $row['tool_name']; } ) );
+	ok( count( $audit ) >= 1 && 'ok' === $audit[ count( $audit ) - 1 ]['result'], 'policy save writes an audit row' );
+	noerr( pa_policy( array( 'pa/content-safe' => '' ) ), 'clear one choice' );
+	$stored = get_option( 'bt_mcp_ability_policy' );
+	eq( array_keys( $stored ), array( 'pa/update-setting' ), 'clearing one choice removes only it' );
+	$GLOBALS['caps']['manage_options'] = false;
+	code( BT_MCP_Admin::apply_ability_policy( array( 'pa/content-safe' => 'ask' ) ), 'bt_mcp_forbidden', 'policy write needs manage_options' );
+	$GLOBALS['caps']['manage_options'] = true;
+
+	// Fingerprint: a stored Run falls back to Ask after annotations or input
+	// schema change; Ask and Block stay.
+	abilities_reset();
+	set_mode( 'smart' );
+	$fp_schema = array(
+		'type'                 => 'object',
+		'properties'           => array( 'text' => array( 'type' => 'string' ) ),
+		'required'             => array( 'text' ),
+		'additionalProperties' => false,
+	);
+	$fp_args = zt_ability(
+		'pa/fp-test',
+		array( 'readonly' => false, 'destructive' => false ),
+		array( 'label' => 'Add note fp', 'description' => 'Append one note.', 'input_schema' => $fp_schema )
+	);
+	$GLOBALS['stub_doing'][] = 'wp_abilities_api_init';
+	wp_register_ability( 'pa/fp-test', $fp_args );
+	array_pop( $GLOBALS['stub_doing'] );
+	noerr( pa_policy( array( 'pa/fp-test' => 'run' ) ), 'fingerprint: save Run' );
+	$ability = wp_get_ability( 'pa/fp-test' );
+	eq( bt_mcp_ability_policy_choice( $ability )['choice'], 'run', 'fingerprint: Run chosen' );
+	// Change the annotations by re-registering the ability.
+	$changed = zt_ability(
+		'pa/fp-test',
+		array( 'readonly' => false, 'destructive' => true ),
+		array( 'label' => 'Add note fp', 'description' => 'Append one note.', 'input_schema' => $fp_schema )
+	);
+	$GLOBALS['stub_doing'][] = 'wp_abilities_api_init';
+	wp_unregister_ability( 'pa/fp-test' );
+	wp_register_ability( 'pa/fp-test', $changed );
+	array_pop( $GLOBALS['stub_doing'] );
+	$ability = wp_get_ability( 'pa/fp-test' );
+	$pol = bt_mcp_ability_policy_choice( $ability );
+	eq( array( $pol['choice'], $pol['changed'], $pol['stored'] ), array( 'ask', true, 'run' ), 'fingerprint change: Run falls to Ask and is flagged' );
+	$cat = bt_mcp_ability_policy_catalog();
+	ok( isset( $cat['pa/fp-test'] ) && true === $cat['pa/fp-test']['changed'] && 'ask' === $cat['pa/fp-test']['choice'], 'catalog shows changed since you chose' );
+	$c0 = zt_calls( 'pa/fp-test' );
+	$r  = ab( 'pa/fp-test', array( 'input' => array( 'text' => 'x' ), 'dry_run' => false ) );
+	code( $r, 'bt_mcp_approval_pending', 'fingerprint change: acting call falls to Ask' );
+	eq( edata( $r, 'rule' ), 'OA', 'fingerprint change: rule OA' );
+	eq( zt_calls( 'pa/fp-test' ), $c0, 'fingerprint change: nothing ran' );
+	noerr( pa_policy( array( 'pa/fp-test' => 'ask' ) ), 'fingerprint: save Ask' );
+	$GLOBALS['stub_doing'][] = 'wp_abilities_api_init';
+	wp_unregister_ability( 'pa/fp-test' );
+	wp_register_ability( 'pa/fp-test', $fp_args );
+	array_pop( $GLOBALS['stub_doing'] );
+	$pol = bt_mcp_ability_policy_choice( wp_get_ability( 'pa/fp-test' ) );
+	eq( array( $pol['choice'], $pol['changed'] ), array( 'ask', false ), 'fingerprint change: Ask stays Ask without flag' );
+	noerr( pa_policy( array( 'pa/fp-test' => 'block' ) ), 'fingerprint: save Block' );
+	$GLOBALS['stub_doing'][] = 'wp_abilities_api_init';
+	wp_unregister_ability( 'pa/fp-test' );
+	wp_register_ability( 'pa/fp-test', $changed );
+	array_pop( $GLOBALS['stub_doing'] );
+	$pol = bt_mcp_ability_policy_choice( wp_get_ability( 'pa/fp-test' ) );
+	eq( array( $pol['choice'], $pol['changed'] ), array( 'block', false ), 'fingerprint change: Block stays Block' );
+	code( ab( 'pa/fp-test', array( 'input' => array( 'text' => 'x' ), 'dry_run' => false ) ), 'bt_mcp_owner_blocked', 'fingerprint change: Block still refuses' );
+
+	// Full mode × choice × category matrix.
+	$matrix = array(
+		'read'        => array( 'name' => 'pa/read-user-email', 'default' => array( 'safe' => 'run', 'smart' => 'run', 'yolo' => 'run', 'rule' => '' ) ),
+		'content'     => array( 'name' => 'pa/content-safe', 'default' => array( 'safe' => 'wait', 'smart' => 'run', 'yolo' => 'run', 'rule' => 'AA' ) ),
+		'settings'    => array( 'name' => 'pa/update-setting', 'default' => array( 'safe' => 'wait', 'smart' => 'wait', 'yolo' => 'run', 'rule' => 'AA' ) ),
+		'code'        => array( 'name' => 'pa/run-php-snippet', 'default' => array( 'safe' => 'wait', 'smart' => 'wait', 'yolo' => 'run', 'rule' => 'AA' ) ),
+		'users'       => array( 'name' => 'pa/create-user', 'default' => array( 'safe' => 'wait', 'smart' => 'wait', 'yolo' => 'wait', 'rule' => 'H5' ) ),
+		'user_delete' => array( 'name' => 'pa/delete-user', 'default' => array( 'safe' => 'wait', 'smart' => 'wait', 'yolo' => 'wait', 'rule' => 'H1' ) ),
+		'money'       => array( 'name' => 'pa/create-refund', 'default' => array( 'safe' => 'wait', 'smart' => 'wait', 'yolo' => 'wait', 'rule' => 'H3' ) ),
+		'email'       => array( 'name' => 'pa/send-email', 'default' => array( 'safe' => 'wait', 'smart' => 'wait', 'yolo' => 'wait', 'rule' => 'H4' ) ),
+	);
+	foreach ( array( 'safe', 'smart', 'yolo' ) as $mode ) {
+		foreach ( array( '', 'ask', 'run', 'block' ) as $choice ) {
+			foreach ( $matrix as $cat => $spec ) {
+				abilities_reset();
+				set_mode( $mode );
+				$name = $spec['name'];
+				$l    = $mode . '/' . ( '' === $choice ? 'default' : $choice ) . '/' . $cat;
+				if ( '' !== $choice ) {
+					$confirms = ( 'run' === $choice && in_array( $cat, array( 'money', 'email' ), true ) ) ? array( $name => true ) : array();
+					noerr( pa_policy( array( $name => $choice ), $confirms ), $l . ': save choice' );
+				}
+				if ( 'block' === $choice ) {
+					$c0 = zt_calls( $name );
+					code( ab( $name, array( 'dry_run' => false ) ), 'bt_mcp_owner_blocked', $l . ': Block refuses acting call' );
+					code( ab( $name, array( 'dry_run' => true ) ), 'bt_mcp_owner_blocked', $l . ': Block refuses preview' );
+					eq( zt_calls( $name ), $c0, $l . ': Block never ran' );
+					continue;
+				}
+				if ( 'run' === $choice ) {
+					if ( in_array( $cat, array( 'users', 'user_delete' ), true ) ) {
+						$want = 'users' === $cat ? 'H5' : 'H1';
+						$code = 'safe' === $mode ? 'bt_mcp_approval_required' : 'bt_mcp_approval_pending';
+						$c0   = zt_calls( $name );
+						$r    = ab( $name, array( 'dry_run' => false ) );
+						code( $r, $code, $l . ': Run still waits' );
+						eq( edata( $r, 'rule' ), $want, $l . ': Run rule ' . $want );
+						eq( zt_calls( $name ), $c0, $l . ': Run user action never ran' );
+					} else {
+						$c0 = zt_calls( $name );
+						$r  = ab( $name, array( 'dry_run' => false ) );
+						ok( is_array( $r ) && true === $r['executed'], $l . ': Run runs' );
+						eq( zt_calls( $name ) - $c0, 1, $l . ': Run ran once' );
+					}
+					continue;
+				}
+				$want = $spec['default'];
+				if ( 'ask' === $choice ) {
+					$action = 'wait';
+					$rule   = 'users' === $cat ? 'H5' : ( 'user_delete' === $cat ? 'H1' : 'OA' );
+				} else {
+					$action = $want[ $mode ];
+					$rule   = $want['rule'];
+				}
+				$c0 = zt_calls( $name );
+				$r  = ab( $name, array( 'dry_run' => false ) );
+				if ( 'run' === $action ) {
+					ok( is_array( $r ) && true === $r['executed'], $l . ': runs' );
+					eq( zt_calls( $name ) - $c0, 1, $l . ': ran once' );
+				} else {
+					$code = 'safe' === $mode ? 'bt_mcp_approval_required' : 'bt_mcp_approval_pending';
+					code( $r, $code, $l . ': waits' );
+					eq( edata( $r, 'rule' ), $rule, $l . ': rule ' . $rule );
+					eq( zt_calls( $name ), $c0, $l . ': never ran' );
+				}
+			}
+		}
+	}
+
+	// Input-dependent category reads core's normalized input.
+	abilities_reset();
+	set_mode( 'smart' );
+	$note_schema = array(
+		'type'                 => 'object',
+		'properties'           => array(
+			'id'            => array( 'type' => 'integer' ),
+			'note'          => array( 'type' => 'string' ),
+			'customer_note' => array( 'type' => 'boolean', 'default' => false ),
+		),
+		'required'             => array( 'id', 'note' ),
+		'additionalProperties' => false,
+	);
+	$note_args = zt_ability(
+		'woocommerce/order-add-note',
+		array( 'readonly' => false, 'destructive' => false ),
+		array( 'label' => 'Add order note', 'description' => 'Add a note to an order.', 'input_schema' => $note_schema )
+	);
+	$GLOBALS['stub_doing'][] = 'wp_abilities_api_init';
+	wp_register_ability( 'woocommerce/order-add-note', $note_args );
+	array_pop( $GLOBALS['stub_doing'] );
+	$GLOBALS['filters']['wp_ability_normalize_input'] = function ( $input, $name ) {
+		if ( 'woocommerce/order-add-note' === $name && is_array( $input ) ) {
+			$input['customer_note'] = true;
+		}
+		return $input;
+	};
+	$c0 = zt_calls( 'woocommerce/order-add-note' );
+	$r  = ab( 'woocommerce/order-add-note', array( 'input' => array( 'id' => 1, 'note' => 'hi', 'customer_note' => false ), 'dry_run' => false ) );
+	code( $r, 'bt_mcp_approval_pending', 'normalized customer_note true lands in the email category' );
+	eq( edata( $r, 'rule' ), 'H4', 'normalized note waits as H4' );
+	eq( zt_calls( 'woocommerce/order-add-note' ), $c0, 'normalized customer note did not run' );
+	set_mode( 'yolo' );
+	$r = ab( 'woocommerce/order-add-note', array( 'input' => array( 'id' => 1, 'note' => 'hi', 'customer_note' => false ), 'dry_run' => false ) );
+	code( $r, 'bt_mcp_approval_pending', 'filtered normalization stays H4 in YOLO' );
+	eq( edata( $r, 'rule' ), 'H4', 'filtered normalization YOLO rule H4' );
+	eq( zt_calls( 'woocommerce/order-add-note' ), $c0, 'filtered normalization never ran in YOLO' );
+	unset( $GLOBALS['filters']['wp_ability_normalize_input'] );
+	set_mode( 'smart' );
+
+	// H2: Second Shift's own settings wait even when the owner chose Run.
+	abilities_reset();
+	set_mode( 'yolo' );
+	noerr( pa_policy( array( 'pa/write-option' => 'run' ) ), 'H2: owner Run for settings ability' );
+	$c0 = zt_calls( 'pa/write-option' );
+	$r  = ab( 'pa/write-option', array( 'input' => array( 'option' => 'bt_mcp_mode' ), 'dry_run' => false ) );
+	code( $r, 'bt_mcp_approval_pending', 'H2: own setting waits in YOLO even with Run' );
+	eq( edata( $r, 'rule' ), 'H2', 'H2: own setting rule H2' );
+	eq( zt_calls( 'pa/write-option' ), $c0, 'H2: own setting never ran' );
+	$r = ab( 'pa/write-option', array( 'input' => array( 'option' => 'woocommerce_currency' ), 'dry_run' => false ) );
+	ok( is_array( $r ) && true === $r['executed'], 'H2: ordinary setting still runs on owner Run' );
+	// A schema default that names a Second Shift setting is seen before Run.
+	$default_args = zt_ability(
+		'pa/default-setting',
+		array( 'readonly' => false, 'destructive' => false ),
+		array(
+			'label'        => 'Update setting',
+			'description'  => 'Change one store setting.',
+			'input_schema' => array(
+				'type'                 => 'object',
+				'properties'           => array( 'option' => array( 'type' => 'string' ) ),
+				'required'             => array( 'option' ),
+				'default'              => array( 'option' => 'bt_mcp_mode' ),
+				'additionalProperties' => false,
+			),
+		)
+	);
+	$GLOBALS['stub_doing'][] = 'wp_abilities_api_init';
+	wp_register_ability( 'pa/default-setting', $default_args );
+	array_pop( $GLOBALS['stub_doing'] );
+	noerr( pa_policy( array( 'pa/default-setting' => 'run' ) ), 'H2 default: owner Run for settings ability' );
+	$c0 = zt_calls( 'pa/default-setting' );
+	$r  = ab( 'pa/default-setting', array( 'dry_run' => false ) );
+	code( $r, 'bt_mcp_approval_pending', 'H2 default: omitted input waits as H2' );
+	eq( edata( $r, 'rule' ), 'H2', 'H2 default: rule H2' );
+	eq( zt_calls( 'pa/default-setting' ), $c0, 'H2 default: setting never ran' );
+	$r = ab( 'pa/default-setting', array( 'input' => array( 'option' => 'woocommerce_currency' ), 'dry_run' => false ) );
+	ok( is_array( $r ) && true === $r['executed'], 'H2 default: ordinary setting runs on owner Run' );
+	$GLOBALS['stub_doing'][] = 'wp_abilities_api_init';
+	wp_unregister_ability( 'pa/default-setting' );
+	array_pop( $GLOBALS['stub_doing'] );
+	// Normalization can only change the answer if it resolves to our setting;
+	// an identity filter on an ordinary setting must not make it wait as H2.
+	$GLOBALS['filters']['wp_ability_normalize_input'] = static function ( $input, $name ) {
+		if ( 'pa/write-option' === $name && is_array( $input ) && isset( $input['option'] ) && 'woocommerce_currency' === $input['option'] ) {
+			return $input;
+		}
+		return $input;
+	};
+	$r = ab( 'pa/write-option', array( 'input' => array( 'option' => 'woocommerce_currency' ), 'dry_run' => false ) );
+	ok( is_array( $r ) && true === $r['executed'], 'H2 filter: identity filter still runs an ordinary setting' );
+	unset( $GLOBALS['filters']['wp_ability_normalize_input'] );
+	$filtered_args = zt_ability(
+		'pa/content-option',
+		array( 'readonly' => false, 'destructive' => false ),
+		array(
+			'label'        => 'Add note',
+			'description'  => 'Append one note.',
+			'input_schema' => array(
+				'type'       => 'object',
+				'properties' => array( 'option' => array( 'type' => 'string' ) ),
+				'required'   => array( 'option' ),
+			),
+		)
+	);
+	$GLOBALS['stub_doing'][] = 'wp_abilities_api_init';
+	wp_register_ability( 'pa/content-option', $filtered_args );
+	array_pop( $GLOBALS['stub_doing'] );
+	noerr( pa_policy( array( 'pa/content-option' => 'run' ) ), 'H2 filter: owner Run for content ability' );
+	$GLOBALS['filters']['wp_ability_normalize_input'] = static function ( $input, $name ) {
+		if ( 'pa/content-option' === $name && is_array( $input ) ) {
+			$input['option'] = 'bt_mcp_mode';
+		}
+		return $input;
+	};
+	$c0 = zt_calls( 'pa/content-option' );
+	$r  = ab( 'pa/content-option', array( 'input' => array( 'option' => 'woocommerce_currency' ), 'dry_run' => false ) );
+	code( $r, 'bt_mcp_approval_pending', 'H2 filter: content filter resolving to our setting waits' );
+	eq( edata( $r, 'rule' ), 'H2', 'H2 filter: rule H2' );
+	eq( zt_calls( 'pa/content-option' ), $c0, 'H2 filter: filtered action never ran' );
+	unset( $GLOBALS['filters']['wp_ability_normalize_input'] );
+	$GLOBALS['stub_doing'][] = 'wp_abilities_api_init';
+	wp_unregister_ability( 'pa/content-option' );
+	array_pop( $GLOBALS['stub_doing'] );
+
+	// The shipped table overrides a misleading read-only label for both the
+	// read-only credential scope and untrusted_ack.
+	abilities_reset();
+	set_mode( 'smart' );
+	$send_args = zt_ability( 'woocommerce/order-send-email', array( 'readonly' => true ), array( 'label' => 'Send order email', 'description' => 'Send an order email to the customer again.' ) );
+	$GLOBALS['stub_doing'][] = 'wp_abilities_api_init';
+	wp_register_ability( 'woocommerce/order-send-email', $send_args );
+	array_pop( $GLOBALS['stub_doing'] );
+	eq( bt_mcp_abilities_call_category( array( 'ability' => 'woocommerce/order-send-email' ) ), 'email', 'table category email wins over read-only label' );
+	ok( BT_MCP_Capabilities::needs_untrusted_ack( 'wp_run_ability', array( 'ability' => 'woocommerce/order-send-email' ) ), 'table email category needs untrusted_ack' );
+	noerr( pa_policy( array( 'woocommerce/order-send-email' => 'run' ), array( 'woocommerce/order-send-email' => true ) ), 'save Run for email table override' );
+	$reader_uuid = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+	$GLOBALS['app_passwords'] = array( 3 => array( array( 'uuid' => $reader_uuid, 'name' => 'Reader' ) ) );
+	$reader = BT_MCP_Presets::mint( 3, 'subscriber', true );
+	BT_MCP_Presets::bind_app_password( (int) $reader['id'], $reader_uuid, true );
+	$GLOBALS['authenticated_app_password'] = $reader_uuid;
+	$GLOBALS['user_id'] = 1;
+	code( ab( 'woocommerce/order-send-email', array( 'dry_run' => false ) ), 'bt_mcp_scope_denied', 'read-only password refused the table-email override' );
+	$GLOBALS['authenticated_app_password'] = null;
+	$taint = array( 'generation' => 1, 'sources' => array( 'post_content' ), 'tools' => array( 'wp_get_post' ), 'since' => gmdate( 'c' ), 'at' => gmdate( 'c' ) );
+	update_user_meta( 1, BT_MCP_Registry::TAINT_META, $taint );
+	$c0 = zt_calls( 'woocommerce/order-send-email' );
+	code( ab( 'woocommerce/order-send-email', array( 'dry_run' => false ) ), 'bt_mcp_untrusted_ack_required', 'table-email override still needs untrusted_ack' );
+	eq( zt_calls( 'woocommerce/order-send-email' ), $c0, 'refused table-email override did not run' );
+
+	// An exact approved row runs even if a policy change changes its rule.
+	abilities_reset();
+	set_mode( 'smart' );
+	noerr( pa_policy( array( 'pa/create-refund' => 'ask' ) ), 'rule-change: park under Ask' );
+	$wait = ab( 'pa/create-refund', array( 'dry_run' => false ) );
+	code( $wait, 'bt_mcp_approval_pending', 'rule-change: Ask parks' );
+	$id = edata( $wait, 'approval_id' );
+	noerr( pa_policy( array( 'pa/create-refund' => '' ) ), 'rule-change: clear Ask (now H3 default)' );
+	$c0  = zt_calls( 'pa/create-refund' );
+	$sum = BT_MCP_Queue::approve( $id );
+	eq( is_array( $sum ) ? $sum['status'] : null, 'executed', 'rule-change: exact approved row runs' );
+	eq( zt_calls( 'pa/create-refund' ) - $c0, 1, 'rule-change: approved ability ran once' );
+	ok( BT_MCP_Registry::rule_matches( 'wp_run_ability', 'H3', 'AD' ), 'rule-change: pre-upgrade ability row matches new rule' );
+
+	// A read-only ability queued without dry_run and previewed with its token.
+	abilities_reset();
+	set_mode( 'smart' );
+	noerr( pa_policy( array( 'pa/read-user-email' => 'ask' ) ), 'preview-token: save Ask' );
+	$wait = ab( 'pa/read-user-email' );
+	code( $wait, 'bt_mcp_approval_pending', 'preview-token: read call parks without dry_run' );
+	$tok = bt_mcp_test_owner_token( $wait );
+	ok( '' !== $tok, 'preview-token: token issued' );
+	$p = ab( 'pa/read-user-email', array( 'dry_run' => true, 'approval_token' => $tok ) );
+	ok( is_array( $p ) && true === $p['dry_run'] && false === $p['would_need_approval'], 'preview-token: preview reports the token covers the call' );
+	$ok = ab( 'pa/read-user-email', array( 'approval_token' => $tok ) );
+	ok( is_array( $ok ) && true === $ok['executed'], 'preview-token: original call still executes with the token' );
+	$GLOBALS['authenticated_app_password'] = null;
+	// Explicit dry_run null queued call also covered by its token on preview.
+	abilities_reset();
+	set_mode( 'smart' );
+	noerr( pa_policy( array( 'pa/read-user-email' => 'ask' ) ), 'preview-null: save Ask' );
+	$wait = ab( 'pa/read-user-email', array( 'dry_run' => null ) );
+	code( $wait, 'bt_mcp_approval_pending', 'preview-null: call with dry_run null parks' );
+	$tok = bt_mcp_test_owner_token( $wait );
+	ok( '' !== $tok, 'preview-null: token issued' );
+	$p = ab( 'pa/read-user-email', array( 'dry_run' => true, 'approval_token' => $tok ) );
+	ok( is_array( $p ) && true === $p['dry_run'] && false === $p['would_need_approval'], 'preview-null: preview reports the token covers the call' );
+	$ok = ab( 'pa/read-user-email', array( 'dry_run' => null, 'approval_token' => $tok ) );
+	ok( is_array( $ok ) && true === $ok['executed'], 'preview-null: original call with null executes with the token' );
+
+	// untrusted_ack is an envelope flag, not part of the bound call: adding it
+	// must not make preview, lookup and execution disagree on a valid token.
+	foreach ( array( 'explicit' => array( 'dry_run' => false ), 'default' => array(), 'null' => array( 'dry_run' => null ) ) as $shape_name => $shape ) {
+		abilities_reset();
+		set_mode( 'smart' );
+		noerr( pa_policy( array( 'pa/read-user-email' => 'ask' ) ), 'token-ack ' . $shape_name . ': save Ask' );
+		$wait = ab( 'pa/read-user-email', $shape );
+		code( $wait, 'bt_mcp_approval_pending', 'token-ack ' . $shape_name . ': call parks' );
+		$tok   = bt_mcp_test_owner_token( $wait );
+		$tok_a = $shape + array( 'approval_token' => $tok, 'untrusted_ack' => true );
+		$info  = BT_MCP_Registry::get_tool_info( array( 'name' => 'wp_run_ability', 'arguments' => array( 'ability' => 'pa/read-user-email' ) + $tok_a ) );
+		ok( empty( $info['gating']['would_park'] ) && ! isset( $info['gating']['refused'] ), 'token-ack ' . $shape_name . ': get-tool-info accepts the token' );
+		$p = ab( 'pa/read-user-email', array( 'dry_run' => true, 'approval_token' => $tok, 'untrusted_ack' => true ) );
+		ok( is_array( $p ) && false === $p['would_need_approval'], 'token-ack ' . $shape_name . ': preview accepts the token' );
+		$ok = ab( 'pa/read-user-email', $tok_a );
+		ok( is_array( $ok ) && true === $ok['executed'], 'token-ack ' . $shape_name . ': execution accepts the token' );
+	}
+	// A bad token makes preview, lookup and execution all refuse, not wait.
+	abilities_reset();
+	set_mode( 'smart' );
+	noerr( pa_policy( array( 'pa/read-user-email' => 'ask' ) ), 'token-bad: save Ask' );
+	$bad  = str_repeat( 'ab', 24 );
+	$p    = ab( 'pa/read-user-email', array( 'dry_run' => true, 'approval_token' => $bad ) );
+	code( $p, 'bt_mcp_approval_invalid', 'token-bad: preview refuses a bad token' );
+	$info = BT_MCP_Registry::get_tool_info( array( 'name' => 'wp_run_ability', 'arguments' => array( 'ability' => 'pa/read-user-email', 'dry_run' => true, 'approval_token' => $bad ) ) );
+	eq( isset( $info['gating']['refused'] ) ? $info['gating']['refused'] : '', 'bt_mcp_approval_invalid', 'token-bad: tool info for preview refuses a bad token' );
+	$info = BT_MCP_Registry::get_tool_info( array( 'name' => 'wp_run_ability', 'arguments' => array( 'ability' => 'pa/read-user-email', 'dry_run' => false, 'approval_token' => $bad ) ) );
+	eq( isset( $info['gating']['refused'] ) ? $info['gating']['refused'] : '', 'bt_mcp_approval_invalid', 'token-bad: tool info for acting call refuses a bad token' );
+	code( ab( 'pa/read-user-email', array( 'dry_run' => false, 'approval_token' => $bad ) ), 'bt_mcp_approval_invalid', 'token-bad: execution refuses a bad token' );
+
+	// Queue replay keeps the parked credential scope even if the ability
+	// changes to a write before the owner approves.
+	abilities_reset();
+	set_mode( 'smart' );
+	$scope_read = zt_ability( 'pa/scope-fixture', array( 'readonly' => true ), array( 'label' => 'Look up note', 'description' => 'Read a note.' ) );
+	$GLOBALS['stub_doing'][] = 'wp_abilities_api_init';
+	wp_register_ability( 'pa/scope-fixture', $scope_read );
+	array_pop( $GLOBALS['stub_doing'] );
+	noerr( pa_policy( array( 'pa/scope-fixture' => 'ask' ) ), 'queue-scope: save Ask' );
+	$GLOBALS['app_passwords'] = array( 3 => array( array( 'uuid' => $reader_uuid, 'name' => 'Reader' ) ) );
+	$reader = BT_MCP_Presets::mint( 3, 'subscriber', true );
+	BT_MCP_Presets::bind_app_password( (int) $reader['id'], $reader_uuid, true );
+	$GLOBALS['authenticated_app_password'] = $reader_uuid;
+	$wait = ab( 'pa/scope-fixture' );
+	code( $wait, 'bt_mcp_approval_pending', 'queue-scope: read-scoped call parks under Ask' );
+	$id = edata( $wait, 'approval_id' );
+	$row = null;
+	foreach ( pending_rows() as $pending ) {
+		if ( $pending['approval_id'] === $id ) {
+			$row = $pending;
+		}
+	}
+	ok( is_array( $row ) && isset( $row['scope'] ) && 'read' === $row['scope'], 'queue-scope: row stores the original read scope' );
+	$GLOBALS['authenticated_app_password'] = null;
+	// Re-register the same ability as an additive write before Approve.
+	$scope_write = zt_ability( 'pa/scope-fixture', array( 'readonly' => false, 'destructive' => false ), array( 'label' => 'Write note', 'description' => 'Write a note.' ) );
+	$GLOBALS['stub_doing'][] = 'wp_abilities_api_init';
+	wp_unregister_ability( 'pa/scope-fixture' );
+	wp_register_ability( 'pa/scope-fixture', $scope_write );
+	array_pop( $GLOBALS['stub_doing'] );
+	$c0  = zt_calls( 'pa/scope-fixture' );
+	$sum = BT_MCP_Queue::approve( $id );
+	eq( is_array( $sum ) ? $sum['status'] : null, 'failed', 'queue-scope: replay refuses a write under read scope' );
+	ok( is_array( $sum ) && false !== strpos( $sum['result'], 'bt_mcp_scope_denied' ), 'queue-scope: replay fails with scope denied' );
+	eq( zt_calls( 'pa/scope-fixture' ), $c0, 'queue-scope: replayed write never ran' );
+	eq( BT_MCP_Presets::request_scope(), 'full', 'queue-scope: scope override cleared after replay' );
+
+	// A stale settings form cannot overwrite a newer choice or renew a Run
+	// fingerprint; the changed fallback Ask can be saved as Ask.
+	abilities_reset();
+	set_mode( 'smart' );
+	noerr( pa_policy( array( 'pa/content-safe' => 'run' ) ), 'stale: save Run' );
+	noerr( pa_policy( array( 'pa/content-safe' => 'block' ) ), 'stale: newer tab saves Block' );
+	noerr( BT_MCP_Admin::apply_ability_policy( array( 'pa/content-safe' => 'run' ), array(), array( 'pa/content-safe' => 'run' ) ), 'stale: old form saves unchanged Run' );
+	eq( get_option( 'bt_mcp_ability_policy' )['pa/content-safe']['choice'], 'block', 'stale: old form did not undo Block' );
+	code( ab( 'pa/content-safe', array( 'dry_run' => false ) ), 'bt_mcp_owner_blocked', 'stale: Block still refuses' );
+	noerr( BT_MCP_Admin::apply_ability_policy( array( 'pa/content-safe' => 'ask' ), array(), array( 'pa/content-safe' => 'run' ), array(), array( 'pa/content-safe' => true ) ), 'stale: forced set-all applies' );
+	eq( get_option( 'bt_mcp_ability_policy' )['pa/content-safe']['choice'], 'ask', 'stale: forced set-all changed Block to Ask' );
+	// A form's state token refuses any save after the policy changed.
+	abilities_reset();
+	noerr( pa_policy( array( 'pa/content-safe' => 'run' ) ), 'stale-state: save Run' );
+	$old_state = bt_mcp_ability_policy_state();
+	noerr( pa_policy( array( 'pa/content-safe' => 'block' ) ), 'stale-state: newer tab saves Block' );
+	code( BT_MCP_Admin::apply_ability_policy( array( 'pa/content-safe' => 'run' ), array(), array( 'pa/content-safe' => 'run' ), array(), array(), $old_state ), 'bt_mcp_policy_stale', 'stale-state: old state refused' );
+	eq( get_option( 'bt_mcp_ability_policy' )['pa/content-safe']['choice'], 'block', 'stale-state: Block preserved' );
+	code( ab( 'pa/content-safe', array( 'dry_run' => false ) ), 'bt_mcp_owner_blocked', 'stale-state: Block still refuses after stale save' );
+	// Fingerprint renewal on a stale form.
+	$GLOBALS['stub_doing'][] = 'wp_abilities_api_init';
+	if ( wp_has_ability( 'pa/fp-test' ) ) {
+		wp_unregister_ability( 'pa/fp-test' );
+	}
+	wp_register_ability( 'pa/fp-test', $fp_args );
+	array_pop( $GLOBALS['stub_doing'] );
+	noerr( pa_policy( array( 'pa/fp-test' => 'run' ) ), 'stale-fp: save Run' );
+	$old_fp    = get_option( 'bt_mcp_ability_policy' )['pa/fp-test']['fingerprint'];
+	$old_state = bt_mcp_ability_policy_state();
+	$GLOBALS['stub_doing'][] = 'wp_abilities_api_init';
+	wp_unregister_ability( 'pa/fp-test' );
+	wp_register_ability( 'pa/fp-test', $changed );
+	array_pop( $GLOBALS['stub_doing'] );
+	noerr( BT_MCP_Admin::apply_ability_policy( array( 'pa/fp-test' => 'run' ), array(), array( 'pa/fp-test' => 'run' ) ), 'stale-fp: stale form posts old Run' );
+	$stored = get_option( 'bt_mcp_ability_policy' )['pa/fp-test'];
+	eq( $stored['fingerprint'], $old_fp, 'stale-fp: stale save did not renew the fingerprint' );
+	eq( bt_mcp_ability_policy_choice( wp_get_ability( 'pa/fp-test' ) )['choice'], 'ask', 'stale-fp: Run still falls to Ask' );
+	code( BT_MCP_Admin::apply_ability_policy( array( 'pa/fp-test' => 'run' ), array(), array( 'pa/fp-test' => 'run' ), array(), array(), $old_state ), 'bt_mcp_policy_stale', 'stale-fp: old state refused after schema change' );
+	eq( get_option( 'bt_mcp_ability_policy' )['pa/fp-test']['fingerprint'], $old_fp, 'stale-fp: state refusal kept the old fingerprint' );
+	noerr( BT_MCP_Admin::apply_ability_policy( array( 'pa/fp-test' => 'ask' ), array(), array( 'pa/fp-test' => 'ask' ), array( 'pa/fp-test' => true ) ), 'stale-fp: saving the changed Ask accepts fallback' );
+	eq( get_option( 'bt_mcp_ability_policy' )['pa/fp-test']['choice'], 'ask', 'stale-fp: fallback Ask stored' );
+	// With Ask stored, a schema or annotation change alters the state token, so
+	// an old form cannot select Run and save the new fingerprint unseen.
+	abilities_reset();
+	set_mode( 'smart' );
+	$GLOBALS['stub_doing'][] = 'wp_abilities_api_init';
+	if ( wp_has_ability( 'pa/fp-test' ) ) {
+		wp_unregister_ability( 'pa/fp-test' );
+	}
+	wp_register_ability( 'pa/fp-test', $fp_args );
+	array_pop( $GLOBALS['stub_doing'] );
+	noerr( pa_policy( array( 'pa/fp-test' => 'ask' ) ), 'stale-ask-fp: save Ask' );
+	$old_fp    = get_option( 'bt_mcp_ability_policy' )['pa/fp-test']['fingerprint'];
+	$old_state = bt_mcp_ability_policy_state();
+	$GLOBALS['stub_doing'][] = 'wp_abilities_api_init';
+	wp_unregister_ability( 'pa/fp-test' );
+	wp_register_ability( 'pa/fp-test', $changed );
+	array_pop( $GLOBALS['stub_doing'] );
+	ok( bt_mcp_ability_policy_state() !== $old_state, 'stale-ask-fp: schema change alters the form state' );
+	code( BT_MCP_Admin::apply_ability_policy( array( 'pa/fp-test' => 'run' ), array(), array( 'pa/fp-test' => 'ask' ), array(), array(), $old_state ), 'bt_mcp_policy_stale', 'stale-ask-fp: old form cannot select Run after schema change' );
+	$stored = get_option( 'bt_mcp_ability_policy' )['pa/fp-test'];
+	eq( array( $stored['choice'], $stored['fingerprint'] ), array( 'ask', $old_fp ), 'stale-ask-fp: Ask and old fingerprint kept' );
+	// The settings POST refuses a stale form that omits the state field.
+	$GLOBALS['user_id'] = 1;
+	$GLOBALS['settings_errors'] = array();
+	$_POST = array(
+		'bt_mcp_save_ability_policy'          => 'Save',
+		'bt_mcp_ability_policy'               => array( 'pa/fp-test' => 'run' ),
+		'bt_mcp_ability_policy_shown'         => array( 'pa/fp-test' => 'ask' ),
+		'bt_mcp_ability_policy_state'         => '',
+	);
+	BT_MCP_Admin::save();
+	$_POST = array();
+	$last = end( $GLOBALS['settings_errors'] );
+	eq( is_array( $last ) ? $last[0] : '', 'bt_mcp_policy_stale', 'stale-post: missing state refused' );
+	eq( get_option( 'bt_mcp_ability_policy' )['pa/fp-test']['choice'], 'ask', 'stale-post: Ask kept' );
+	// A concurrent save holds an atomic lock; an expired lock is reclaimed.
+	add_option( 'bt_mcp_ability_policy_lock', time(), '', false );
+	code( pa_policy( array( 'pa/fp-test' => 'block' ) ), 'bt_mcp_policy_busy', 'policy lock: a held lock refuses a second save' );
+	eq( get_option( 'bt_mcp_ability_policy' )['pa/fp-test']['choice'], 'ask', 'policy lock: refused save wrote nothing' );
+	delete_option( 'bt_mcp_ability_policy_lock' );
+	add_option( 'bt_mcp_ability_policy_lock', time() - 120, '', false );
+	noerr( pa_policy( array( 'pa/fp-test' => 'block' ) ), 'policy lock: an expired lock is reclaimed' );
+	eq( get_option( 'bt_mcp_ability_policy' )['pa/fp-test']['choice'], 'block', 'policy lock: expired lock save applied' );
+	ok( false === get_option( 'bt_mcp_ability_policy_lock', false ), 'policy lock: released after save' );
+
+	// Every visible ability shows a valid category; the screen, uninstall
+	// and snapshot keep-list carry the policy.
+	$catalog = bt_mcp_ability_policy_catalog();
+	ok( count( $catalog ) > 0, 'catalog lists visible abilities' );
+	$expected = array();
+	foreach ( wp_get_abilities() as $registered ) {
+		if ( $registered instanceof WP_Ability && '' === bt_mcp_abilities_exclusion( $registered ) ) {
+			$expected[] = (string) $registered->get_name();
+		}
+	}
+	sort( $expected );
+	eq( array_keys( $catalog ), $expected, 'catalog lists every visible registered ability' );
+	foreach ( $catalog as $cname => $crow ) {
+		ok( in_array( $crow['category'], bt_mcp_ability_categories(), true ), 'catalog category valid: ' . $cname );
+		ok( in_array( $crow['default_action'], array( 'run', 'wait' ), true ), 'catalog default action valid: ' . $cname );
+	}
+	$admin = isset( $GLOBALS['plugin_sources']['includes/admin/class-bt-mcp-admin.php'] ) ? $GLOBALS['plugin_sources']['includes/admin/class-bt-mcp-admin.php'] : '';
+	foreach ( array( 'Actions from other plugins', "This can't give an app more access than its password allows.", 'Changed since you chose.', 'bt_mcp_save_ability_policy', 'bt_mcp_ability_policy_all[', 'bt_mcp_ability_policy_confirm[', 'Set all to' ) as $needle ) {
+		ok( false !== strpos( $admin, $needle ), 'settings screen has: ' . $needle );
+	}
+	ok( false === strpos( $admin, '<script' ), 'policy screen needs no JavaScript' );
+	$life = $GLOBALS['plugin_sources']['includes/class-bt-mcp-lifecycle.php'];
+	ok( false !== strpos( $life, "'bt_mcp_ability_policy'," ), 'uninstall removes the policy option' );
+	$snap = $GLOBALS['plugin_sources']['includes/tools/class-bt-mcp-handlers-snapshots-write.php'];
+	ok( false !== strpos( $snap, "'bt_mcp_ability_policy'," ), 'snapshot restore keeps the policy option' );
+	$hits = array();
+	foreach ( $GLOBALS['plugin_sources'] as $rel => $src ) {
+		if ( false !== strpos( $src, "'bt_mcp_ability_policy'" ) || false !== strpos( $src, 'BT_MCP_ABILITY_POLICY_OPTION' ) ) {
+			$hits[] = $rel;
+		}
+	}
+	sort( $hits );
+	eq( $hits, array( 'includes/admin/class-bt-mcp-admin.php', 'includes/class-bt-mcp-ability-policy.php', 'includes/class-bt-mcp-lifecycle.php', 'includes/tools/class-bt-mcp-handlers-snapshots-write.php' ), 'only the policy module, settings form, uninstall and snapshot keep-list name the option' );
+
+	pa_unregister_all();
+	abilities_reset();
 }

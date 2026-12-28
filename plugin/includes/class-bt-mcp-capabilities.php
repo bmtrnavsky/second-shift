@@ -202,12 +202,18 @@ class BT_MCP_Capabilities {
 			return true;
 		}
 		$risk = self::call_risk( $tool_name, $args );
-		if ( class_exists( 'BT_MCP_Presets' ) && 'read' === BT_MCP_Presets::request_scope() && 'read' !== $risk ) {
-			return new WP_Error(
-				'bt_mcp_scope_denied',
-				'This credential is scoped read-only, so ' . $tool_name . ' is refused before it runs: only an ability labeled read-only may run. Nothing was changed. Use a credential scoped for content or full access if the change is intended.',
-				array( 'status' => 403, 'scope' => 'read', 'tool' => $tool_name, 'domain' => 'abilities' )
-			);
+		if ( class_exists( 'BT_MCP_Presets' ) && 'read' === BT_MCP_Presets::request_scope() ) {
+			// One answer everywhere: a read-only credential may run only an
+			// ability whose action category is read, not a label the shipped
+			// category table overrides.
+			$category = function_exists( 'bt_mcp_abilities_call_category' ) ? bt_mcp_abilities_call_category( $args ) : '';
+			if ( 'read' !== $category ) {
+				return new WP_Error(
+					'bt_mcp_scope_denied',
+					'This credential is scoped read-only, so ' . $tool_name . ' is refused before it runs: only an ability in the read category may run. Nothing was changed. Use a credential scoped for content or full access if the change is intended.',
+					array( 'status' => 403, 'scope' => 'read', 'tool' => $tool_name, 'domain' => 'abilities' )
+				);
+			}
 		}
 		if ( ! self::is_dangerous_call( $tool_name, $args ) ) {
 			return true;
@@ -230,6 +236,9 @@ class BT_MCP_Capabilities {
 	 */
 	public static function needs_untrusted_ack( $tool_name, $args ) {
 		if ( BT_MCP_Risk::ability_bridged( $tool_name ) ) {
+			if ( function_exists( 'bt_mcp_abilities_call_category' ) ) {
+				return 'read' !== bt_mcp_abilities_call_category( $args );
+			}
 			return 'read' !== self::call_risk( $tool_name, $args );
 		}
 		$catalog = bt_mcp_get_tool_catalog();
@@ -323,6 +332,9 @@ class BT_MCP_Capabilities {
 		if ( null === $verdict ) {
 			$verdict = BT_MCP_Risk::classify( $tool_name, $args );
 		}
+		if ( isset( $verdict['verdict'] ) && 'block' === $verdict['verdict'] ) {
+			return $verdict;
+		}
 		if ( 'preview' === $verdict['rule'] ) {
 			return false;
 		}
@@ -375,7 +387,7 @@ class BT_MCP_Capabilities {
 	 * @return string sha256.
 	 */
 	private static function binding( $tool_name, $args ) {
-		unset( $args['approval_token'] );
+		unset( $args['approval_token'], $args['untrusted_ack'] );
 		ksort( $args );
 		return hash( 'sha256', $tool_name . '|' . wp_json_encode( $args ) );
 	}
