@@ -1158,6 +1158,12 @@ class BT_MCP_Queue {
 	 * @return bool Sent.
 	 */
 	public static function send_digest() {
-		return BT_MCP_Morning_Report::send();
+		$sent = BT_MCP_Morning_Report::send();
+		if ( function_exists( 'wp_clear_scheduled_hook' ) && function_exists( 'wp_schedule_single_event' ) ) {
+			// Schedule the next local 7 a.m. so DST does not shift the send.
+			wp_clear_scheduled_hook( self::DIGEST_HOOK );
+			wp_schedule_single_event( self::next_digest_time(), self::DIGEST_HOOK );
+		}
+		return $sent;
 	}
 }

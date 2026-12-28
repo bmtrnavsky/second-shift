@@ -58,9 +58,16 @@ function bt_mcp_snapshot_start( $provider, $entities, $label, $purpose, $for_upd
 		if ( '' !== $busy ) {
 			return bt_mcp_snapshot_busy_error( $busy );
 		}
-		$ok = $ensure();
-		if ( is_wp_error( $ok ) ) {
-			return $ok;
+		if ( class_exists( 'BT_MCP_Change_Lock' ) && ! BT_MCP_Change_Lock::held() ) {
+			// The lock was lost after the idle check: retake it and recheck.
+			$ok = $ensure();
+			if ( is_wp_error( $ok ) ) {
+				return $ok;
+			}
+			$busy = bt_mcp_snapshot_busy( $provider );
+			if ( '' !== $busy ) {
+				return bt_mcp_snapshot_busy_error( $busy );
+			}
 		}
 		return bt_mcp_snapshot_start_unlocked( $provider, $entities, $label, $purpose, $for_update, $extra );
 	} finally {

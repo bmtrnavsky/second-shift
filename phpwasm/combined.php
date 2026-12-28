@@ -6818,8 +6818,8 @@ function bt_mcp_handle_wp_get_snapshot( $args ) {
  * @return true|WP_Error
  */
 function bt_mcp_snapshot_before_update_gate( $kind, $target ) {
-	// A call the owner approved by hand is not held for a backup.
-	if ( class_exists( 'BT_MCP_Registry' ) && BT_MCP_Registry::in_approved_call() ) {
+	// A call the owner approved by hand is not held for a backup in YOLO.
+	if ( 'yolo' === BT_MCP_Capabilities::mode() && class_exists( 'BT_MCP_Registry' ) && BT_MCP_Registry::in_approved_call() ) {
 		return apply_filters( 'bt_mcp_snapshot_before_update_gate', true, $kind, $target );
 	}
 	// YOLO: the nightly backup rule also passes this gate, and an owner who
@@ -10966,7 +10966,15 @@ class BT_MCP_Change_Lock {
 			wp_cache_delete( self::OPTION, 'options' );
 			$current = get_option( self::OPTION, null );
 			if ( is_array( $current ) && isset( $current['token'] ) && hash_equals( self::$token, (string) $current['token'] ) ) {
-				delete_option( self::OPTION );
+				if ( is_object( $wpdb ) && method_exists( $wpdb, 'query' ) && isset( $wpdb->options ) ) {
+					// Compare-and-delete so a successor row that replaced this
+					// one between the read and delete is left alone.
+					// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- deletes one lock row; both values are bound by prepare().
+					$wpdb->query( $wpdb->prepare( "DELETE FROM {$wpdb->options} WHERE option_name = %s AND option_value = %s", self::OPTION, maybe_serialize( $current ) ) );
+				} else {
+					delete_option( self::OPTION );
+				}
+				wp_cache_delete( self::OPTION, 'options' );
 			}
 		}
 		self::$held  = null;
@@ -11251,7 +11259,10 @@ class BT_MCP_Yolo_Night {
 	 * @return array array('backup' => nonce).
 	 */
 	private static function use_fresh( $provider, $nonce ) {
-		self::reset_state();
+		$state = self::current_state();
+		if ( '' === $state['nonce'] || $state['nonce'] === (string) $nonce ) {
+			self::reset_state();
+		}
 		$sets = $provider->sets();
 		self::record_used( $nonce, isset( $sets[ $nonce ]['timestamp'] ) ? (int) $sets[ $nonce ]['timestamp'] : time() );
 		return array( 'backup' => $nonce );
@@ -11601,7 +11612,9 @@ class BT_MCP_Morning_Report {
 	 * @return string
 	 */
 	private static function target_text( $target ) {
-		return (string) preg_replace( '#\b[a-z][a-z0-9+.\-]*:\S+#i', 'link', (string) $target );
+		$text = (string) preg_replace( '#\b[a-z][a-z0-9+.\-]*:\S+#i', 'link', (string) $target );
+		$text = (string) preg_replace( '#\b[\w.+-]+@[\w.-]+\.[a-z]{2,}\b#i', 'address', $text );
+		return (string) preg_replace( '#//\S+#', 'link', $text );
 	}
 
 	/**
@@ -12253,7 +12266,7 @@ class BT_MCP_Audit {
 	public static function query( $filters, $limit = 50, $offset = 0 ) {
 		global $wpdb;
 		$table  = self::table();
-		$limit  = max( 1, min( 500, (int) $limit ) );
+		$limit  = max( 1, min( 5000, (int) $limit ) );
 		$offset = max( 0, (int) $offset );
 		$where  = self::where( $filters );
 		$sql    = "SELECT * FROM {$table}" . $where['sql'] . ' ORDER BY id DESC LIMIT %d OFFSET %d';
@@ -16757,7 +16770,13 @@ class BT_MCP_Queue {
 	 * @return bool Sent.
 	 */
 	public static function send_digest() {
-		return BT_MCP_Morning_Report::send();
+		$sent = BT_MCP_Morning_Report::send();
+		if ( function_exists( 'wp_clear_scheduled_hook' ) && function_exists( 'wp_schedule_single_event' ) ) {
+			// Schedule the next local 7 a.m. so DST does not shift the send.
+			wp_clear_scheduled_hook( self::DIGEST_HOOK );
+			wp_schedule_single_event( self::next_digest_time(), self::DIGEST_HOOK );
+		}
+		return $sent;
 	}
 }
 

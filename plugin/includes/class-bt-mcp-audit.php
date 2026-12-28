@@ -455,7 +455,7 @@ class BT_MCP_Audit {
 	public static function query( $filters, $limit = 50, $offset = 0 ) {
 		global $wpdb;
 		$table  = self::table();
-		$limit  = max( 1, min( 500, (int) $limit ) );
+		$limit  = max( 1, min( 5000, (int) $limit ) );
 		$offset = max( 0, (int) $offset );
 		$where  = self::where( $filters );
 		$sql    = "SELECT * FROM {$table}" . $where['sql'] . ' ORDER BY id DESC LIMIT %d OFFSET %d';

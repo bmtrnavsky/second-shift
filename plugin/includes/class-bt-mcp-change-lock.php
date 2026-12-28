@@ -145,7 +145,15 @@ class BT_MCP_Change_Lock {
 			wp_cache_delete( self::OPTION, 'options' );
 			$current = get_option( self::OPTION, null );
 			if ( is_array( $current ) && isset( $current['token'] ) && hash_equals( self::$token, (string) $current['token'] ) ) {
-				delete_option( self::OPTION );
+				if ( is_object( $wpdb ) && method_exists( $wpdb, 'query' ) && isset( $wpdb->options ) ) {
+					// Compare-and-delete so a successor row that replaced this
+					// one between the read and delete is left alone.
+					// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- deletes one lock row; both values are bound by prepare().
+					$wpdb->query( $wpdb->prepare( "DELETE FROM {$wpdb->options} WHERE option_name = %s AND option_value = %s", self::OPTION, maybe_serialize( $current ) ) );
+				} else {
+					delete_option( self::OPTION );
+				}
+				wp_cache_delete( self::OPTION, 'options' );
 			}
 		}
 		self::$held  = null;

@@ -1234,8 +1234,8 @@ function bt_mcp_handle_wp_get_snapshot( $args ) {
  * @return true|WP_Error
  */
 function bt_mcp_snapshot_before_update_gate( $kind, $target ) {
-	// A call the owner approved by hand is not held for a backup.
-	if ( class_exists( 'BT_MCP_Registry' ) && BT_MCP_Registry::in_approved_call() ) {
+	// A call the owner approved by hand is not held for a backup in YOLO.
+	if ( 'yolo' === BT_MCP_Capabilities::mode() && class_exists( 'BT_MCP_Registry' ) && BT_MCP_Registry::in_approved_call() ) {
 		return apply_filters( 'bt_mcp_snapshot_before_update_gate', true, $kind, $target );
 	}
 	// YOLO: the nightly backup rule also passes this gate, and an owner who

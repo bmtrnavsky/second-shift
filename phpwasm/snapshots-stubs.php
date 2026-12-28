@@ -93,6 +93,20 @@ function wp_schedule_single_event( $timestamp, $hook, $args = array(), $wp_error
 	return true;
 }
 
+function wp_clear_scheduled_hook( $hook, $args = array() ) {
+	$n = 0;
+	foreach ( $GLOBALS['cron'] as $ts => $hooks ) {
+		if ( isset( $hooks[ $hook ] ) ) {
+			$n += count( $hooks[ $hook ] );
+			unset( $GLOBALS['cron'][ $ts ][ $hook ] );
+			if ( empty( $GLOBALS['cron'][ $ts ] ) ) {
+				unset( $GLOBALS['cron'][ $ts ] );
+			}
+		}
+	}
+	return $n;
+}
+
 function wp_unschedule_event( $timestamp, $hook, $args = array() ) {
 	$key = md5( serialize( $args ) );
 	unset( $GLOBALS['cron'][ $timestamp ][ $hook ][ $key ] );

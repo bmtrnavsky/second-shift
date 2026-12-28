@@ -229,7 +229,10 @@ class BT_MCP_Yolo_Night {
 	 * @return array array('backup' => nonce).
 	 */
 	private static function use_fresh( $provider, $nonce ) {
-		self::reset_state();
+		$state = self::current_state();
+		if ( '' === $state['nonce'] || $state['nonce'] === (string) $nonce ) {
+			self::reset_state();
+		}
 		$sets = $provider->sets();
 		self::record_used( $nonce, isset( $sets[ $nonce ]['timestamp'] ) ? (int) $sets[ $nonce ]['timestamp'] : time() );
 		return array( 'backup' => $nonce );
@@ -579,7 +582,9 @@ class BT_MCP_Morning_Report {
 	 * @return string
 	 */
 	private static function target_text( $target ) {
-		return (string) preg_replace( '#\b[a-z][a-z0-9+.\-]*:\S+#i', 'link', (string) $target );
+		$text = (string) preg_replace( '#\b[a-z][a-z0-9+.\-]*:\S+#i', 'link', (string) $target );
+		$text = (string) preg_replace( '#\b[\w.+-]+@[\w.-]+\.[a-z]{2,}\b#i', 'address', $text );
+		return (string) preg_replace( '#//\S+#', 'link', $text );
 	}
 
 	/**

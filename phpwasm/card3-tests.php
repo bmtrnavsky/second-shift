@@ -526,6 +526,8 @@ function c3_report_fixture() {
 	BT_MCP_Audit::log( 'wp_update_post', array( 'post_id' => 9 ), 'ok', 'undo=4' );
 	BT_MCP_Audit::log( 'wp_rest_write', array( 'url' => 'https://secret.example/other' ), 'ok', 'undo=6' );
 	BT_MCP_Audit::log( 'wp_rest_write', array( 'url' => 'mailto:owner@example.test' ), 'ok', 'undo=7' );
+	BT_MCP_Audit::log( 'wp_rest_write', array( 'url' => 'bare@example.test' ), 'ok', 'undo=8' );
+	BT_MCP_Audit::log( 'wp_rest_write', array( 'url' => '//example.test/path' ), 'ok', 'undo=9' );
 	return c3_morning();
 }
 
@@ -563,6 +565,7 @@ function test_morning_report_privacy() {
 	ok( false === stripos( $body, 'approval_token' ) && false === strpos( $body, 'customer@example.test' ), 'report never shows a token or a held recipient' );
 	ok( false === stripos( $body, 'http' ) && false === strpos( $body, 'secret.example' ) && false === strpos( $body, 'page=bt-mcp-approvals' ), 'report contains no links' );
 	ok( false === stripos( $body, 'mailto:' ) && false === strpos( $body, 'owner@example.test' ), 'report hides mailto links and addresses' );
+	ok( false === strpos( $body, 'bare@example.test' ) && false === strpos( $body, 'example.test' ), 'report hides bare addresses and schemeless links' );
 }
 
 function test_report_overflow() {

@@ -66,9 +66,10 @@ class BT_MCP_Server {
 		if ( ! wp_next_scheduled( 'bt_mcp_prune_audit_twice_daily' ) ) {
 			wp_schedule_event( time(), 'twicedaily', 'bt_mcp_prune_audit_twice_daily' );
 		}
-		// Morning digest at 07:00 site time (count, tools, rules; never args or links).
+		// Morning report at the next local 07:00; send_digest reschedules it
+		// as a single event so DST does not move the send time.
 		if ( ! wp_next_scheduled( BT_MCP_Queue::DIGEST_HOOK ) ) {
-			wp_schedule_event( BT_MCP_Queue::next_digest_time(), 'daily', BT_MCP_Queue::DIGEST_HOOK );
+			wp_schedule_single_event( BT_MCP_Queue::next_digest_time(), BT_MCP_Queue::DIGEST_HOOK );
 		}
 	}
 
