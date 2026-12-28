@@ -798,6 +798,8 @@ function test_permissions() {
 	$p = ab( 'zt/destroy', array( 'dry_run' => true ) );
 	ok( is_array( $p ) && false === $p['permitted'] && false === $p['would_need_approval'], 'preview: refused destructive ability does not report would_need_approval' );
 	code( ab( 'zt/destroy', array( 'dry_run' => false ) ), 'bt_mcp_ability_forbidden', 'acting: refused destructive ability is not parked' );
+	$info = BT_MCP_Registry::get_tool_info( array( 'name' => 'wp_run_ability', 'arguments' => array( 'ability' => 'zt/destroy', 'dry_run' => false ) ) );
+	ok( ! empty( $info['gating']['refused'] ) && 'bt_mcp_ability_forbidden' === $info['gating']['rule'], 'get-tool-info: a refused ability reports forbidden, not a run' );
 	unset( $GLOBALS['filters']['wp_ability_permission_result'] );
 	$p = ab( 'zt/destroy', array( 'dry_run' => true ) );
 	ok( is_array( $p ) && true === $p['permitted'] && true === $p['would_need_approval'], 'preview: permitted destructive ability in Smart reports would_need_approval' );
@@ -813,6 +815,12 @@ function test_permissions() {
 	ok( is_array( $p ) && false === $p['untrusted_ack_required'], 'preview: untrusted_ack clears the reported ack gate' );
 	set_mode( 'smart' );
 	BT_MCP_Registry::clear_untrusted_taint();
+	$r = ab( 'zt/contradict', array( 'dry_run' => false ) );
+	code( $r, 'bt_mcp_approval_pending', 'preview token: destructive call parks in Smart' );
+	$tok = bt_mcp_test_owner_token( $r );
+	$p   = ab( 'zt/contradict', array( 'dry_run' => true, 'approval_token' => $tok ) );
+	ok( is_array( $p ) && false === $p['would_need_approval'], 'preview: an exact owner token clears would_need_approval' );
+	noerr( ab( 'zt/contradict', array( 'dry_run' => false, 'approval_token' => $tok ) ), 'preview token: the preview did not consume the token' );
 	// Core re-check: a permission that flips between the bridge pre-check and
 	// core's own check inside execute() still stops the callback.
 	$GLOBALS['flip'] = 0;

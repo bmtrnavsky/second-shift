@@ -707,6 +707,10 @@ function test_stop_list() {
 	$GLOBALS['user_meta'][3]['first_name'] = array( 'Moved' );
 	$info = BT_MCP_Registry::get_tool_info( array( 'name' => 'wp_update_user', 'arguments' => array( 'id' => 3, 'password' => 'Stale-pass-123', 'approval_token' => $tok ) ) );
 	ok( ! empty( $info['gating']['refused'] ) && 'bt_mcp_approval_stale' === $info['gating']['rule'], 'get-tool-info: a token whose target moved reports stale' );
+	smart_reset();
+	set_mode( 'safe' );
+	$info = BT_MCP_Registry::get_tool_info( array( 'name' => 'wp_update_user', 'arguments' => array( 'id' => 3, 'first_name' => 'X', 'approval_token' => 'deadbeef' ) ) );
+	ok( ! empty( $info['gating']['refused'] ) && 'bt_mcp_approval_invalid' === $info['gating']['rule'], 'get-tool-info: an invalid token on a parked call reports refused' );
 }
 
 /* ================================================================== */

@@ -6429,17 +6429,7 @@ function bt_mcp_site_flag( $args, $key, $default = false ) {
 	if ( ! array_key_exists( $key, $args ) || null === $args[ $key ] || '' === $args[ $key ] ) {
 		return (bool) $default;
 	}
-	$value = $args[ $key ];
-	if ( is_bool( $value ) ) {
-		return $value;
-	}
-	if ( is_int( $value ) || is_float( $value ) ) {
-		return 0.0 !== (float) $value;
-	}
-	if ( is_string( $value ) ) {
-		return ! in_array( strtolower( trim( $value ) ), array( '', '0', 'false', 'no', 'off' ), true );
-	}
-	return (bool) $default;
+	return BT_MCP_Risk::truthy( $args[ $key ] );
 }
 
 /**
@@ -14841,50 +14831,86 @@ public static function search_tools( $args ) {
 		}
 		if ( is_wp_error( $gate ) ) {
 			// The real call is refused before the decision, never parked.
-			return array(
-				'would_park' => false,
-				'refused'    => $gate->get_error_code(),
-				'rule'       => $gate->get_error_code(),
-				'reason'     => $gate->get_error_message(),
-			);
+			return self::refused_report( $gate );
 		}
-		$approved = BT_MCP_Capabilities::approval_token_valid( $name, $call_args );
-		$parks    = $approved ? false : BT_MCP_Capabilities::parks( $name, $call_args, $verdict );
+		$has_token   = isset( $call_args['approval_token'] ) && '' !== $call_args['approval_token'];
+		$token_check = $has_token ? BT_MCP_Capabilities::check_approval( $name, $call_args, '', false ) : null;
+		$approved    = $has_token && ! is_wp_error( $token_check );
+		$parks       = $approved ? false : BT_MCP_Capabilities::parks( $name, $call_args, $verdict );
 		if ( false !== $parks ) {
+			if ( $has_token ) {
+				// The park path checks the token before queueing; an unusable token refuses.
+				return self::refused_report( $token_check );
+			}
 			// A parked call queues before the taint gate, so the report names the hold.
-			return array(
-				'would_park' => true,
-				'rule'       => $parks['rule'],
-				'reason'     => $parks['reason'],
-			);
+			return array( 'would_park' => true, 'rule' => $parks['rule'], 'reason' => $parks['reason'] );
 		}
 		if ( $approved && BT_MCP_Queue::available() ) {
 			// The token path still refuses a pending row whose target moved.
 			$stale = BT_MCP_Queue::approval_fresh( $name, $call_args );
 			if ( is_wp_error( $stale ) ) {
-				return array(
-					'would_park' => false,
-					'refused'    => $stale->get_error_code(),
-					'rule'       => $stale->get_error_code(),
-					'reason'     => $stale->get_error_message(),
-				);
+				return self::refused_report( $stale );
 			}
 		}
 		$taint = self::untrusted_taint();
 		$ack   = isset( $call_args['untrusted_ack'] ) ? $call_args['untrusted_ack'] : null;
 		if ( ! $approved && $taint && BT_MCP_Capabilities::needs_untrusted_ack( $name, $call_args ) && ! self::untrusted_ack_ok( $ack, $taint ) && ! BT_MCP_Risk::is_preview( $name, $call_args ) ) {
-			return array(
-				'would_park' => false,
-				'refused'    => 'bt_mcp_untrusted_ack_required',
-				'rule'       => 'bt_mcp_untrusted_ack_required',
-				'reason'     => 'The caller has read untrusted content and this call needs untrusted_ack true before it can run.',
-			);
+			return self::refused_report( new WP_Error( 'bt_mcp_untrusted_ack_required', 'The caller has read untrusted content and this call needs untrusted_ack true before it can run.' ) );
+		}
+		if ( 'wp_run_ability' === $name ) {
+			$ability_refusal = self::ability_gate_refusal( $call_args );
+			if ( null !== $ability_refusal ) {
+				return $ability_refusal;
+			}
 		}
 		return array(
 			'would_park' => false,
 			'rule'       => $verdict['rule'],
 			'reason'     => $approved ? 'The owner already approved this exact call.' : $verdict['reason'],
 		);
+	}
+
+	/**
+	 * A lookup result for a call that is refused instead of parking or running.
+	 *
+	 * @param WP_Error $error Refusal.
+	 * @return array
+	 */
+	private static function refused_report( $error ) {
+		return array(
+			'would_park' => false,
+			'refused'    => $error->get_error_code(),
+			'rule'       => $error->get_error_code(),
+			'reason'     => $error->get_error_message(),
+		);
+	}
+
+	/**
+	 * The bridge handler's own refusal for an acting wp_run_ability call, or
+	 * null. The classifier treats a denied input or permission as a run; the
+	 * handler refuses it after the gates above, so the lookup says the same.
+	 *
+	 * @param array $call_args Call arguments.
+	 * @return array|null
+	 */
+	private static function ability_gate_refusal( $call_args ) {
+		if ( ! function_exists( 'bt_mcp_abilities_prepare' ) ) {
+			return null;
+		}
+		$prep = bt_mcp_abilities_prepare( $call_args );
+		if ( is_wp_error( $prep ) ) {
+			return self::refused_report( $prep );
+		}
+		if ( BT_MCP_Risk::is_preview( 'wp_run_ability', $call_args ) ) {
+			return null;
+		}
+		if ( null !== $prep['input_error'] ) {
+			return self::refused_report( bt_mcp_abilities_input_error( $prep['input_error'], $prep['risk'] ) );
+		}
+		if ( ! $prep['permission']['ok'] ) {
+			return self::refused_report( bt_mcp_abilities_forbidden( $prep['permission']['why'], $prep['risk'] ) );
+		}
+		return null;
 	}
 
 	/**

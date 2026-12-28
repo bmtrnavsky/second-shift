@@ -725,6 +725,11 @@ function test_permalink_update() {
 	eq( $GLOBALS['flush_calls'], array(), 'dry run flushed nothing' );
 	eq( $out['sample_urls'][0]['proposed_url'], 'https://example.test/news/hello/', 'dry run projects the new URL' );
 
+	$array_dry = bt_mcp_handle_wp_update_permalink_structure( array( 'structure' => '/%category%/%postname%/', 'dry_run' => array( 'preview' ) ) );
+	eq( $array_dry['state'], 'dry_run', 'a non-empty array dry_run still previews' );
+	eq( get_option( 'permalink_structure' ), '/%postname%/', 'array dry run wrote nothing' );
+	eq( $GLOBALS['flush_calls'], array(), 'array dry run flushed nothing' );
+
 	$out = bt_mcp_handle_wp_update_permalink_structure( array( 'structure' => '/%category%/%postname%/' ) );
 	ok( $out['verified'], 'permalink update verified' );
 	eq( $out['current'], '/%category%/%postname%/', 'structure stored intact' );

@@ -765,13 +765,19 @@ function bt_mcp_handle_wp_run_ability( $args ) {
 	if ( $prep['dry_run'] ) {
 		$taint     = class_exists( 'BT_MCP_Registry' ) ? BT_MCP_Registry::untrusted_taint() : array();
 		$permitted = null === $prep['input_error'] && $prep['permission']['ok'];
+		// An exact owner token for the acting call still covers the same call
+		// when it is previewed.
+		$acting_args            = $args;
+		$acting_args['dry_run'] = false;
+		unset( $acting_args['untrusted_ack'] );
+		$approved = BT_MCP_Capabilities::approval_token_valid( 'wp_run_ability', $acting_args );
 		// A call refused for bad input or permission never parks, so the
 		// preview reports the same answer as the acting call would get.
-		$needs_approval = $permitted ? bt_mcp_abilities_needs_approval( $mode, $risk ) : false;
+		$needs_approval = ( $permitted && ! $approved ) ? bt_mcp_abilities_needs_approval( $mode, $risk ) : false;
 		// The taint gate only applies to a call that would actually run.
 		$ack            = isset( $args['untrusted_ack'] ) ? $args['untrusted_ack'] : null;
 		$ack_ok         = ! empty( $taint ) && class_exists( 'BT_MCP_Registry' ) && BT_MCP_Registry::untrusted_ack_ok( $ack, $taint );
-		$ack_required   = ! $needs_approval && ! empty( $taint ) && BT_MCP_Capabilities::needs_untrusted_ack( 'wp_run_ability', $args ) && ! $ack_ok;
+		$ack_required   = ! $needs_approval && ! $approved && ! empty( $taint ) && BT_MCP_Capabilities::needs_untrusted_ack( 'wp_run_ability', $args ) && ! $ack_ok;
 		$out            = array(
 			'ability'             => $prep['name'],
 			'risk'                => $risk,

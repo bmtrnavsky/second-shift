@@ -47,17 +47,7 @@ function bt_mcp_site_flag( $args, $key, $default = false ) {
 	if ( ! array_key_exists( $key, $args ) || null === $args[ $key ] || '' === $args[ $key ] ) {
 		return (bool) $default;
 	}
-	$value = $args[ $key ];
-	if ( is_bool( $value ) ) {
-		return $value;
-	}
-	if ( is_int( $value ) || is_float( $value ) ) {
-		return 0.0 !== (float) $value;
-	}
-	if ( is_string( $value ) ) {
-		return ! in_array( strtolower( trim( $value ) ), array( '', '0', 'false', 'no', 'off' ), true );
-	}
-	return (bool) $default;
+	return BT_MCP_Risk::truthy( $args[ $key ] );
 }
 
 /**
