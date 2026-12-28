@@ -452,7 +452,6 @@ function bt_mcp_snapshot_kept_options() {
 		'bt_mcp_app_password_uuid',
 		'bt_mcp_db_version',
 		'bt_mcp_mode',
-		'bt_mcp_admin_autonomy',
 		'bt_mcp_approvals',
 		'bt_mcp_yolo_ack',
 		'bt_mcp_queue_expiry_hours',

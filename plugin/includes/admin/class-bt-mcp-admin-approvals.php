@@ -278,27 +278,6 @@ class BT_MCP_Admin_Approvals {
 					<?php endif; ?>
 				</div>
 			<?php endforeach; ?>
-			<?php $bt_mcp_noted = BT_MCP_Queue::noted(); ?>
-			<h2 style="margin-top:2em">Ran without waiting (owner autonomy)</h2>
-			<p>Full autonomy is <strong><?php echo BT_MCP_Capabilities::admin_autonomy() ? 'on' : 'off'; ?></strong> for the designated admin. Nothing in this list is waiting: each call below already ran because the rule named next to it would have parked it. The undo id holds that call's before-state — ask the agent for <code>wp_get_undo</code> with that id to see the restore hint. Rows age out after <?php echo esc_html( (string) BT_MCP_Queue::RETENTION_DAYS ); ?> days; the audit log keeps the record.</p>
-			<?php if ( ! $bt_mcp_noted ) : ?><p>Nothing has run this way.</p><?php endif; ?>
-			<?php if ( $bt_mcp_noted ) : ?>
-			<table class="widefat striped">
-				<thead><tr><th>When (UTC)</th><th>Tool</th><th>Rule it would have parked under</th><th>Target</th><th>Undo id</th><th>Audit id</th></tr></thead>
-				<tbody>
-				<?php foreach ( $bt_mcp_noted as $bt_mcp_row ) : ?>
-					<tr>
-						<td><?php echo esc_html( (string) $bt_mcp_row['created_at'] ); ?></td>
-						<td><?php echo esc_html( (string) $bt_mcp_row['tool_name'] ); ?></td>
-						<td><?php echo esc_html( (string) $bt_mcp_row['rule'] ); ?> — <?php echo esc_html( (string) $bt_mcp_row['reason'] ); ?></td>
-						<td><code><?php echo esc_html( (string) $bt_mcp_row['target'] ); ?></code></td>
-						<td><?php echo (int) $bt_mcp_row['undo_id'] > 0 ? '<code>' . esc_html( (string) $bt_mcp_row['undo_id'] ) . '</code>' : '—'; ?></td>
-						<td><?php echo (int) $bt_mcp_row['result_audit_id'] > 0 ? '<code>' . esc_html( (string) $bt_mcp_row['result_audit_id'] ) . '</code>' : '—'; ?></td>
-					</tr>
-				<?php endforeach; ?>
-				</tbody>
-			</table>
-			<?php endif; ?>
 			<?php if ( ! is_wp_error( $can ) ) : ?>
 			<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
 				<?php wp_nonce_field( self::ACTION ); ?>

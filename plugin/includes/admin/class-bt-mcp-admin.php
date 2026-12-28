@@ -97,9 +97,8 @@ class BT_MCP_Admin {
 			$window = isset( $_POST['bt_mcp_snapshot_before_update'] ) ? sanitize_text_field( wp_unslash( $_POST['bt_mcp_snapshot_before_update'] ) ) : '0';
 			$yolo   = ! empty( $_POST['bt_mcp_yolo_confirm'] );
 			$expiry = isset( $_POST['bt_mcp_queue_expiry_hours'] ) ? sanitize_text_field( wp_unslash( $_POST['bt_mcp_queue_expiry_hours'] ) ) : null;
-			$full   = ! empty( $_POST['bt_mcp_admin_autonomy'] );
 			// phpcs:enable WordPress.Security.NonceVerification.Missing
-			$result = self::apply_mode( $mode, $window, $yolo, $expiry, $full );
+			$result = self::apply_mode( $mode, $window, $yolo, $expiry );
 			if ( is_wp_error( $result ) ) {
 				add_settings_error( 'bt_mcp', $result->get_error_code(), 'Second Shift MCP mode NOT saved: ' . $result->get_error_message(), 'error' );
 				return;
@@ -245,8 +244,8 @@ class BT_MCP_Admin {
 	}
 
 	/**
-	 * Validate, write and audit the autonomy mode (Smart Mode spec section 3:
-	 * Safe / Smart (default) / YOLO opt-in), the before-update snapshot window
+	 * Validate, write and audit the mode (Safe / Smart (default) / YOLO opt-in),
+	 * the before-update snapshot window
 	 * and the queue expiry. YOLO needs the confirm box and writes the ack
 	 * (user id + time); leaving YOLO clears it. Nothing is written on refusal;
 	 * every attempt leaves an audit row.
@@ -255,10 +254,9 @@ class BT_MCP_Admin {
 	 * @param string|int $window       Minutes, 0-1440 (0 = gate off; Smart then uses 1440).
 	 * @param bool       $yolo_confirm The YOLO confirm box.
 	 * @param string|int $expiry       Queue expiry hours, 12-168 (null = unchanged).
-	 * @param bool|null  $autonomy     Full autonomy for the designated admin (null = unchanged).
 	 * @return true|WP_Error
 	 */
-	public static function apply_mode( $mode, $window, $yolo_confirm = false, $expiry = null, $autonomy = null ) {
+	public static function apply_mode( $mode, $window, $yolo_confirm = false, $expiry = null ) {
 		$mode   = strtolower( trim( (string) $mode ) );
 		$window = trim( (string) $window );
 		$args   = array( 'key' => 'bt_mcp_mode' );
@@ -295,16 +293,12 @@ class BT_MCP_Admin {
 		if ( null !== $expiry ) {
 			update_option( BT_MCP_Queue::EXPIRY_OPTION, (int) $expiry, false );
 		}
-		if ( null !== $autonomy ) {
-			update_option( 'bt_mcp_admin_autonomy', $autonomy ? '1' : '0', false );
-		}
 		$ok = get_option( 'bt_mcp_mode' ) === $mode
 			&& (int) get_option( 'bt_mcp_snapshot_before_update' ) === (int) $window
 			&& ( null === $expiry || (int) get_option( BT_MCP_Queue::EXPIRY_OPTION ) === (int) $expiry )
-			&& ( null === $autonomy || ( $autonomy ? '1' : '0' ) === (string) get_option( 'bt_mcp_admin_autonomy', '0' ) )
 			&& ( 'yolo' === $mode ? get_option( 'bt_mcp_yolo_ack' ) === $ack : false === get_option( 'bt_mcp_yolo_ack', false ) )
 			&& BT_MCP_Capabilities::mode() === $mode;
-		BT_MCP_Audit::log( 'bt-mcp/admin-mode', $args, $ok ? 'ok' : 'error', sprintf( 'mode %s->%s window %d->%d autonomy %s%s', $old_mode, $mode, $old_window, (int) $window, null === $autonomy ? 'unchanged' : ( $autonomy ? 'on' : 'off' ), $ok ? '' : ' read-back mismatch' ) );
+		BT_MCP_Audit::log( 'bt-mcp/admin-mode', $args, $ok ? 'ok' : 'error', sprintf( 'mode %s->%s window %d->%d%s', $old_mode, $mode, $old_window, (int) $window, $ok ? '' : ' read-back mismatch' ) );
 		return $ok ? true : new WP_Error( 'bt_mcp_write_mismatch', 'The saved mode did not read back as written.' );
 	}
 
@@ -463,9 +457,9 @@ class BT_MCP_Admin {
 				<?php if ( $bt_mcp_locked ) : ?><p><strong>The mode is pinned by BT_MCP_MODE in wp-config.php.</strong></p><?php endif; ?>
 				<p><label><input type="radio" name="bt_mcp_mode" value="smart" <?php checked( 'smart', $bt_mcp_mode ); ?> <?php disabled( $bt_mcp_locked ); ?> /> Smart (default): everything runs except truly destructive calls, which park for your morning approval.</label><br />
 				<label><input type="radio" name="bt_mcp_mode" value="safe" <?php checked( 'safe', $bt_mcp_mode ); ?> <?php disabled( $bt_mcp_locked ); ?> /> Safe: every dangerous call, and every call Smart would park, asks for approval first.</label><br />
-				<label><input type="radio" name="bt_mcp_mode" value="yolo" <?php checked( 'yolo', $bt_mcp_mode ); ?> <?php disabled( $bt_mcp_locked ); ?> /> YOLO (opt-in): nothing parks.</label>
+				<label><input type="radio" name="bt_mcp_mode" value="yolo" <?php checked( 'yolo', $bt_mcp_mode ); ?> <?php disabled( $bt_mcp_locked ); ?> /> YOLO (opt-in): runs nearly everything; the stop list still asks for your approval.</label>
 				<label><input type="checkbox" name="bt_mcp_yolo_confirm" value="1" <?php disabled( $bt_mcp_locked ); ?> /> Destructive calls run without approval. Before-state and audit stay on.</label></p>
-				<p><label><input type="checkbox" name="bt_mcp_admin_autonomy" value="1" <?php checked( BT_MCP_Capabilities::admin_autonomy() ); ?> /> Full autonomy for the designated admin: nothing parks for that one account, in any mode — not even destructive calls or a snippet that writes options. Audit and undo still record every call. Off by default; every other account keeps the gates above.</label></p>
+				<p>YOLO replaces the old full-autonomy checkbox: it runs nearly everything, and the stop list still waits.</p>
 				<p>The audit log and the before-state ledger record every write in every mode.</p>
 				<p><label>Parked calls expire after (hours, 12-168):
 				<input type="number" name="bt_mcp_queue_expiry_hours" value="<?php echo esc_attr( (string) BT_MCP_Queue::expiry_hours() ); ?>" min="12" max="168" /></label></p>

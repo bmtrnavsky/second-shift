@@ -256,7 +256,31 @@ class WP_User {
 		return $this->ID > 0;
 	}
 	public function has_cap( $cap ) {
-		return ! empty( $GLOBALS['caps'][ $cap ] );
+		if ( ! empty( $this->allcaps[ $cap ] ) ) {
+			return true;
+		}
+		foreach ( (array) $this->roles as $role ) {
+			$r = get_role( $role );
+			if ( $r && ! empty( $r->capabilities[ $cap ] ) ) {
+				return true;
+			}
+		}
+		$meta = isset( $GLOBALS['user_meta'][ $this->ID ]['wp_capabilities'][0] ) ? $GLOBALS['user_meta'][ $this->ID ]['wp_capabilities'][0] : array();
+		if ( is_array( $meta ) ) {
+			if ( ! empty( $meta[ $cap ] ) ) {
+				return true;
+			}
+			foreach ( $meta as $role => $on ) {
+				if ( ! $on ) {
+					continue;
+				}
+				$r = get_role( $role );
+				if ( $r && ! empty( $r->capabilities[ $cap ] ) ) {
+					return true;
+				}
+			}
+		}
+		return false;
 	}
 	public function set_role( $role ) {
 		$this->roles = array( $role );
@@ -476,6 +500,10 @@ function is_user_logged_in() {
 }
 
 function is_super_admin( $id = false ) {
+	if ( ! empty( $GLOBALS['is_multisite'] ) && isset( $GLOBALS['super_admins'] ) ) {
+		$uid = $id ? (int) $id : (int) $GLOBALS['user_id'];
+		return ! empty( $GLOBALS['super_admins'][ $uid ] );
+	}
 	return (int) $GLOBALS['user_id'] === 1;
 }
 
@@ -5031,7 +5059,7 @@ function bt_mcp_handle_wp_delete_plugin( $args ) {
 	if ( $can_backup && '' === $backup ) {
 		return new WP_Error( 'bt_mcp_snapshot_required', 'Deleting a plugin needs a finished backup of the database and plugins from the last 24 hours. Run wp_create_snapshot with entities ["db","plugins"] and dry_run false, poll wp_get_snapshot until state is finished, then repeat this call. Nothing was deleted.', array( 'status' => 409 ) );
 	}
-	if ( ! $can_backup && ( 'yolo' === BT_MCP_Capabilities::mode() || BT_MCP_Capabilities::admin_autonomy() ) ) {
+	if ( ! $can_backup && 'yolo' === BT_MCP_Capabilities::mode() ) {
 		return new WP_Error( 'bt_mcp_snapshot_unavailable', 'Unattended deletes need a backup and no backup plugin is active (UpdraftPlus is supported). Nothing was deleted.', array( 'status' => 409 ) );
 	}
 	if ( ! function_exists( 'delete_plugins' ) ) {
@@ -7532,8 +7560,8 @@ function bt_mcp_handle_wp_rest_write( $args ) {
  * - per-field type, enum, length and URL validation before the first write;
  * - dry_run by default at the catalog layer (dry_run_default), so a call
  *   without dry_run:false reports the diff and writes nothing;
- * - the update tool is flagged dangerous + requires_interaction, so an apply
- *   needs the designated admin and an owner approval in every mode;
+ * - the update tool is flagged dangerous + rule A5, so an apply needs the
+ *   designated admin and waits for the owner's approval in Safe and Smart;
  * - one update_option() for the whole batch, read back field by field; a
  *   mismatch restores the previous option and returns bt_mcp_write_mismatch;
  * - secret-shaped field names and token-shaped values are masked on read.
@@ -8124,8 +8152,8 @@ function bt_mcp_handle_wp_update_rankmath_globals( $args ) {
  * - validation of every value before the first write;
  * - dry_run by default at the catalog layer, so a call without dry_run:false
  *   reports the diff and writes nothing;
- * - dangerous + requires_interaction, so an apply needs the designated admin
- *   and an owner approval;
+ * - dangerous + rule A3, so an apply needs the designated admin and waits
+ *   for the owner's approval in Safe and Smart;
  * - per-key write, read back, and a mismatch restores the previous values
  *   (deleting keys that did not exist) and returns bt_mcp_write_mismatch;
  * - null is the undo shape for "the key was not stored": it deletes the row.
@@ -8654,7 +8682,7 @@ function bt_mcp_handle_wp_update_author_social( $args ) {
  *
  * Guardrails match wp_update_rankmath_globals: explicit allowlist, per-id
  * type/enum/range validation before the first write, dry_run by default at
- * the catalog layer, dangerous + requires_interaction for an apply, one
+ * the catalog layer, dangerous + rule A4 for an apply, one
  * read-back verification per id with the previous values restored on a
  * mismatch, and secret-shaped values masked on read.
  *
@@ -9138,7 +9166,7 @@ function bt_mcp_get_tool_catalog() {
         'wp_delete_term' => array( 'description' => 'Permanently delete a term from any REST-exposed taxonomy. Args: term_id or slug plus taxonomy, reassign (term ID in the same taxonomy). Refuses the default category. Irreversible: terms have no trash. Returns the deleted name, slug and count.', 'domain' => 'taxonomy', 'cap' => 'manage_categories', 'dangerous' => false, 'writes' => true, 'capture' => 'bt_mcp_capture_term', 'source' => 'easy' ),
         'wp_delete_term_meta' => array( 'description' => 'Delete term meta. Args: term_id (or slug), key, optional value (exact match; omit to delete every row of the key). Protected underscore keys need delete_term_meta for that term or manage_options. Returns deleted, value_provided and the remaining values.', 'domain' => 'taxonomy', 'cap' => 'manage_categories', 'dangerous' => false, 'writes' => true, 'capture' => 'bt_mcp_capture_term_meta', 'source' => 'easy' ),
         'wp_delete_theme_mod' => array( 'description' => 'Remove stored theme mods so the active theme falls back to its defaults. Args: key, or keys (max 50); a foo[bar] key removes only that sub-key. deleted is false when nothing was stored.', 'domain' => 'appearance', 'cap' => 'edit_theme_options', 'dangerous' => false, 'writes' => true, 'capture' => 'bt_mcp_capture_theme_mods', 'source' => 'easy' ),
-        'wp_delete_user' => array( 'description' => 'Delete one user permanently (WordPress has no trash for users). Args: id or user_id plus exactly one of reassign (the user ID that inherits the posts) or delete_content true (the posts are deleted with the account) — omitting both would delete the posts, so it is refused. Dangerous: pinned to the designated admin user. Refuses the calling account, the last administrator and a network-wide delete. Returns the previous account, the content decision and verifies the user is gone. Always needs the owner\'s approval, in every mode including YOLO. With full autonomy on for the designated admin it runs and lands on the owner\'s check-in list instead.', 'domain' => 'users', 'cap' => 'delete_users', 'dangerous' => true, 'writes' => true, 'requires_interaction' => true, 'capture' => 'bt_mcp_capture_user', 'source' => 'easy' ),
+        'wp_delete_user' => array( 'description' => 'Delete one user permanently (WordPress has no trash for users). Args: id or user_id plus exactly one of reassign (the user ID that inherits the posts) or delete_content true (the posts are deleted with the account) — omitting both would delete the posts, so it is refused. Dangerous: pinned to the designated admin user. Refuses the calling account, the last administrator and a network-wide delete. Returns the previous account, the content decision and verifies the user is gone. Always needs the owner\'s approval, in every mode including YOLO.', 'domain' => 'users', 'cap' => 'delete_users', 'dangerous' => true, 'writes' => true, 'requires_interaction' => true, 'capture' => 'bt_mcp_capture_user', 'source' => 'easy' ),
         'wp_delete_user_meta' => array( 'description' => 'Delete one user-meta row and confirm it is gone. Args: id or user_id, key. Dangerous: pinned to the designated admin user. Needs edit_user on the account. Passwords, session tokens, application passwords, role/capability rows (wp_capabilities, wp_user_level) and underscore-prefixed keys are refused by code. Returns existed, deleted, the previous value and verified (a row that survives the delete is a 500, not a success).', 'domain' => 'users', 'cap' => 'promote_users', 'dangerous' => true, 'writes' => true, 'capture' => 'bt_mcp_capture_user_meta', 'source' => 'easy' ),
         'wp_delete_widget' => array( 'description' => 'Delete a widget instance (no trash) from its sidebar. Args: widget_id (e.g. text-2).', 'domain' => 'appearance', 'cap' => 'edit_theme_options', 'dangerous' => false, 'writes' => true, 'capture' => 'bt_mcp_capture_widget', 'source' => 'easy' ),
         'wp_edit_media_image' => array( 'description' => 'Rotate, flip, resize or crop an image attachment in place, overwriting the original file (like the admin image editor; the pre-edit file is not recoverable). Args: id (or media_id), operation (rotate | flip | resize | crop), angle (90/180/270), horizontal, vertical, width, height (max 8000 px), crop, x, y. Returns the edited attachment plus applied.', 'domain' => 'media', 'cap' => 'upload_files', 'dangerous' => false, 'writes' => true, 'capture' => 'bt_mcp_capture_media', 'source' => 'easy' ),
@@ -9231,14 +9259,14 @@ function bt_mcp_get_tool_catalog() {
         'wp_unapprove_comment' => array( 'description' => 'Return one comment to moderation. Args: id or comment_id. changed is false when it was already unapproved.', 'domain' => 'comments', 'cap' => 'moderate_comments', 'dangerous' => false, 'writes' => true, 'capture' => 'bt_mcp_capture_comment', 'source' => 'easy' ),
         'wp_unspam_comment' => array( 'description' => 'Restore one comment from spam. Args: id or comment_id.', 'domain' => 'comments', 'cap' => 'moderate_comments', 'dangerous' => false, 'writes' => true, 'capture' => 'bt_mcp_capture_comment', 'source' => 'easy' ),
         'wp_untrash_comment' => array( 'description' => 'Restore one comment from the trash. Args: id or comment_id.', 'domain' => 'comments', 'cap' => 'moderate_comments', 'dangerous' => false, 'writes' => true, 'capture' => 'bt_mcp_capture_comment', 'source' => 'easy' ),
-        'wp_update_author_social' => array( 'description' => 'Change the Rank Math author-profile fields of one account. Args: user_id (or id), values (object) or the fields as top-level arguments: twitter (a handle, @handle, or an x.com/twitter.com URL reduced to the 1-15 character handle Rank Math expects), facebook (an http(s) facebook.com URL), additional_profile_urls (URLs on the allowlisted social hosts, list or one per line; stored space-separated, accepted alias additional_profiles), plus dry_run (defaults to true; false applies and also needs the owner approval). null deletes a key and is the undo shape for a key that was not stored. Every value is validated before the first write; each key is read back and a mismatch restores the previous values (deleting keys that did not exist) and fails with bt_mcp_write_mismatch. Dangerous: it changes the Person sameAs on every page and post that author wrote.', 'domain' => 'users', 'cap' => 'edit_users', 'dangerous' => true, 'writes' => true, 'dry_run_default' => true, 'requires_interaction' => true, 'capture' => 'bt_mcp_capture_author_social', 'source' => 'hand' ),
+        'wp_update_author_social' => array( 'description' => 'Change the Rank Math author-profile fields of one account. Args: user_id (or id), values (object) or the fields as top-level arguments: twitter (a handle, @handle, or an x.com/twitter.com URL reduced to the 1-15 character handle Rank Math expects), facebook (an http(s) facebook.com URL), additional_profile_urls (URLs on the allowlisted social hosts, list or one per line; stored space-separated, accepted alias additional_profiles), plus dry_run (defaults to true; false applies and also needs the owner approval). null deletes a key and is the undo shape for a key that was not stored. Every value is validated before the first write; each key is read back and a mismatch restores the previous values (deleting keys that did not exist) and fails with bt_mcp_write_mismatch. Dangerous: it changes the Person sameAs on every page and post that author wrote.', 'domain' => 'users', 'cap' => 'edit_users', 'dangerous' => true, 'writes' => true, 'dry_run_default' => true, 'capture' => 'bt_mcp_capture_author_social', 'source' => 'hand' ),
         'wp_update_block' => array( 'description' => 'Update a reusable block under the precise-edit protocol; dry_run defaults to true, so send dry_run false to write. Args: block_id or id, then title, status, slug, meta, OR search plus replace (with expected_matches) to patch the markup. Returns match_count, sha256 before and after, backup_token and verified.', 'domain' => 'blocks', 'cap' => 'edit_posts', 'dangerous' => false, 'writes' => true, 'capture' => 'bt_mcp_capture_post', 'source' => 'easy', 'dry_run_default' => true ),
         'wp_update_category' => array( 'description' => 'Update a category with PATCH semantics. Args: category_id (or id/term_id/slug), name, slug, description (empty string keeps the current one), clear_description, parent (0 = top level; loops refused). Returns the shaped term plus changed and saved_fields.', 'domain' => 'taxonomy', 'cap' => 'manage_categories', 'dangerous' => false, 'writes' => true, 'capture' => 'bt_mcp_capture_term', 'source' => 'easy' ),
         'wp_update_comment' => array( 'description' => 'Update a comment; only supplied fields change. Args: id or comment_id, then content, author, author_email, author_url, parent, date or date_gmt, status (approve, hold, spam, unspam, trash, untrash). Returns the changed field list and the re-read comment.', 'domain' => 'comments', 'cap' => 'moderate_comments', 'dangerous' => false, 'writes' => true, 'capture' => 'bt_mcp_capture_comment', 'source' => 'easy' ),
         'wp_update_cpt_item' => array( 'description' => 'Update one custom post type item; only supplied fields change and clear empties a text field. Args: post_type (or rest_base), id, then title, content, excerpt, status, date or date_gmt, slug, author, parent, menu_order, template, password, comment_status, ping_status, featured_media, tax_input, meta. Returns saved_fields read-back.', 'domain' => 'cpt', 'cap' => 'edit_posts', 'dangerous' => false, 'writes' => true, 'capture' => 'bt_mcp_capture_post', 'source' => 'easy' ),
         'wp_update_custom_css' => array( 'description' => 'Replace or append the active theme Additional CSS. Args: css, mode (replace default, or append), stylesheet (must be the active theme). Requires edit_css, refuses a </style close or a partial one at the end (core Customizer rule), stores the CSS byte-for-byte, caps at 256 KB. Dangerous: the CSS is printed on every page.', 'domain' => 'appearance', 'cap' => 'edit_theme_options', 'dangerous' => true, 'writes' => true, 'capture' => 'bt_mcp_capture_custom_css', 'source' => 'easy' ),
         'wp_update_global_styles' => array( 'description' => 'Write the block theme theme.json user overrides. Args: styles and/or settings (theme.json objects), merge (default false: each object you send replaces the stored one, so omitted keys are deleted). Dangerous: site-wide.', 'domain' => 'appearance', 'cap' => 'edit_theme_options', 'dangerous' => true, 'writes' => true, 'capture' => 'bt_mcp_capture_global_styles', 'source' => 'easy' ),
-        'wp_update_litespeed_config' => array( 'description' => 'Change allowlisted LiteSpeed Cache settings through Conf::update_confs(), so LiteSpeed\'s own type casting, purge and maintenance hooks run. Args: values (object of setting id => value) or the ids as top-level arguments, dry_run (defaults to true; send false to apply, which also needs the owner approval). Every value is validated (type, enum, range, URL-shaped lines) before the first write, each id is read back, and the previous values are written back on a mismatch. Dangerous: a cache or optimization flip changes every page.', 'domain' => 'cache', 'cap' => 'manage_options', 'dangerous' => true, 'writes' => true, 'dry_run_default' => true, 'requires_interaction' => true, 'capture' => 'bt_mcp_capture_litespeed_config', 'source' => 'hand' ),
+        'wp_update_litespeed_config' => array( 'description' => 'Change allowlisted LiteSpeed Cache settings through Conf::update_confs(), so LiteSpeed\'s own type casting, purge and maintenance hooks run. Args: values (object of setting id => value) or the ids as top-level arguments, dry_run (defaults to true; send false to apply, which also needs the owner approval). Every value is validated (type, enum, range, URL-shaped lines) before the first write, each id is read back, and the previous values are written back on a mismatch. Dangerous: a cache or optimization flip changes every page.', 'domain' => 'cache', 'cap' => 'manage_options', 'dangerous' => true, 'writes' => true, 'dry_run_default' => true, 'capture' => 'bt_mcp_capture_litespeed_config', 'source' => 'hand' ),
         'wp_update_media' => array( 'description' => 'Update an attachment title, caption, alt text or description. Args: id (or media_id), title, caption, alt_text, description. An empty title keeps the generated one; an empty caption, alt_text or description clears that field. Returns saved_fields read back from the database.', 'domain' => 'media', 'cap' => 'upload_files', 'dangerous' => false, 'writes' => true, 'capture' => 'bt_mcp_capture_media', 'source' => 'easy' ),
         'wp_update_menu' => array( 'description' => 'Rename a menu, change its slug, or change its description. Args: menu_id plus at least one of name, slug, description.', 'domain' => 'appearance', 'cap' => 'edit_theme_options', 'dangerous' => false, 'writes' => true, 'capture' => 'bt_mcp_capture_menu', 'source' => 'easy' ),
         'wp_update_menu_item' => array( 'description' => 'Change a menu item title, url (custom links only), parent, position, target, classes, xfn, attr_title, description or status, or move it to another menu with menu_id. Args: menu_item_id. Fields you omit keep their stored values.', 'domain' => 'appearance', 'cap' => 'edit_theme_options', 'dangerous' => false, 'writes' => true, 'capture' => 'bt_mcp_capture_menu_item', 'source' => 'easy' ),
@@ -9248,7 +9276,7 @@ function bt_mcp_get_tool_catalog() {
         'wp_update_post' => array( 'description' => 'Update a post with PATCH semantics: only supplied fields change and an empty string keeps the current value (name the field in clear to blank it). Args: id or post_id, title, content, excerpt, status (trash not accepted), date/date_gmt, categories, tags, tag_names, tax_input, featured_media (0 removes), slug, format, author, template, menu_order, post_parent, comment_status, ping_status, sticky, password, meta. Returns saved_fields read-back.', 'domain' => 'posts', 'cap' => 'edit_posts', 'dangerous' => false, 'writes' => true, 'capture' => 'bt_mcp_capture_post', 'source' => 'easy' ),
         'wp_update_post_blocks' => array( 'description' => 'Edit the block tree of a post with ops under the precise-edit protocol: dry_run defaults to true, so send dry_run false to write. Args: id or post_id, ops (max 50 of set_attributes, replace, insert or remove), expected_block_count, dry_run, rollback_on_mismatch. Returns ops_applied, block_count, changes, warnings, sha256 before and after, backup_token and verified; a read-back mismatch restores the previous content.', 'domain' => 'blocks', 'cap' => 'edit_posts', 'dangerous' => false, 'writes' => true, 'capture' => 'bt_mcp_capture_post', 'source' => 'easy', 'dry_run_default' => true ),
         'wp_update_post_meta' => array( 'description' => 'Write meta keys registered with show_in_rest. Args: id or post_id, meta (object of key/value pairs), post_type. Unregistered, protected or unauthorized keys come back as ignored_keys; nothing saved is an error naming the accepted keys.', 'domain' => 'meta', 'cap' => 'edit_posts', 'dangerous' => false, 'writes' => true, 'capture' => 'bt_mcp_capture_post_meta', 'source' => 'easy' ),
-        'wp_update_rankmath_globals' => array( 'description' => 'Change site-wide Rank Math values in rank-math-options-titles. Args: values (object of field => value) or the allowlisted fields as top-level arguments, dry_run (defaults to true; send false to apply, which also needs the owner approval). Allowlist: title_separator, capitalize_titles, twitter_card_type, homepage_title/description, homepage_facebook_title/description/image, author/date/search/404 titles and robots, noindex_search, noindex_archive_subpages, noindex_empty_taxonomies, social_url_facebook, twitter_author_names, social_additional_profiles, knowledgegraph_type/name/logo/logo_id, website_name, website_alternate_name, local_business_type, local_address_format, pt_page_default_rich_snippet, pt_post_default_rich_snippet, pt_page_default_article_type, pt_post_default_article_type (page/post only; no CPT wildcard). Every value is validated before the single option write, then read back field by field; a mismatch restores the previous option row. Dangerous: it changes the title and description of every page that inherits them.', 'domain' => 'seo', 'cap' => 'manage_options', 'dangerous' => true, 'writes' => true, 'dry_run_default' => true, 'requires_interaction' => true, 'capture' => 'bt_mcp_capture_rankmath_globals', 'source' => 'hand' ),
+        'wp_update_rankmath_globals' => array( 'description' => 'Change site-wide Rank Math values in rank-math-options-titles. Args: values (object of field => value) or the allowlisted fields as top-level arguments, dry_run (defaults to true; send false to apply, which also needs the owner approval). Allowlist: title_separator, capitalize_titles, twitter_card_type, homepage_title/description, homepage_facebook_title/description/image, author/date/search/404 titles and robots, noindex_search, noindex_archive_subpages, noindex_empty_taxonomies, social_url_facebook, twitter_author_names, social_additional_profiles, knowledgegraph_type/name/logo/logo_id, website_name, website_alternate_name, local_business_type, local_address_format, pt_page_default_rich_snippet, pt_post_default_rich_snippet, pt_page_default_article_type, pt_post_default_article_type (page/post only; no CPT wildcard). Every value is validated before the single option write, then read back field by field; a mismatch restores the previous option row. Dangerous: it changes the title and description of every page that inherits them.', 'domain' => 'seo', 'cap' => 'manage_options', 'dangerous' => true, 'writes' => true, 'dry_run_default' => true, 'capture' => 'bt_mcp_capture_rankmath_globals', 'source' => 'hand' ),
         'wp_update_seo_meta' => array( 'description' => 'Update a post SEO fields on whichever supported plugin is active (Rank Math, Yoast, AIOSEO, SEOPress, SEObolt). Args: post_id (or id) plus title, description, focus_keyword, noindex (boolean), slug and, where the provider stores them, og_*/twitter_*/canonical_url/robots/breadcrumb_title/pillar_content/primary_term+taxonomy; Yoast adds nofollow, advanced_robots, is_cornerstone, schema_page_type and schema_article_type. Fields the provider cannot store return as unsupported_fields. Returns per-field before/requested/saved/verified plus saved_fields. Needs edit_post.', 'domain' => 'seo', 'cap' => 'edit_posts', 'dangerous' => false, 'writes' => true, 'capture' => 'bt_mcp_capture_seo', 'source' => 'royal' ),
         'wp_update_spectra_attrs' => array( 'description' => 'Set attributes on server-registered Spectra (uag*) blocks with the precise-edit protocol: dry_run defaults to true, send dry_run false to write. Args: id or post_id, path + attrs for one block, or blocks[] (max 10) of {path, attrs, force}. Every block is validated before anything is written and each block gets its own pre-write backup token. Unknown attrs keys are refused naming the declared keys; JS-only names are refused (bt_mcp_js_only_block) with the replace pointer; saved-markup blocks need force true. Returns per-block set/deleted/backup_token plus sha256 before/after and verified; a read-back mismatch rolls back.', 'domain' => 'blocks', 'cap' => 'edit_posts', 'dangerous' => false, 'writes' => true, 'capture' => 'bt_mcp_capture_post', 'source' => 'hand', 'dry_run_default' => true ),
         'wp_update_site_settings' => array( 'description' => 'Update allowlisted site settings and read each one back. Args: any of blogname, blogdescription, admin_email, timezone_string or gmt_offset, date_format, time_format, start_of_week, posts_per_page, show_on_front, page_on_front, blog_public, wp_page_for_privacy_policy — top level or inside a settings object. Dangerous: pinned to the designated admin user. Every value is validated before the first write, so an invalid email, timezone, page or front-page pair changes nothing; timezone_string and gmt_offset together is refused because WordPress ignores the offset. Returns changed, unchanged, saved, previous and verified.', 'domain' => 'system', 'cap' => 'manage_options', 'dangerous' => true, 'writes' => true, 'capture' => 'bt_mcp_capture_options', 'source' => 'easy' ),
@@ -9266,11 +9294,11 @@ function bt_mcp_get_tool_catalog() {
         'wp_list_snapshots' => array( 'description' => 'List finished full-site snapshots, newest first, from the active snapshot provider (UpdraftPlus when active; with no provider the list is empty and provider says why). Args: limit (1-100, default 20), offset, include_schedule (default true). Each row: nonce, timestamp, date_utc, label, service, entities (db, plugins, themes, uploads, others, mu-plugins), always_keep, created_by_version, by_bt_mcp, purpose, for_update. Also running (scheduled or in-progress Second Shift MCP jobs) and the provider\'s own schedule. Never returns archive names or server paths.', 'domain' => 'backups', 'cap' => 'manage_options', 'dangerous' => false, 'writes' => false, 'source' => 'royal' ),
         'wp_get_snapshot' => array( 'description' => 'Get one snapshot by nonce. Args: nonce (6-32 hex). state is scheduled, in_progress, failed or finished; a finished set adds files_local (files, present, missing, bytes, missing_entities) and, for Second Shift MCP sets, requested_entities and complete. A restore job for or from this snapshot is reported under restore / restore_for. Unknown nonce: bt_mcp_snapshot_not_found.', 'domain' => 'backups', 'cap' => 'manage_options', 'dangerous' => false, 'writes' => false, 'source' => 'royal' ),
         'wp_create_snapshot' => array( 'description' => 'Start one on-demand full-site snapshot through the active provider. Args: entities (list or comma string from db, plugins, themes, uploads, others, mu-plugins; default all; one unknown name refuses the call), label (max 100 chars), for_update {kind: plugin|theme|core, target} to satisfy the before-update gate, dry_run (default true, send false to act). The backup runs in its own cron request; poll wp_get_snapshot. Refused while a backup or restore is running, and when no snapshot provider is active. Returns nonce, state scheduled, ledger_sha256 and verified.', 'domain' => 'backups', 'cap' => 'manage_options', 'dangerous' => false, 'writes' => true, 'source' => 'royal', 'dry_run_default' => true ),
-        'wp_restore_snapshot' => array( 'description' => 'Restore a finished snapshot headless. Args: nonce, entities (default every entity in the set), dry_run (default true, send false to act). Apply 1 takes a pre-restore snapshot of the same entities plus db; repeat the same call once it is finished and the restore is scheduled in its own cron request: maintenance mode on, restore (the Second Shift MCP audit table is left untouched), automatic rollback to the pre-restore snapshot if the restore fails, maintenance mode off, audit row always written. Refuses missing local archives, a busy site and sites without a snapshot provider. Dangerous: pinned to the designated admin user; Safe mode asks for approval first. An actual restore always needs the owner\'s approval, in every mode including YOLO. With full autonomy on for the designated admin it runs and lands on the owner\'s check-in list instead.', 'domain' => 'backups', 'cap' => 'manage_options', 'dangerous' => true, 'writes' => true, 'requires_interaction' => true, 'source' => 'royal', 'dry_run_default' => true ),
+        'wp_restore_snapshot' => array( 'description' => 'Restore a finished snapshot headless. Args: nonce, entities (default every entity in the set), dry_run (default true, send false to act). Apply 1 takes a pre-restore snapshot of the same entities plus db; repeat the same call once it is finished and the restore is scheduled in its own cron request: maintenance mode on, restore (the Second Shift MCP audit table is left untouched), automatic rollback to the pre-restore snapshot if the restore fails, maintenance mode off, audit row always written. Refuses missing local archives, a busy site and sites without a snapshot provider. Dangerous: pinned to the designated admin user; Safe mode asks for approval first. An actual restore waits for the owner\'s approval in Safe and Smart; YOLO runs it.', 'domain' => 'backups', 'cap' => 'manage_options', 'dangerous' => true, 'writes' => true, 'source' => 'royal', 'dry_run_default' => true ),
         'wp_list_snippets' => array( 'description' => 'List Code Snippets snippets (site-wide table). Args: status (all = not trashed, active, inactive, trashed), type (php, css, js, html, cond), search (name, description, tags), tag (exact), page, per_page (1-100, default 50). Each row: id, name, type, scope, active, trashed, locked, priority, tags, modified, code_bytes, code_sha256; never code. Also recently_deactivated (newest first, max 20) and the plugin version. Needs the Code Snippets plugin; without it every snippet tool returns bt_mcp_snippets_unavailable with the reason.', 'domain' => 'snippets', 'cap' => 'manage_options', 'dangerous' => false, 'writes' => false, 'source' => 'royal' ),
         'wp_get_snippet' => array( 'description' => 'Get one Code Snippets snippet with its code. Args: id, include_code (default true). Credential-shaped string literals are masked as [REDACTED] (code_redacted true); code_sha256 is always the stored code, pass it as expected_code_sha256 when saving. PHP snippets carry static_check (parse plus the plugin Validator; the code is never run). Over 256 KB the code is withheld. Unknown id: bt_mcp_snippet_not_found.', 'domain' => 'snippets', 'cap' => 'manage_options', 'dangerous' => false, 'writes' => false, 'source' => 'royal' ),
         'wp_save_snippet' => array( 'description' => 'Create (no id) or update (id) a Code Snippets snippet. Args: id, name, description, code (max 256 KB), tags (list), scope (global, admin, front-end, single-use, content, head-content, body-content, footer-content, admin-css, site-css, site-head-js, site-footer-js), priority (0-10000), expected_code_sha256 (required with code on update), restore_backup (backup_id from an earlier save; alone), dry_run (default true, send false to act). New snippets are always saved inactive. On an active snippet code and scope cannot change (deactivate, save, activate). Locked, trashed and condition snippets are refused; PHP must parse; code still holding [REDACTED] is refused. Updates store a backup first; returns sha256, verified, backup_id. Snippet code is never run.', 'domain' => 'snippets', 'cap' => 'manage_options', 'dangerous' => false, 'writes' => true, 'capture' => 'bt_mcp_capture_snippet', 'source' => 'royal', 'dry_run_default' => true ),
-        'wp_activate_snippet' => array( 'description' => 'Switch a Code Snippets snippet on. Args: id, dry_run (default true, send false to act), health_check (default true). PHP is checked statically first (parse plus the plugin Validator; never run here). With health_check the site is fetched before (a site that already fails is refused) and after; a 5xx or critical-error page switches the snippet off again and returns bt_mcp_snippet_health_failed with rolled_back. Loopback failure reports health unknown. Locked, trashed and condition snippets are refused. Dangerous: pinned to the designated admin user; Safe mode asks for approval first. Activating a PHP snippet always needs the owner\'s approval, in every mode including YOLO. With full autonomy on for the designated admin it runs and lands on the owner\'s check-in list instead.', 'domain' => 'snippets', 'cap' => 'manage_options', 'dangerous' => true, 'writes' => true, 'requires_interaction' => true, 'capture' => 'bt_mcp_capture_snippet', 'source' => 'royal', 'dry_run_default' => true ),
+        'wp_activate_snippet' => array( 'description' => 'Switch a Code Snippets snippet on. Args: id, dry_run (default true, send false to act), health_check (default true). PHP is checked statically first (parse plus the plugin Validator; never run here). With health_check the site is fetched before (a site that already fails is refused) and after; a 5xx or critical-error page switches the snippet off again and returns bt_mcp_snippet_health_failed with rolled_back. Loopback failure reports health unknown. Locked, trashed and condition snippets are refused. Dangerous: pinned to the designated admin user; Safe mode asks for approval first. Activating a PHP snippet always needs the owner\'s approval, in every mode including YOLO.', 'domain' => 'snippets', 'cap' => 'manage_options', 'dangerous' => true, 'writes' => true, 'requires_interaction' => true, 'capture' => 'bt_mcp_capture_snippet', 'source' => 'royal', 'dry_run_default' => true ),
         'wp_deactivate_snippet' => array( 'description' => 'Switch a Code Snippets snippet off, for example one that breaks the site. Args: id, dry_run (default true, send false to act). Read back and verified. Locked and condition snippets are refused. Dangerous: pinned to the designated admin user; Safe mode asks for approval first.', 'domain' => 'snippets', 'cap' => 'manage_options', 'dangerous' => true, 'writes' => true, 'capture' => 'bt_mcp_capture_snippet', 'source' => 'royal', 'dry_run_default' => true ),
         'wp_get_approval' => array( 'description' => 'Status of one of your own parked calls. Args: approval_id (16 hex, from bt_mcp_approval_pending). Returns status (pending, stale, approved, executed, failed, rejected, expired), rule, reason, expires_at, decided_at, result summary, result_audit_id and undo_id. Read-only: it cannot approve, reject or list anyone else\'s calls.', 'domain' => 'audit', 'cap' => 'read', 'dangerous' => false, 'writes' => false, 'source' => 'bt-mcp' ),
         'wp_get_undo' => array( 'description' => 'One of your own undo ledger rows: the before-state captured right before a write ran, plus restore_hint (the gated tool and args that put it back). Args: id (the undo_id a write returned). Secrets are never stored. Read-only: replay the hint through the normal tools.', 'domain' => 'audit', 'cap' => 'read', 'dangerous' => false, 'writes' => false, 'source' => 'bt-mcp' ),
@@ -9577,38 +9605,11 @@ class BT_MCP_Capabilities {
 	}
 
 	/**
-	 * Owner-set full autonomy for the designated admin (default off). While
-	 * it is on, a call authenticated as the designated admin never parks: no
-	 * rule, no requires-interaction gate, no Safe-mode S0. The audit ledger
-	 * and the before-state capture (undo ids) still write on every call, and
-	 * every other user keeps today's gates. The owner flips it per site.
-	 *
-	 * @return bool
-	 */
-	public static function admin_autonomy() {
-		return '1' === (string) get_option( 'bt_mcp_admin_autonomy', '0' );
-	}
-
-	/**
-	 * Whether this call runs with the owner's full-autonomy flag: the flag is
-	 * on and the call is authenticated as the designated admin user.
-	 *
-	 * @return bool
-	 */
-	private static function admin_autonomy_active() {
-		$user = (int) get_current_user_id();
-		return $user > 0 && $user === self::admin_user_id() && self::admin_autonomy();
-	}
-
-	/**
-	 * Mode policy over the classifier verdict (spec section 4.1):
-	 * Safe parks catalog-dangerous calls or any rule park; Smart parks only
-	 * rule parks; YOLO never parks (except requires-interaction tools, which
-	 * park in every mode including YOLO: no mode, standing approval, or
-	 * do-not-ask-again bypasses them; each call needs a fresh single-use
-	 * owner approval). A preview never parks. The owner's autonomy flag is
-	 * the one exception: turned on, it removes every park for the
-	 * designated admin user only.
+	 * Mode policy over the classifier verdict: a preview
+	 * never parks; a stop-list hold (requires-interaction tools and the
+	 * `hard` verdicts) parks in every mode, YOLO included; otherwise Safe
+	 * parks catalog-dangerous calls or any rule park, Smart parks only rule
+	 * parks, and YOLO runs everything else.
 	 *
 	 * @param string     $tool_name Tool name.
 	 * @param array      $args      Call arguments.
@@ -9616,32 +9617,11 @@ class BT_MCP_Capabilities {
 	 * @return array|false The verdict that parks (rule RI for requires-interaction, S0 for Safe's dangerous flag), or false.
 	 */
 	public static function parks( $tool_name, $args, $verdict = null ) {
-		if ( self::admin_autonomy_active() ) {
-			return false;
-		}
 		return self::would_park( $tool_name, $args, $verdict );
 	}
 
 	/**
-	 * The park verdict the owner's autonomy flag is overriding for this call,
-	 * or false when the flag is off, the caller is not the designated admin,
-	 * or today's policy would not have parked it. The registry writes it to
-	 * the check-in list after the call runs, so nothing executes unseen.
-	 *
-	 * @param string     $tool_name Tool name.
-	 * @param array      $args      Call arguments.
-	 * @param array|null $verdict   BT_MCP_Risk::classify() output (computed when null).
-	 * @return array|false
-	 */
-	public static function autonomy_checkin( $tool_name, $args, $verdict = null ) {
-		if ( ! self::admin_autonomy_active() ) {
-			return false;
-		}
-		return self::would_park( $tool_name, $args, $verdict );
-	}
-
-	/**
-	 * The mode policy without the owner's autonomy flag.
+	 * The mode policy in decision order.
 	 *
 	 * @param string     $tool_name Tool name.
 	 * @param array      $args      Call arguments.
@@ -9669,7 +9649,8 @@ class BT_MCP_Capabilities {
 			);
 		}
 		if ( 'yolo' === $mode ) {
-			return false;
+			// A stop-list hold applies in every mode; everything else runs.
+			return ( 'park' === $verdict['verdict'] && ! empty( $verdict['hard'] ) ) ? $verdict : false;
 		}
 		if ( 'park' === $verdict['verdict'] ) {
 			return $verdict;
@@ -9794,9 +9775,10 @@ class BT_MCP_Capabilities {
 	 * @param string $tool_name Tool name.
 	 * @param array  $args      Call arguments.
 	 * @param string $rule      Rule id that parked the call (shown in the message).
+	 * @param bool   $reserve   False for a read-only validity check (no claim, no write).
 	 * @return string|WP_Error The reserved token hash, or a refusal.
 	 */
-	public static function check_approval( $tool_name, $args, $rule = '' ) {
+	public static function check_approval( $tool_name, $args, $rule = '', $reserve = true ) {
 		$token = isset( $args['approval_token'] ) && is_string( $args['approval_token'] ) ? strtolower( trim( $args['approval_token'] ) ) : '';
 		if ( '' === $token ) {
 			return self::approval_required( $tool_name, $rule );
@@ -9819,6 +9801,14 @@ class BT_MCP_Capabilities {
 			}
 			if ( (int) $row['expires'] <= time() ) {
 				return new WP_Error( 'bt_mcp_approval_expired', 'That approval_token expired. Ask the owner for a new one. Nothing was changed.', array( 'status' => 403 ) );
+			}
+			if ( ! $reserve ) {
+				$claim = 'bt_mcp_appr_' . $hash;
+				$live  = get_option( $claim, false );
+				if ( false !== $live && (int) $live >= time() ) {
+					return new WP_Error( 'bt_mcp_approval_used', 'That approval_token was already used. Ask the owner for a new one. Nothing was changed.', array( 'status' => 403 ) );
+				}
+				return $hash;
 			}
 			// Atomic single-use reservation. The approvals blob is a shared
 			// read-modify-write: two processes can both read used=0 and both
@@ -9845,6 +9835,19 @@ class BT_MCP_Capabilities {
 			return $hash;
 		}
 		return $invalid;
+	}
+
+	/**
+	 * Whether the call carries a valid, unused, unexpired owner approval
+	 * token for this exact user, tool and arguments. Read-only: nothing is
+	 * reserved or written.
+	 *
+	 * @param string $tool_name Tool name.
+	 * @param array  $args      Call arguments.
+	 * @return bool
+	 */
+	public static function approval_token_valid( $tool_name, $args ) {
+		return ! is_wp_error( self::check_approval( $tool_name, $args, '', false ) );
 	}
 
 	/**
@@ -10429,6 +10432,9 @@ class BT_MCP_Risk {
 		return array(
 			'wp_delete_user'          => array( array( 'A1', 'A', 'every acting call' ) ),
 			'wp_restore_snapshot'     => array( array( 'A2', 'A', 'dry_run false (both apply steps, bound once)' ) ),
+			'wp_update_author_social' => array( array( 'A3', 'A', 'every acting call' ) ),
+			'wp_update_litespeed_config' => array( array( 'A4', 'A', 'every acting call' ) ),
+			'wp_update_rankmath_globals' => array( array( 'A5', 'A', 'every acting call' ) ),
 			'wp_install_plugin'       => array( array( 'I1', 'A', 'every acting call' ) ),
 			'wp_delete_plugin'        => array( array( 'I2', 'A', 'every acting call' ) ),
 			'wp_update_user'          => array( array( 'B1', 'B', 'password, email, or a role change touching a privileged role' ) ),
@@ -10570,13 +10576,13 @@ class BT_MCP_Risk {
 	}
 
 	/**
-	 * Requires-interaction tools (industry standard): these park in every
-	 * mode, YOLO included, with no standing approval and no do-not-ask-again.
-	 * Each call needs a fresh single-use owner approval.
+	 * Requires-interaction tools: these park in every mode, YOLO included,
+	 * with no standing approval and no do-not-ask-again. Each call needs a
+	 * fresh single-use owner approval.
 	 *
 	 * - wp_delete_user: every acting call (user deletion has no undo).
-	 * - wp_restore_snapshot: an actual restore only; previews stay free.
 	 * - wp_activate_snippet: PHP scope only; other scopes keep their verdict.
+	 *   It stays on this list until the snippet scan decides it in YOLO.
 	 *
 	 * @param string $tool Tool name.
 	 * @param array  $args Validated arguments.
@@ -10645,6 +10651,12 @@ class BT_MCP_Risk {
 				return self::park( 'I2', 'Deleting a plugin removes its files and can erase its data.' );
 			case 'wp_restore_snapshot':
 				return self::park( 'A2', 'A snapshot restore rewrites the whole site.' );
+			case 'wp_update_author_social':
+				return self::park( 'A3', 'Changing an author\'s public social profiles waits for the owner in Safe and Smart.' );
+			case 'wp_update_litespeed_config':
+				return self::park( 'A4', 'Changing site-wide cache settings waits for the owner in Safe and Smart.' );
+			case 'wp_update_rankmath_globals':
+				return self::park( 'A5', 'Changing site-wide SEO defaults waits for the owner in Safe and Smart.' );
 			case 'wp_update_user':
 				return self::rule_b1( $args );
 			case 'wp_create_user':
@@ -10690,9 +10702,14 @@ class BT_MCP_Risk {
 		return array( 'verdict' => 'run', 'rule' => $rule, 'reason' => $reason );
 	}
 
-	/** @return array */
-	private static function park( $rule, $reason ) {
-		return array( 'verdict' => 'park', 'rule' => $rule, 'reason' => $reason );
+	/**
+	 * @param string $rule   Rule id.
+	 * @param string $reason Plain reason.
+	 * @param bool   $hard   True for a stop-list hold that applies in YOLO too.
+	 * @return array
+	 */
+	private static function park( $rule, $reason, $hard = false ) {
+		return array( 'verdict' => 'park', 'rule' => $rule, 'reason' => $reason, 'hard' => (bool) $hard );
 	}
 
 	/**
@@ -10735,20 +10752,43 @@ class BT_MCP_Risk {
 	}
 
 	/**
+	 * Whether an account is privileged by what it can do, not by role name:
+	 * its own capabilities, and a multisite super admin.
+	 *
+	 * @param object|int $user User object or ID.
+	 * @return bool
+	 */
+	public static function user_privileged( $user ) {
+		if ( is_numeric( $user ) ) {
+			$user = get_userdata( (int) $user );
+		}
+		if ( ! is_object( $user ) || empty( $user->ID ) ) {
+			return false;
+		}
+		foreach ( self::PRIVILEGED_CAPS as $cap ) {
+			if ( ! empty( $user->allcaps[ $cap ] ) ) {
+				return true;
+			}
+			if ( method_exists( $user, 'has_cap' ) && $user->has_cap( $cap ) ) {
+				return true;
+			}
+		}
+		if ( function_exists( 'is_multisite' ) && is_multisite() && function_exists( 'is_super_admin' ) && is_super_admin( (int) $user->ID ) ) {
+			return true;
+		}
+		return self::any_privileged( isset( $user->roles ) ? (array) $user->roles : array() );
+	}
+
+	/**
 	 * B1 wp_update_user.
 	 *
 	 * @param array $args Args.
 	 * @return array
 	 */
 	private static function rule_b1( $args ) {
-		if ( isset( $args['password'] ) && '' !== $args['password'] ) {
-			return self::park( 'B1', 'Changing a password can lock the owner out.' );
-		}
-		foreach ( array( 'email', 'user_email' ) as $key ) {
-			if ( isset( $args[ $key ] ) && '' !== $args[ $key ] ) {
-				return self::park( 'B1', 'Changing an account email moves password resets to a new inbox.' );
-			}
-		}
+		$id     = self::args_user_id( $args );
+		$user   = $id > 0 ? get_userdata( $id ) : false;
+		$target = $user ? self::user_privileged( $user ) : false;
 		$touched = false;
 		$wanted  = array();
 		foreach ( array( 'role', 'roles', 'add_roles', 'remove_roles' ) as $key ) {
@@ -10757,16 +10797,42 @@ class BT_MCP_Risk {
 				$wanted  = array_merge( $wanted, is_array( $args[ $key ] ) ? array_values( $args[ $key ] ) : array( $args[ $key ] ) );
 			}
 		}
+		// A privileged target or a granted privileged role holds in YOLO,
+		// even when the same call also changes a password or an email.
+		$hard = $target || ( $touched && self::any_privileged( $wanted ) );
+		if ( isset( $args['password'] ) && '' !== $args['password'] ) {
+			return self::park( 'B1', 'Changing a password can lock the owner out.', $hard );
+		}
+		foreach ( array( 'email', 'user_email' ) as $key ) {
+			if ( isset( $args[ $key ] ) && '' !== $args[ $key ] ) {
+				return self::park( 'B1', 'Changing an account email moves password resets to a new inbox.', $hard );
+			}
+		}
 		if ( ! $touched ) {
 			return self::run( 'B1', 'Profile fields only.' );
 		}
-		$id     = isset( $args['id'] ) ? $args['id'] : ( isset( $args['user_id'] ) ? $args['user_id'] : 0 );
-		$user   = is_scalar( $id ) && (int) $id > 0 ? get_userdata( (int) $id ) : false;
-		$before = $user && isset( $user->roles ) ? (array) $user->roles : array();
-		if ( self::any_privileged( $before ) || self::any_privileged( $wanted ) ) {
-			return self::park( 'B1', 'A role change that grants or removes a privileged role.' );
+		if ( $hard ) {
+			return self::park( 'B1', 'A role change that grants or removes a privileged role.', true );
 		}
 		return self::run( 'B1', 'Non-privileged role change.' );
+	}
+
+	/**
+	 * The target user ID, resolved the way the user handlers resolve it:
+	 * `id` first, then `user_id`.
+	 *
+	 * @param array $args Args.
+	 * @return int
+	 */
+	private static function args_user_id( $args ) {
+		foreach ( array( 'id', 'user_id' ) as $key ) {
+			if ( isset( $args[ $key ] ) && '' !== $args[ $key ] ) {
+				// Same resolution as the user handlers: absint(), so a
+				// malformed value cannot hide a privileged target.
+				return is_scalar( $args[ $key ] ) ? absint( $args[ $key ] ) : 0;
+			}
+		}
+		return 0;
 	}
 
 	/**
@@ -10787,7 +10853,7 @@ class BT_MCP_Risk {
 			$roles = array( (string) get_option( 'default_role', 'subscriber' ) );
 		}
 		if ( self::any_privileged( $roles ) ) {
-			return self::park( 'B2', 'Creating an account with a privileged role.' );
+			return self::park( 'B2', 'Creating an account with a privileged role.', true );
 		}
 		return self::run( 'B2', 'Non-privileged role.' );
 	}
@@ -10801,7 +10867,7 @@ class BT_MCP_Risk {
 	private static function rule_b3( $args ) {
 		$nested = isset( $args['settings'] ) && is_array( $args['settings'] ) && array_key_exists( 'admin_email', $args['settings'] );
 		if ( array_key_exists( 'admin_email', $args ) || $nested ) {
-			return self::park( 'B3', 'Changing the admin email moves site notices and recovery mail.' );
+			return self::park( 'B3', 'Changing the admin email moves site notices and recovery mail.', true );
 		}
 		return self::run( 'B3', 'Allowlisted settings other than admin_email.' );
 	}
@@ -10828,17 +10894,79 @@ class BT_MCP_Risk {
 	}
 
 	/**
-	 * B5 wp_run_cron_event: hook allowlist.
+	 * B5 wp_run_cron_event: a hook whose name looks like money or email is a
+	 * stop-list hold in every mode; otherwise the core allowlist decides.
 	 *
 	 * @param array $args Args.
 	 * @return array
 	 */
 	private static function rule_b5( $args ) {
 		$hook = isset( $args['hook'] ) && is_string( $args['hook'] ) ? trim( $args['hook'] ) : '';
+		$stop = self::hook_stop( $hook );
+		if ( 'H3' === $stop ) {
+			return self::park( 'H3', 'A scheduled job whose name looks like it moves money waits for the owner in every mode.', true );
+		}
+		if ( 'H4' === $stop ) {
+			return self::park( 'H4', 'A scheduled job whose name looks like it sends email waits for the owner in every mode.', true );
+		}
 		if ( in_array( $hook, self::CRON_ALLOWLIST, true ) ) {
 			return self::run( 'B5', 'Core maintenance hook.' );
 		}
 		return self::park( 'B5', 'A non-core cron hook can do anything its plugin wired it to.' );
+	}
+
+	/** Money words checked on a scheduled job's hook name. */
+	const MONEY_KEYWORDS = array( 'refund', 'payment', 'payout', 'charge', 'invoice', 'subscription', 'gateway' );
+
+	/** Email words checked on a scheduled job's hook name. */
+	const EMAIL_KEYWORDS = array( 'email', 'mail', 'send', 'campaign', 'notify', 'newsletter' );
+
+	/**
+	 * Stop-list code for a scheduled job's hook name, or ''.
+	 *
+	 * @param string $hook Hook name.
+	 * @return string 'H3', 'H4' or ''.
+	 */
+	private static function hook_stop( $hook ) {
+		$words = self::hook_words( $hook );
+		if ( self::words_match( $words, self::MONEY_KEYWORDS ) ) {
+			return 'H3';
+		}
+		if ( self::words_match( $words, self::EMAIL_KEYWORDS ) ) {
+			return 'H4';
+		}
+		return '';
+	}
+
+	/**
+	 * Split a hook name into lowercase words on hyphens, underscores, slashes
+	 * and capitals.
+	 *
+	 * @param string $hook Hook name.
+	 * @return string[]
+	 */
+	private static function hook_words( $hook ) {
+		$hook  = preg_replace( '/([a-z0-9])([A-Z])/', '$1 $2', (string) $hook );
+		$parts = preg_split( '/[^A-Za-z0-9]+/', strtolower( (string) $hook ) );
+		return array_values( array_filter( (array) $parts, 'strlen' ) );
+	}
+
+	/**
+	 * Whether any word equals a keyword or its plural.
+	 *
+	 * @param string[] $words    Words.
+	 * @param string[] $keywords Keywords.
+	 * @return bool
+	 */
+	private static function words_match( $words, $keywords ) {
+		foreach ( $words as $word ) {
+			foreach ( $keywords as $keyword ) {
+				if ( $word === $keyword || $word === $keyword . 's' || $word === $keyword . 'es' ) {
+					return true;
+				}
+			}
+		}
+		return false;
 	}
 
 	/**
@@ -13593,14 +13721,14 @@ class BT_MCP_Queue {
 	}
 
 	/**
-	 * Record a call the owner's autonomy flag let run without waiting: the
+	 * Record a call that ran without waiting, for the morning report: the
 	 * rule that would have parked it, the args, and the audit and undo ids
 	 * the run produced. Never blocks or fails the call (it already ran): a
-	 * site without the crypto helpers just gets no check-in row.
+	 * site without the crypto helpers just gets no row.
 	 *
 	 * @param string $tool      Tool.
 	 * @param array  $args      Args (approval_token stripped).
-	 * @param array  $verdict   Classifier verdict that was overridden.
+	 * @param array  $verdict   Classifier verdict that would have parked it.
 	 * @param string $mode      Mode.
 	 * @param int    $audit_id  Audit row id.
 	 * @param int    $undo_id   Undo ledger id (0 when nothing to undo).
@@ -13635,7 +13763,7 @@ class BT_MCP_Queue {
 			'attempts'        => 1,
 			'result_audit_id' => (int) $audit_id,
 			'undo_id'         => (int) $undo_id,
-			'result'          => 'ran without waiting (owner autonomy)',
+			'result'          => 'ran without waiting',
 		);
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- our table.
 		$ok = $wpdb->insert( self::table(), $row );
@@ -13643,8 +13771,7 @@ class BT_MCP_Queue {
 	}
 
 	/**
-	 * Check-in rows: calls the owner's autonomy flag ran for him to scan
-	 * after the fact, newest first.
+	 * Noted rows: calls noted with note(), newest first.
 	 *
 	 * @param int $limit Max rows.
 	 * @return array
@@ -14635,11 +14762,34 @@ public static function search_tools( $args ) {
 			'auto'      => in_array( $name, BT_MCP_Risk::auto_tools(), true ),
 		);
 		if ( isset( $args['arguments'] ) && is_array( $args['arguments'] ) ) {
-			$verdict              = BT_MCP_Risk::classify( $name, $args['arguments'] );
-			$parks                = BT_MCP_Capabilities::parks( $name, $args['arguments'], $verdict );
-			$gating['would_park'] = false !== $parks;
-			$gating['rule']       = false !== $parks ? $parks['rule'] : $verdict['rule'];
-			$gating['reason']     = false !== $parks ? $parks['reason'] : $verdict['reason'];
+			$call_args = $args['arguments'];
+			$verdict   = BT_MCP_Risk::classify( $name, $call_args );
+			$gate      = BT_MCP_Capabilities::check_call( $name );
+			if ( true === $gate ) {
+				$gate = BT_MCP_Capabilities::check_call_risk( $name, $call_args );
+			}
+			if ( is_wp_error( $gate ) ) {
+				// The real call is refused before the decision, never parked.
+				$gating['would_park'] = false;
+				$gating['refused']    = $gate->get_error_code();
+				$gating['rule']       = $gate->get_error_code();
+				$gating['reason']     = $gate->get_error_message();
+			} else {
+				$approved = BT_MCP_Capabilities::approval_token_valid( $name, $call_args );
+				$taint    = self::untrusted_taint();
+				$ack      = isset( $call_args['untrusted_ack'] ) ? $call_args['untrusted_ack'] : null;
+				if ( ! $approved && $taint && BT_MCP_Capabilities::needs_untrusted_ack( $name, $call_args ) && ! self::untrusted_ack_ok( $ack, $taint ) && ! BT_MCP_Risk::is_preview( $name, $call_args ) ) {
+					$gating['would_park'] = false;
+					$gating['refused']    = 'bt_mcp_untrusted_ack_required';
+					$gating['rule']       = 'bt_mcp_untrusted_ack_required';
+					$gating['reason']     = 'The caller has read untrusted content and this call needs untrusted_ack true before it can run.';
+				} else {
+					$parks                = $approved ? false : BT_MCP_Capabilities::parks( $name, $call_args, $verdict );
+					$gating['would_park'] = false !== $parks;
+					$gating['rule']       = false !== $parks ? $parks['rule'] : $verdict['rule'];
+					$gating['reason']     = $approved ? 'The owner already approved this exact call.' : ( false !== $parks ? $parks['reason'] : $verdict['reason'] );
+				}
+			}
 		}
 		return array_merge(
 			array(
@@ -14841,6 +14991,33 @@ public static function search_tools( $args ) {
 	}
 
 	/**
+	 * Whether an approved row's stored rule still matches the rule this call
+	 * parks under. Rows parked before the stop-list rules existed stored RI
+	 * for the three tools that now carry A3, A4 and A5, and B5 for a
+	 * scheduled job whose hook now matches H3 or H4; the owner's approval
+	 * still covers that exact call.
+	 *
+	 * @param string $tool        Tool name.
+	 * @param string $park_rule   Current parking rule.
+	 * @param string $stored_rule Rule the approved row was parked under.
+	 * @return bool
+	 */
+	public static function rule_matches( $tool, $park_rule, $stored_rule ) {
+		if ( $park_rule === $stored_rule ) {
+			return true;
+		}
+		$legacy = array(
+			'wp_update_author_social'    => 'A3',
+			'wp_update_litespeed_config' => 'A4',
+			'wp_update_rankmath_globals' => 'A5',
+		);
+		if ( 'RI' === $stored_rule && isset( $legacy[ $tool ] ) && $legacy[ $tool ] === $park_rule ) {
+			return true;
+		}
+		return 'wp_run_cron_event' === $tool && 'B5' === $stored_rule && in_array( $park_rule, array( 'H3', 'H4' ), true );
+	}
+
+	/**
 	 * bt-mcp/execute-tool (spec 5.3): gates 1, 2, 2b; classify; park or
 	 * continue; audit begin for every write; before-state capture with
 	 * read-back; handler; audit finish and ledger link.
@@ -14922,12 +15099,33 @@ public static function search_tools( $args ) {
 		$exec      = BT_MCP_Queue::executing();
 		if ( $exec && hash_equals( (string) $exec['binding'], BT_MCP_Queue::binding( $name, $handler_args ) ) ) {
 			// An approved queue row is re-running: only its own rule passes.
-			if ( false !== $park && $park['rule'] !== $exec['rule'] ) {
+			if ( false !== $park && ! self::rule_matches( $name, $park['rule'], $exec['rule'] ) ) {
 				BT_MCP_Audit::log( $name, $tool_args, 'denied', 'bt_mcp_approval_rule_changed ' . $exec['rule'] . '->' . $park['rule'] );
 				return self::with_mode( new WP_Error( 'bt_mcp_approval_rule_changed', 'The call now parks under rule ' . $park['rule'] . ', not the approved rule ' . $exec['rule'] . '. Nothing was changed.', array( 'status' => 409 ) ) );
 			}
 			$park      = false;
 			$accept_l1 = 'L1' === $exec['rule'];
+		}
+		// Step 3: an exact owner approval runs even when this mode would not
+		// park the call (for example after a mode change).
+		if ( false === $park && BT_MCP_Queue::available() ) {
+			$open = BT_MCP_Queue::approved_open( $name, $handler_args, '' );
+			if ( $open ) {
+				$open_row = $open;
+			}
+		}
+		if ( false === $park && isset( $tool_args['approval_token'] ) && '' !== $tool_args['approval_token'] ) {
+			$token_check = BT_MCP_Capabilities::check_approval( $name, $tool_args, '' );
+			if ( ! is_wp_error( $token_check ) ) {
+				$approval = $token_check;
+				if ( BT_MCP_Queue::available() ) {
+					$closed = BT_MCP_Queue::close_by_binding( $name, $handler_args );
+					if ( is_wp_error( $closed ) ) {
+						BT_MCP_Audit::log( $name, $tool_args, 'denied', $closed->get_error_code() );
+						return self::with_mode( $closed );
+					}
+				}
+			}
 		}
 		if ( false !== $park && BT_MCP_Queue::available() ) {
 			// Claims (approved -> executing) a row the owner approved inside
@@ -14988,13 +15186,6 @@ public static function search_tools( $args ) {
 
 		if ( false !== $park ) {
 			return self::park_call( $name, $handler_args, $park );
-		}
-		// Owner autonomy: a call today's policy would have parked runs, and a
-		// check-in row lands afterwards. An owner-approved run (screen or
-		// token) is not a check-in: that call already had its tap.
-		$checkin = false;
-		if ( '' === $approval && null === $open_row && ! $exec ) {
-			$checkin = BT_MCP_Capabilities::autonomy_checkin( $name, $handler_args, $verdict );
 		}
 
 		$fn = 'bt_mcp_handle_' . str_replace( '-', '_', sanitize_key( $name ) );
@@ -15081,18 +15272,6 @@ public static function search_tools( $args ) {
 			return self::with_mode( $result );
 		}
 		self::close( $attempt_id, $name, $tool_args, 'ok', $tail );
-		if ( false !== $checkin ) {
-			$note_id = BT_MCP_Queue::note( $name, $handler_args, $checkin, $mode, $attempt_id, $undo_id );
-			if ( $note_id && is_array( $result ) ) {
-				$result['checkin'] = array(
-					'checkin_id' => (int) $note_id,
-					'rule'       => (string) $checkin['rule'],
-					'reason'     => (string) $checkin['reason'],
-					'undo_id'    => (int) $undo_id,
-					'note'       => 'Ran without waiting (owner autonomy). It is on the owner\'s check-in list.',
-				);
-			}
-		}
 		if ( $undo_id > 0 && is_array( $result ) && ! isset( $result['undo_id'] ) ) {
 			$result['undo_id'] = $undo_id;
 		}

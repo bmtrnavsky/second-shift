@@ -126,7 +126,7 @@ function test_as_catalog() {
 	ok( ! empty( $set['dangerous'] ), 'update is flagged dangerous' );
 	ok( ! empty( $set['writes'] ), 'update is flagged as a write' );
 	ok( ! empty( $set['dry_run_default'] ), 'update is dry-run by default' );
-	ok( ! empty( $set['requires_interaction'] ), 'update requires interaction' );
+	ok( empty( $set['requires_interaction'] ), 'update is no longer requires_interaction (rule A3 instead)' );
 	eq( isset( $set['capture'] ) ? $set['capture'] : '', 'bt_mcp_capture_author_social', 'update declares its capture function' );
 }
 

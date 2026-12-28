@@ -181,7 +181,14 @@ function card1_legacy_capture_failed() {
 		}
 	}
 	ok( is_array( $row ) && 'capture_failed' === $row['before_sha'], 'capture-failed legacy: row stamped capture_failed' );
-	ok( is_array( $row ) && 'RI' === $row['rule'], 'capture-failed legacy: rule is RI' );
+	ok( is_array( $row ) && 'A5' === $row['rule'], 'capture-failed legacy: parked under the new A5 rule' );
+	// Model a row parked by 1.0.2, whose rule for this tool was RI: the same
+	// approved call must still run after the upgrade.
+	foreach ( $GLOBALS['tables']['wp_bt_mcp_pending'] as $id => $stored ) {
+		if ( isset( $stored['approval_id'] ) && $stored['approval_id'] === $row['approval_id'] ) {
+			$GLOBALS['tables']['wp_bt_mcp_pending'][ $id ]['rule'] = 'RI';
+		}
+	}
 	// One more read failure during the approval precheck, then the read works.
 	$GLOBALS['throw_in_get_option'] = 'rank-math-options-titles';
 	$out                            = BT_MCP_Admin_Approvals::decide( 'approve', (string) $row['approval_id'] );

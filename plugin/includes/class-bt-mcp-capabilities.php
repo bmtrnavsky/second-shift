@@ -295,38 +295,11 @@ class BT_MCP_Capabilities {
 	}
 
 	/**
-	 * Owner-set full autonomy for the designated admin (default off). While
-	 * it is on, a call authenticated as the designated admin never parks: no
-	 * rule, no requires-interaction gate, no Safe-mode S0. The audit ledger
-	 * and the before-state capture (undo ids) still write on every call, and
-	 * every other user keeps today's gates. The owner flips it per site.
-	 *
-	 * @return bool
-	 */
-	public static function admin_autonomy() {
-		return '1' === (string) get_option( 'bt_mcp_admin_autonomy', '0' );
-	}
-
-	/**
-	 * Whether this call runs with the owner's full-autonomy flag: the flag is
-	 * on and the call is authenticated as the designated admin user.
-	 *
-	 * @return bool
-	 */
-	private static function admin_autonomy_active() {
-		$user = (int) get_current_user_id();
-		return $user > 0 && $user === self::admin_user_id() && self::admin_autonomy();
-	}
-
-	/**
-	 * Mode policy over the classifier verdict (spec section 4.1):
-	 * Safe parks catalog-dangerous calls or any rule park; Smart parks only
-	 * rule parks; YOLO never parks (except requires-interaction tools, which
-	 * park in every mode including YOLO: no mode, standing approval, or
-	 * do-not-ask-again bypasses them; each call needs a fresh single-use
-	 * owner approval). A preview never parks. The owner's autonomy flag is
-	 * the one exception: turned on, it removes every park for the
-	 * designated admin user only.
+	 * Mode policy over the classifier verdict: a preview
+	 * never parks; a stop-list hold (requires-interaction tools and the
+	 * `hard` verdicts) parks in every mode, YOLO included; otherwise Safe
+	 * parks catalog-dangerous calls or any rule park, Smart parks only rule
+	 * parks, and YOLO runs everything else.
 	 *
 	 * @param string     $tool_name Tool name.
 	 * @param array      $args      Call arguments.
@@ -334,32 +307,11 @@ class BT_MCP_Capabilities {
 	 * @return array|false The verdict that parks (rule RI for requires-interaction, S0 for Safe's dangerous flag), or false.
 	 */
 	public static function parks( $tool_name, $args, $verdict = null ) {
-		if ( self::admin_autonomy_active() ) {
-			return false;
-		}
 		return self::would_park( $tool_name, $args, $verdict );
 	}
 
 	/**
-	 * The park verdict the owner's autonomy flag is overriding for this call,
-	 * or false when the flag is off, the caller is not the designated admin,
-	 * or today's policy would not have parked it. The registry writes it to
-	 * the check-in list after the call runs, so nothing executes unseen.
-	 *
-	 * @param string     $tool_name Tool name.
-	 * @param array      $args      Call arguments.
-	 * @param array|null $verdict   BT_MCP_Risk::classify() output (computed when null).
-	 * @return array|false
-	 */
-	public static function autonomy_checkin( $tool_name, $args, $verdict = null ) {
-		if ( ! self::admin_autonomy_active() ) {
-			return false;
-		}
-		return self::would_park( $tool_name, $args, $verdict );
-	}
-
-	/**
-	 * The mode policy without the owner's autonomy flag.
+	 * The mode policy in decision order.
 	 *
 	 * @param string     $tool_name Tool name.
 	 * @param array      $args      Call arguments.
@@ -387,7 +339,8 @@ class BT_MCP_Capabilities {
 			);
 		}
 		if ( 'yolo' === $mode ) {
-			return false;
+			// A stop-list hold applies in every mode; everything else runs.
+			return ( 'park' === $verdict['verdict'] && ! empty( $verdict['hard'] ) ) ? $verdict : false;
 		}
 		if ( 'park' === $verdict['verdict'] ) {
 			return $verdict;
@@ -512,9 +465,10 @@ class BT_MCP_Capabilities {
 	 * @param string $tool_name Tool name.
 	 * @param array  $args      Call arguments.
 	 * @param string $rule      Rule id that parked the call (shown in the message).
+	 * @param bool   $reserve   False for a read-only validity check (no claim, no write).
 	 * @return string|WP_Error The reserved token hash, or a refusal.
 	 */
-	public static function check_approval( $tool_name, $args, $rule = '' ) {
+	public static function check_approval( $tool_name, $args, $rule = '', $reserve = true ) {
 		$token = isset( $args['approval_token'] ) && is_string( $args['approval_token'] ) ? strtolower( trim( $args['approval_token'] ) ) : '';
 		if ( '' === $token ) {
 			return self::approval_required( $tool_name, $rule );
@@ -537,6 +491,14 @@ class BT_MCP_Capabilities {
 			}
 			if ( (int) $row['expires'] <= time() ) {
 				return new WP_Error( 'bt_mcp_approval_expired', 'That approval_token expired. Ask the owner for a new one. Nothing was changed.', array( 'status' => 403 ) );
+			}
+			if ( ! $reserve ) {
+				$claim = 'bt_mcp_appr_' . $hash;
+				$live  = get_option( $claim, false );
+				if ( false !== $live && (int) $live >= time() ) {
+					return new WP_Error( 'bt_mcp_approval_used', 'That approval_token was already used. Ask the owner for a new one. Nothing was changed.', array( 'status' => 403 ) );
+				}
+				return $hash;
 			}
 			// Atomic single-use reservation. The approvals blob is a shared
 			// read-modify-write: two processes can both read used=0 and both
@@ -563,6 +525,19 @@ class BT_MCP_Capabilities {
 			return $hash;
 		}
 		return $invalid;
+	}
+
+	/**
+	 * Whether the call carries a valid, unused, unexpired owner approval
+	 * token for this exact user, tool and arguments. Read-only: nothing is
+	 * reserved or written.
+	 *
+	 * @param string $tool_name Tool name.
+	 * @param array  $args      Call arguments.
+	 * @return bool
+	 */
+	public static function approval_token_valid( $tool_name, $args ) {
+		return ! is_wp_error( self::check_approval( $tool_name, $args, '', false ) );
 	}
 
 	/**

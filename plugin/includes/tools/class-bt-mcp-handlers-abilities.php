@@ -763,14 +763,20 @@ function bt_mcp_handle_wp_run_ability( $args ) {
 	$risk = $prep['risk'];
 	$mode = BT_MCP_Capabilities::mode();
 	if ( $prep['dry_run'] ) {
-		$out = array(
+		$taint = class_exists( 'BT_MCP_Registry' ) ? BT_MCP_Registry::untrusted_taint() : array();
+		$out   = array(
 			'ability'             => $prep['name'],
 			'risk'                => $risk,
 			'executed'            => false,
 			'dry_run'             => true,
 			'input_valid'         => null === $prep['input_error'],
 			'permitted'           => $prep['permission']['ok'],
-			'would_need_approval' => bt_mcp_abilities_needs_approval( $mode, $risk ),
+			// A call refused for bad input or permission never parks, so the
+			// preview reports the same answer as the acting call would get.
+			'would_need_approval' => ( null === $prep['input_error'] && $prep['permission']['ok'] ) ? bt_mcp_abilities_needs_approval( $mode, $risk ) : false,
+			// After an untrusted read, the acting call is refused until it
+			// carries untrusted_ack true.
+			'untrusted_ack_required' => ! empty( $taint ) && BT_MCP_Capabilities::needs_untrusted_ack( 'wp_run_ability', $args ),
 			'admin_only'          => bt_mcp_abilities_risk_is_destructive( $risk ),
 			'mode'                => $mode,
 		);

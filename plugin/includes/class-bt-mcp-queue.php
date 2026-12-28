@@ -403,14 +403,14 @@ class BT_MCP_Queue {
 	}
 
 	/**
-	 * Record a call the owner's autonomy flag let run without waiting: the
+	 * Record a call that ran without waiting, for the morning report: the
 	 * rule that would have parked it, the args, and the audit and undo ids
 	 * the run produced. Never blocks or fails the call (it already ran): a
-	 * site without the crypto helpers just gets no check-in row.
+	 * site without the crypto helpers just gets no row.
 	 *
 	 * @param string $tool      Tool.
 	 * @param array  $args      Args (approval_token stripped).
-	 * @param array  $verdict   Classifier verdict that was overridden.
+	 * @param array  $verdict   Classifier verdict that would have parked it.
 	 * @param string $mode      Mode.
 	 * @param int    $audit_id  Audit row id.
 	 * @param int    $undo_id   Undo ledger id (0 when nothing to undo).
@@ -445,7 +445,7 @@ class BT_MCP_Queue {
 			'attempts'        => 1,
 			'result_audit_id' => (int) $audit_id,
 			'undo_id'         => (int) $undo_id,
-			'result'          => 'ran without waiting (owner autonomy)',
+			'result'          => 'ran without waiting',
 		);
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- our table.
 		$ok = $wpdb->insert( self::table(), $row );
@@ -453,8 +453,7 @@ class BT_MCP_Queue {
 	}
 
 	/**
-	 * Check-in rows: calls the owner's autonomy flag ran for him to scan
-	 * after the fact, newest first.
+	 * Noted rows: calls noted with note(), newest first.
 	 *
 	 * @param int $limit Max rows.
 	 * @return array

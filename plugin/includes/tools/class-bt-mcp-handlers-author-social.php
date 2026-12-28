@@ -23,8 +23,8 @@
  * - validation of every value before the first write;
  * - dry_run by default at the catalog layer, so a call without dry_run:false
  *   reports the diff and writes nothing;
- * - dangerous + requires_interaction, so an apply needs the designated admin
- *   and an owner approval;
+ * - dangerous + rule A3, so an apply needs the designated admin and waits
+ *   for the owner's approval in Safe and Smart;
  * - per-key write, read back, and a mismatch restores the previous values
  *   (deleting keys that did not exist) and returns bt_mcp_write_mismatch;
  * - null is the undo shape for "the key was not stored": it deletes the row.

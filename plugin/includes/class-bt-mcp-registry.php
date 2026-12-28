@@ -535,11 +535,34 @@ public static function search_tools( $args ) {
 			'auto'      => in_array( $name, BT_MCP_Risk::auto_tools(), true ),
 		);
 		if ( isset( $args['arguments'] ) && is_array( $args['arguments'] ) ) {
-			$verdict              = BT_MCP_Risk::classify( $name, $args['arguments'] );
-			$parks                = BT_MCP_Capabilities::parks( $name, $args['arguments'], $verdict );
-			$gating['would_park'] = false !== $parks;
-			$gating['rule']       = false !== $parks ? $parks['rule'] : $verdict['rule'];
-			$gating['reason']     = false !== $parks ? $parks['reason'] : $verdict['reason'];
+			$call_args = $args['arguments'];
+			$verdict   = BT_MCP_Risk::classify( $name, $call_args );
+			$gate      = BT_MCP_Capabilities::check_call( $name );
+			if ( true === $gate ) {
+				$gate = BT_MCP_Capabilities::check_call_risk( $name, $call_args );
+			}
+			if ( is_wp_error( $gate ) ) {
+				// The real call is refused before the decision, never parked.
+				$gating['would_park'] = false;
+				$gating['refused']    = $gate->get_error_code();
+				$gating['rule']       = $gate->get_error_code();
+				$gating['reason']     = $gate->get_error_message();
+			} else {
+				$approved = BT_MCP_Capabilities::approval_token_valid( $name, $call_args );
+				$taint    = self::untrusted_taint();
+				$ack      = isset( $call_args['untrusted_ack'] ) ? $call_args['untrusted_ack'] : null;
+				if ( ! $approved && $taint && BT_MCP_Capabilities::needs_untrusted_ack( $name, $call_args ) && ! self::untrusted_ack_ok( $ack, $taint ) && ! BT_MCP_Risk::is_preview( $name, $call_args ) ) {
+					$gating['would_park'] = false;
+					$gating['refused']    = 'bt_mcp_untrusted_ack_required';
+					$gating['rule']       = 'bt_mcp_untrusted_ack_required';
+					$gating['reason']     = 'The caller has read untrusted content and this call needs untrusted_ack true before it can run.';
+				} else {
+					$parks                = $approved ? false : BT_MCP_Capabilities::parks( $name, $call_args, $verdict );
+					$gating['would_park'] = false !== $parks;
+					$gating['rule']       = false !== $parks ? $parks['rule'] : $verdict['rule'];
+					$gating['reason']     = $approved ? 'The owner already approved this exact call.' : ( false !== $parks ? $parks['reason'] : $verdict['reason'] );
+				}
+			}
 		}
 		return array_merge(
 			array(
@@ -741,6 +764,33 @@ public static function search_tools( $args ) {
 	}
 
 	/**
+	 * Whether an approved row's stored rule still matches the rule this call
+	 * parks under. Rows parked before the stop-list rules existed stored RI
+	 * for the three tools that now carry A3, A4 and A5, and B5 for a
+	 * scheduled job whose hook now matches H3 or H4; the owner's approval
+	 * still covers that exact call.
+	 *
+	 * @param string $tool        Tool name.
+	 * @param string $park_rule   Current parking rule.
+	 * @param string $stored_rule Rule the approved row was parked under.
+	 * @return bool
+	 */
+	public static function rule_matches( $tool, $park_rule, $stored_rule ) {
+		if ( $park_rule === $stored_rule ) {
+			return true;
+		}
+		$legacy = array(
+			'wp_update_author_social'    => 'A3',
+			'wp_update_litespeed_config' => 'A4',
+			'wp_update_rankmath_globals' => 'A5',
+		);
+		if ( 'RI' === $stored_rule && isset( $legacy[ $tool ] ) && $legacy[ $tool ] === $park_rule ) {
+			return true;
+		}
+		return 'wp_run_cron_event' === $tool && 'B5' === $stored_rule && in_array( $park_rule, array( 'H3', 'H4' ), true );
+	}
+
+	/**
 	 * bt-mcp/execute-tool (spec 5.3): gates 1, 2, 2b; classify; park or
 	 * continue; audit begin for every write; before-state capture with
 	 * read-back; handler; audit finish and ledger link.
@@ -822,12 +872,33 @@ public static function search_tools( $args ) {
 		$exec      = BT_MCP_Queue::executing();
 		if ( $exec && hash_equals( (string) $exec['binding'], BT_MCP_Queue::binding( $name, $handler_args ) ) ) {
 			// An approved queue row is re-running: only its own rule passes.
-			if ( false !== $park && $park['rule'] !== $exec['rule'] ) {
+			if ( false !== $park && ! self::rule_matches( $name, $park['rule'], $exec['rule'] ) ) {
 				BT_MCP_Audit::log( $name, $tool_args, 'denied', 'bt_mcp_approval_rule_changed ' . $exec['rule'] . '->' . $park['rule'] );
 				return self::with_mode( new WP_Error( 'bt_mcp_approval_rule_changed', 'The call now parks under rule ' . $park['rule'] . ', not the approved rule ' . $exec['rule'] . '. Nothing was changed.', array( 'status' => 409 ) ) );
 			}
 			$park      = false;
 			$accept_l1 = 'L1' === $exec['rule'];
+		}
+		// Step 3: an exact owner approval runs even when this mode would not
+		// park the call (for example after a mode change).
+		if ( false === $park && BT_MCP_Queue::available() ) {
+			$open = BT_MCP_Queue::approved_open( $name, $handler_args, '' );
+			if ( $open ) {
+				$open_row = $open;
+			}
+		}
+		if ( false === $park && isset( $tool_args['approval_token'] ) && '' !== $tool_args['approval_token'] ) {
+			$token_check = BT_MCP_Capabilities::check_approval( $name, $tool_args, '' );
+			if ( ! is_wp_error( $token_check ) ) {
+				$approval = $token_check;
+				if ( BT_MCP_Queue::available() ) {
+					$closed = BT_MCP_Queue::close_by_binding( $name, $handler_args );
+					if ( is_wp_error( $closed ) ) {
+						BT_MCP_Audit::log( $name, $tool_args, 'denied', $closed->get_error_code() );
+						return self::with_mode( $closed );
+					}
+				}
+			}
 		}
 		if ( false !== $park && BT_MCP_Queue::available() ) {
 			// Claims (approved -> executing) a row the owner approved inside
@@ -888,13 +959,6 @@ public static function search_tools( $args ) {
 
 		if ( false !== $park ) {
 			return self::park_call( $name, $handler_args, $park );
-		}
-		// Owner autonomy: a call today's policy would have parked runs, and a
-		// check-in row lands afterwards. An owner-approved run (screen or
-		// token) is not a check-in: that call already had its tap.
-		$checkin = false;
-		if ( '' === $approval && null === $open_row && ! $exec ) {
-			$checkin = BT_MCP_Capabilities::autonomy_checkin( $name, $handler_args, $verdict );
 		}
 
 		$fn = 'bt_mcp_handle_' . str_replace( '-', '_', sanitize_key( $name ) );
@@ -981,18 +1045,6 @@ public static function search_tools( $args ) {
 			return self::with_mode( $result );
 		}
 		self::close( $attempt_id, $name, $tool_args, 'ok', $tail );
-		if ( false !== $checkin ) {
-			$note_id = BT_MCP_Queue::note( $name, $handler_args, $checkin, $mode, $attempt_id, $undo_id );
-			if ( $note_id && is_array( $result ) ) {
-				$result['checkin'] = array(
-					'checkin_id' => (int) $note_id,
-					'rule'       => (string) $checkin['rule'],
-					'reason'     => (string) $checkin['reason'],
-					'undo_id'    => (int) $undo_id,
-					'note'       => 'Ran without waiting (owner autonomy). It is on the owner\'s check-in list.',
-				);
-			}
-		}
 		if ( $undo_id > 0 && is_array( $result ) && ! isset( $result['undo_id'] ) ) {
 			$result['undo_id'] = $undo_id;
 		}

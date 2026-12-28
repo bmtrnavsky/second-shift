@@ -789,6 +789,24 @@ function test_permissions() {
 	};
 	code( ab( 'zt/idem', array( 'dry_run' => false ) ), 'bt_mcp_ability_forbidden', 'site filter denial honored' );
 	unset( $GLOBALS['filters']['wp_ability_permission_result'] );
+	// Preview reports the same decision the acting call would get: a call
+	// the permission refuses is refused, not parked.
+	set_mode( 'smart' );
+	$GLOBALS['filters']['wp_ability_permission_result'] = function ( $result, $name ) {
+		return 'zt/destroy' === $name ? false : $result;
+	};
+	$p = ab( 'zt/destroy', array( 'dry_run' => true ) );
+	ok( is_array( $p ) && false === $p['permitted'] && false === $p['would_need_approval'], 'preview: refused destructive ability does not report would_need_approval' );
+	code( ab( 'zt/destroy', array( 'dry_run' => false ) ), 'bt_mcp_ability_forbidden', 'acting: refused destructive ability is not parked' );
+	unset( $GLOBALS['filters']['wp_ability_permission_result'] );
+	$p = ab( 'zt/destroy', array( 'dry_run' => true ) );
+	ok( is_array( $p ) && true === $p['permitted'] && true === $p['would_need_approval'], 'preview: permitted destructive ability in Smart reports would_need_approval' );
+	ok( is_array( $p ) && false === $p['untrusted_ack_required'], 'preview: no untrusted_ack_required on a clean caller' );
+	// After an untrusted read, the preview says the acting call needs the ack.
+	update_user_meta( get_current_user_id(), BT_MCP_Registry::TAINT_META, array( 'generation' => 1, 'sources' => array( 'post_content' ), 'tools' => array( 'wp_get_post' ), 'since' => '2026-01-01', 'at' => '2026-01-01' ) );
+	$p = ab( 'zt/destroy', array( 'dry_run' => true ) );
+	ok( is_array( $p ) && true === $p['untrusted_ack_required'], 'preview: tainted caller sees untrusted_ack_required' );
+	BT_MCP_Registry::clear_untrusted_taint();
 	// Core re-check: a permission that flips between the bridge pre-check and
 	// core's own check inside execute() still stops the callback.
 	$GLOBALS['flip'] = 0;
@@ -1170,7 +1188,7 @@ function test_output() {
 	eq( $i['mode'], 'smart', 'mode in result' );
 	eq( array_keys( $i ), array( 'ability', 'risk', 'executed', 'result', 'result_bytes', 'result_truncated', 'redacted_keys', 'idempotent', 'retry', 'duration_ms', 'mode' ), 'acted result shape' );
 	$p = ab( 'zt/additive' );
-	eq( array_keys( $p ), array( 'ability', 'risk', 'executed', 'dry_run', 'input_valid', 'permitted', 'would_need_approval', 'admin_only', 'mode', 'next' ), 'preview result shape' );
+	eq( array_keys( $p ), array( 'ability', 'risk', 'executed', 'dry_run', 'input_valid', 'permitted', 'would_need_approval', 'untrusted_ack_required', 'admin_only', 'mode', 'next' ), 'preview result shape' );
 	abilities_reset();
 }
 

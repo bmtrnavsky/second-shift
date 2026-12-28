@@ -304,14 +304,11 @@ function yolo_on() {
 }
 
 /**
- * Park a restore apply, then run it with a fresh owner token (single-use
- * tokens never carry through, so every apply mints its own).
+ * Run one restore apply step. In YOLO an actual restore runs without an
+ * approval (A2 is a rule park, not a stop-list hold).
  */
 function restore_apply( $args ) {
-	$p = run( 'wp_restore_snapshot', $args );
-	code( $p, 'bt_mcp_approval_pending', 'yolo: restore apply parks (requires interaction)' );
-	eq( $p->get_error_data()['rule'], 'A2', 'yolo: apply keeps rule A2' );
-	return run( 'wp_restore_snapshot', $args + array( 'approval_token' => bt_mcp_test_owner_token( $p ) ) );
+	return run( 'wp_restore_snapshot', $args );
 }
 
 function restore_fixture( $yolo = true ) {
@@ -358,14 +355,9 @@ function test_restore_flow() {
 	$r = run( 'wp_restore_snapshot', array( 'nonce' => 'aaaaaa000002', 'entities' => array( 'plugins' ) ) );
 	eq( $r['pre_restore_entities'], array( 'db', 'plugins' ), 'pre-restore always adds db' );
 
-	// Apply 1: pre-restore snapshot (YOLO parks too: an actual restore needs
-	// the owner in every mode, so each apply mints a fresh token).
+	// Apply 1: pre-restore snapshot. YOLO runs an actual restore directly.
 	$args = array( 'nonce' => 'aaaaaa000002', 'entities' => array( 'plugins' ), 'dry_run' => false );
-	$p1   = run( 'wp_restore_snapshot', $args );
-	code( $p1, 'bt_mcp_approval_pending', 'yolo: apply 1 parks (no YOLO bypass)' );
-	eq( $p1->get_error_data()['rule'], 'A2', 'yolo: apply 1 keeps rule A2' );
-	ok( ! array_key_exists( 'approval_token', $p1->get_error_data() ), 'yolo: no token in the payload' );
-	$a1 = run( 'wp_restore_snapshot', $args + array( 'approval_token' => bt_mcp_test_owner_token( $p1 ) ) );
+	$a1   = run( 'wp_restore_snapshot', $args );
 	noerr( $a1, 'apply 1' );
 	eq( $a1['state'], 'pre_restore_snapshot_started', 'apply 1 starts the pre-restore snapshot' );
 	$pre = $a1['pre_restore_nonce'];
@@ -654,14 +646,11 @@ function test_safe_mode() {
 	code( run( 'wp_delete_user', array( 'id' => 3, 'reassign' => 1 ) ), 'bt_mcp_approval_required', 'safe mode covers every dangerous tool' );
 	eq( isset( $GLOBALS['users'][3] ), true, 'user not deleted without approval' );
 
-	// YOLO: no bypass — an actual restore still parks; a fresh owner token acts.
+	// YOLO: an actual restore runs (A2 is a rule park, not a stop-list hold).
 	restore_fixture();
-	$yp = run( 'wp_restore_snapshot', $args );
-	code( $yp, 'bt_mcp_approval_pending', 'YOLO: apply parks (requires interaction)' );
-	eq( $yp->get_error_data()['rule'], 'A2', 'YOLO: apply keeps rule A2' );
-	$ya = run( 'wp_restore_snapshot', $args + array( 'approval_token' => bt_mcp_test_owner_token( $yp ) ) );
-	noerr( $ya, 'YOLO: owner token acts' );
-	eq( isset( $ya['state'] ) ? $ya['state'] : null, 'pre_restore_snapshot_started', 'YOLO: token approved apply 1' );
+	$ya = run( 'wp_restore_snapshot', $args );
+	noerr( $ya, 'YOLO: apply runs without approval' );
+	eq( isset( $ya['state'] ) ? $ya['state'] : null, 'pre_restore_snapshot_started', 'YOLO: apply 1 started' );
 
 	// Mode switch: free, validated, audited.
 	bt_mcp_snap_reset();
@@ -671,7 +660,7 @@ function test_safe_mode() {
 	eq( get_option( 'bt_mcp_mode' ), 'safe', 'mode stored' );
 	eq( get_option( 'bt_mcp_snapshot_before_update' ), 30, 'window stored' );
 	eq( last_audit()['tool_name'], 'bt-mcp/admin-mode', 'mode switch audited' );
-	eq( last_audit()['detail'], 'mode smart->safe window 0->30 autonomy unchanged', 'mode audit detail' );
+	eq( last_audit()['detail'], 'mode smart->safe window 0->30', 'mode audit detail' );
 	code( BT_MCP_Admin::apply_mode( 'reckless', '0' ), 'bt_mcp_bad_mode', 'bad mode refused' );
 	eq( last_audit()['result'], 'denied', 'bad mode audited denied' );
 	code( BT_MCP_Admin::apply_mode( 'yolo', '-1', true ), 'bt_mcp_bad_window', 'bad window refused' );
@@ -682,18 +671,12 @@ function test_safe_mode() {
 	eq( BT_MCP_Capabilities::mode(), 'yolo', 'acked yolo resolves to yolo' );
 	noerr( BT_MCP_Admin::apply_mode( 'smart', '0' ), 'back to smart' );
 	eq( get_option( 'bt_mcp_yolo_ack', false ), false, 'leaving yolo clears the ack' );
-	// Owner autonomy: written only when the form passes it, verified by read-back.
-	eq( get_option( 'bt_mcp_admin_autonomy', '0' ), '0', 'autonomy starts off' );
-	noerr( BT_MCP_Admin::apply_mode( 'smart', '0', false, null, true ), 'autonomy flag saved' );
-	eq( get_option( 'bt_mcp_admin_autonomy' ), '1', 'autonomy stored on' );
-	ok( BT_MCP_Capabilities::admin_autonomy(), 'autonomy reads back on' );
-	noerr( BT_MCP_Admin::apply_mode( 'smart', '0', false, null, false ), 'autonomy flag cleared' );
-	eq( get_option( 'bt_mcp_admin_autonomy' ), '0', 'autonomy stored off' );
-	$GLOBALS['mangle_option']['bt_mcp_admin_autonomy'] = 'x';
-	code( BT_MCP_Admin::apply_mode( 'smart', '0', false, null, true ), 'bt_mcp_write_mismatch', 'autonomy write verified by read-back' );
-	unset( $GLOBALS['mangle_option']['bt_mcp_admin_autonomy'] );
+	// The old autonomy option is not written by the mode form any more.
+	eq( get_option( 'bt_mcp_admin_autonomy', '0' ), '0', 'autonomy option untouched by apply_mode' );
+	ok( ! method_exists( 'BT_MCP_Capabilities', 'admin_autonomy' ), 'admin_autonomy() removed' );
 	$GLOBALS['mangle_option']['bt_mcp_mode'] = 'x';
 	code( BT_MCP_Admin::apply_mode( 'yolo', '0', true ), 'bt_mcp_write_mismatch', 'mode write verified by read-back' );
+	unset( $GLOBALS['mangle_option']['bt_mcp_mode'] );
 }
 
 function test_before_update_gate() {

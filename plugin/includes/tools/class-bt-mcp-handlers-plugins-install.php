@@ -334,7 +334,7 @@ function bt_mcp_handle_wp_delete_plugin( $args ) {
 	if ( $can_backup && '' === $backup ) {
 		return new WP_Error( 'bt_mcp_snapshot_required', 'Deleting a plugin needs a finished backup of the database and plugins from the last 24 hours. Run wp_create_snapshot with entities ["db","plugins"] and dry_run false, poll wp_get_snapshot until state is finished, then repeat this call. Nothing was deleted.', array( 'status' => 409 ) );
 	}
-	if ( ! $can_backup && ( 'yolo' === BT_MCP_Capabilities::mode() || BT_MCP_Capabilities::admin_autonomy() ) ) {
+	if ( ! $can_backup && 'yolo' === BT_MCP_Capabilities::mode() ) {
 		return new WP_Error( 'bt_mcp_snapshot_unavailable', 'Unattended deletes need a backup and no backup plugin is active (UpdraftPlus is supported). Nothing was deleted.', array( 'status' => 409 ) );
 	}
 	if ( ! function_exists( 'delete_plugins' ) ) {

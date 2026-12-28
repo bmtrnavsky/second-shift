@@ -49,6 +49,9 @@ class BT_MCP_Risk {
 		return array(
 			'wp_delete_user'          => array( array( 'A1', 'A', 'every acting call' ) ),
 			'wp_restore_snapshot'     => array( array( 'A2', 'A', 'dry_run false (both apply steps, bound once)' ) ),
+			'wp_update_author_social' => array( array( 'A3', 'A', 'every acting call' ) ),
+			'wp_update_litespeed_config' => array( array( 'A4', 'A', 'every acting call' ) ),
+			'wp_update_rankmath_globals' => array( array( 'A5', 'A', 'every acting call' ) ),
 			'wp_install_plugin'       => array( array( 'I1', 'A', 'every acting call' ) ),
 			'wp_delete_plugin'        => array( array( 'I2', 'A', 'every acting call' ) ),
 			'wp_update_user'          => array( array( 'B1', 'B', 'password, email, or a role change touching a privileged role' ) ),
@@ -190,13 +193,13 @@ class BT_MCP_Risk {
 	}
 
 	/**
-	 * Requires-interaction tools (industry standard): these park in every
-	 * mode, YOLO included, with no standing approval and no do-not-ask-again.
-	 * Each call needs a fresh single-use owner approval.
+	 * Requires-interaction tools: these park in every mode, YOLO included,
+	 * with no standing approval and no do-not-ask-again. Each call needs a
+	 * fresh single-use owner approval.
 	 *
 	 * - wp_delete_user: every acting call (user deletion has no undo).
-	 * - wp_restore_snapshot: an actual restore only; previews stay free.
 	 * - wp_activate_snippet: PHP scope only; other scopes keep their verdict.
+	 *   It stays on this list until the snippet scan decides it in YOLO.
 	 *
 	 * @param string $tool Tool name.
 	 * @param array  $args Validated arguments.
@@ -265,6 +268,12 @@ class BT_MCP_Risk {
 				return self::park( 'I2', 'Deleting a plugin removes its files and can erase its data.' );
 			case 'wp_restore_snapshot':
 				return self::park( 'A2', 'A snapshot restore rewrites the whole site.' );
+			case 'wp_update_author_social':
+				return self::park( 'A3', 'Changing an author\'s public social profiles waits for the owner in Safe and Smart.' );
+			case 'wp_update_litespeed_config':
+				return self::park( 'A4', 'Changing site-wide cache settings waits for the owner in Safe and Smart.' );
+			case 'wp_update_rankmath_globals':
+				return self::park( 'A5', 'Changing site-wide SEO defaults waits for the owner in Safe and Smart.' );
 			case 'wp_update_user':
 				return self::rule_b1( $args );
 			case 'wp_create_user':
@@ -310,9 +319,14 @@ class BT_MCP_Risk {
 		return array( 'verdict' => 'run', 'rule' => $rule, 'reason' => $reason );
 	}
 
-	/** @return array */
-	private static function park( $rule, $reason ) {
-		return array( 'verdict' => 'park', 'rule' => $rule, 'reason' => $reason );
+	/**
+	 * @param string $rule   Rule id.
+	 * @param string $reason Plain reason.
+	 * @param bool   $hard   True for a stop-list hold that applies in YOLO too.
+	 * @return array
+	 */
+	private static function park( $rule, $reason, $hard = false ) {
+		return array( 'verdict' => 'park', 'rule' => $rule, 'reason' => $reason, 'hard' => (bool) $hard );
 	}
 
 	/**
@@ -355,20 +369,43 @@ class BT_MCP_Risk {
 	}
 
 	/**
+	 * Whether an account is privileged by what it can do, not by role name:
+	 * its own capabilities, and a multisite super admin.
+	 *
+	 * @param object|int $user User object or ID.
+	 * @return bool
+	 */
+	public static function user_privileged( $user ) {
+		if ( is_numeric( $user ) ) {
+			$user = get_userdata( (int) $user );
+		}
+		if ( ! is_object( $user ) || empty( $user->ID ) ) {
+			return false;
+		}
+		foreach ( self::PRIVILEGED_CAPS as $cap ) {
+			if ( ! empty( $user->allcaps[ $cap ] ) ) {
+				return true;
+			}
+			if ( method_exists( $user, 'has_cap' ) && $user->has_cap( $cap ) ) {
+				return true;
+			}
+		}
+		if ( function_exists( 'is_multisite' ) && is_multisite() && function_exists( 'is_super_admin' ) && is_super_admin( (int) $user->ID ) ) {
+			return true;
+		}
+		return self::any_privileged( isset( $user->roles ) ? (array) $user->roles : array() );
+	}
+
+	/**
 	 * B1 wp_update_user.
 	 *
 	 * @param array $args Args.
 	 * @return array
 	 */
 	private static function rule_b1( $args ) {
-		if ( isset( $args['password'] ) && '' !== $args['password'] ) {
-			return self::park( 'B1', 'Changing a password can lock the owner out.' );
-		}
-		foreach ( array( 'email', 'user_email' ) as $key ) {
-			if ( isset( $args[ $key ] ) && '' !== $args[ $key ] ) {
-				return self::park( 'B1', 'Changing an account email moves password resets to a new inbox.' );
-			}
-		}
+		$id     = self::args_user_id( $args );
+		$user   = $id > 0 ? get_userdata( $id ) : false;
+		$target = $user ? self::user_privileged( $user ) : false;
 		$touched = false;
 		$wanted  = array();
 		foreach ( array( 'role', 'roles', 'add_roles', 'remove_roles' ) as $key ) {
@@ -377,16 +414,42 @@ class BT_MCP_Risk {
 				$wanted  = array_merge( $wanted, is_array( $args[ $key ] ) ? array_values( $args[ $key ] ) : array( $args[ $key ] ) );
 			}
 		}
+		// A privileged target or a granted privileged role holds in YOLO,
+		// even when the same call also changes a password or an email.
+		$hard = $target || ( $touched && self::any_privileged( $wanted ) );
+		if ( isset( $args['password'] ) && '' !== $args['password'] ) {
+			return self::park( 'B1', 'Changing a password can lock the owner out.', $hard );
+		}
+		foreach ( array( 'email', 'user_email' ) as $key ) {
+			if ( isset( $args[ $key ] ) && '' !== $args[ $key ] ) {
+				return self::park( 'B1', 'Changing an account email moves password resets to a new inbox.', $hard );
+			}
+		}
 		if ( ! $touched ) {
 			return self::run( 'B1', 'Profile fields only.' );
 		}
-		$id     = isset( $args['id'] ) ? $args['id'] : ( isset( $args['user_id'] ) ? $args['user_id'] : 0 );
-		$user   = is_scalar( $id ) && (int) $id > 0 ? get_userdata( (int) $id ) : false;
-		$before = $user && isset( $user->roles ) ? (array) $user->roles : array();
-		if ( self::any_privileged( $before ) || self::any_privileged( $wanted ) ) {
-			return self::park( 'B1', 'A role change that grants or removes a privileged role.' );
+		if ( $hard ) {
+			return self::park( 'B1', 'A role change that grants or removes a privileged role.', true );
 		}
 		return self::run( 'B1', 'Non-privileged role change.' );
+	}
+
+	/**
+	 * The target user ID, resolved the way the user handlers resolve it:
+	 * `id` first, then `user_id`.
+	 *
+	 * @param array $args Args.
+	 * @return int
+	 */
+	private static function args_user_id( $args ) {
+		foreach ( array( 'id', 'user_id' ) as $key ) {
+			if ( isset( $args[ $key ] ) && '' !== $args[ $key ] ) {
+				// Same resolution as the user handlers: absint(), so a
+				// malformed value cannot hide a privileged target.
+				return is_scalar( $args[ $key ] ) ? absint( $args[ $key ] ) : 0;
+			}
+		}
+		return 0;
 	}
 
 	/**
@@ -407,7 +470,7 @@ class BT_MCP_Risk {
 			$roles = array( (string) get_option( 'default_role', 'subscriber' ) );
 		}
 		if ( self::any_privileged( $roles ) ) {
-			return self::park( 'B2', 'Creating an account with a privileged role.' );
+			return self::park( 'B2', 'Creating an account with a privileged role.', true );
 		}
 		return self::run( 'B2', 'Non-privileged role.' );
 	}
@@ -421,7 +484,7 @@ class BT_MCP_Risk {
 	private static function rule_b3( $args ) {
 		$nested = isset( $args['settings'] ) && is_array( $args['settings'] ) && array_key_exists( 'admin_email', $args['settings'] );
 		if ( array_key_exists( 'admin_email', $args ) || $nested ) {
-			return self::park( 'B3', 'Changing the admin email moves site notices and recovery mail.' );
+			return self::park( 'B3', 'Changing the admin email moves site notices and recovery mail.', true );
 		}
 		return self::run( 'B3', 'Allowlisted settings other than admin_email.' );
 	}
@@ -448,17 +511,79 @@ class BT_MCP_Risk {
 	}
 
 	/**
-	 * B5 wp_run_cron_event: hook allowlist.
+	 * B5 wp_run_cron_event: a hook whose name looks like money or email is a
+	 * stop-list hold in every mode; otherwise the core allowlist decides.
 	 *
 	 * @param array $args Args.
 	 * @return array
 	 */
 	private static function rule_b5( $args ) {
 		$hook = isset( $args['hook'] ) && is_string( $args['hook'] ) ? trim( $args['hook'] ) : '';
+		$stop = self::hook_stop( $hook );
+		if ( 'H3' === $stop ) {
+			return self::park( 'H3', 'A scheduled job whose name looks like it moves money waits for the owner in every mode.', true );
+		}
+		if ( 'H4' === $stop ) {
+			return self::park( 'H4', 'A scheduled job whose name looks like it sends email waits for the owner in every mode.', true );
+		}
 		if ( in_array( $hook, self::CRON_ALLOWLIST, true ) ) {
 			return self::run( 'B5', 'Core maintenance hook.' );
 		}
 		return self::park( 'B5', 'A non-core cron hook can do anything its plugin wired it to.' );
+	}
+
+	/** Money words checked on a scheduled job's hook name. */
+	const MONEY_KEYWORDS = array( 'refund', 'payment', 'payout', 'charge', 'invoice', 'subscription', 'gateway' );
+
+	/** Email words checked on a scheduled job's hook name. */
+	const EMAIL_KEYWORDS = array( 'email', 'mail', 'send', 'campaign', 'notify', 'newsletter' );
+
+	/**
+	 * Stop-list code for a scheduled job's hook name, or ''.
+	 *
+	 * @param string $hook Hook name.
+	 * @return string 'H3', 'H4' or ''.
+	 */
+	private static function hook_stop( $hook ) {
+		$words = self::hook_words( $hook );
+		if ( self::words_match( $words, self::MONEY_KEYWORDS ) ) {
+			return 'H3';
+		}
+		if ( self::words_match( $words, self::EMAIL_KEYWORDS ) ) {
+			return 'H4';
+		}
+		return '';
+	}
+
+	/**
+	 * Split a hook name into lowercase words on hyphens, underscores, slashes
+	 * and capitals.
+	 *
+	 * @param string $hook Hook name.
+	 * @return string[]
+	 */
+	private static function hook_words( $hook ) {
+		$hook  = preg_replace( '/([a-z0-9])([A-Z])/', '$1 $2', (string) $hook );
+		$parts = preg_split( '/[^A-Za-z0-9]+/', strtolower( (string) $hook ) );
+		return array_values( array_filter( (array) $parts, 'strlen' ) );
+	}
+
+	/**
+	 * Whether any word equals a keyword or its plural.
+	 *
+	 * @param string[] $words    Words.
+	 * @param string[] $keywords Keywords.
+	 * @return bool
+	 */
+	private static function words_match( $words, $keywords ) {
+		foreach ( $words as $word ) {
+			foreach ( $keywords as $keyword ) {
+				if ( $word === $keyword || $word === $keyword . 's' || $word === $keyword . 'es' ) {
+					return true;
+				}
+			}
+		}
+		return false;
 	}
 
 	/**

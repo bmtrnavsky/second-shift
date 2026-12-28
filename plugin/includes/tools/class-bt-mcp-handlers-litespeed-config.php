@@ -18,7 +18,7 @@
  *
  * Guardrails match wp_update_rankmath_globals: explicit allowlist, per-id
  * type/enum/range validation before the first write, dry_run by default at
- * the catalog layer, dangerous + requires_interaction for an apply, one
+ * the catalog layer, dangerous + rule A4 for an apply, one
  * read-back verification per id with the previous values restored on a
  * mismatch, and secret-shaped values masked on read.
  *

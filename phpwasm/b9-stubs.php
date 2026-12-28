@@ -252,7 +252,31 @@ class WP_User {
 		return $this->ID > 0;
 	}
 	public function has_cap( $cap ) {
-		return ! empty( $GLOBALS['caps'][ $cap ] );
+		if ( ! empty( $this->allcaps[ $cap ] ) ) {
+			return true;
+		}
+		foreach ( (array) $this->roles as $role ) {
+			$r = get_role( $role );
+			if ( $r && ! empty( $r->capabilities[ $cap ] ) ) {
+				return true;
+			}
+		}
+		$meta = isset( $GLOBALS['user_meta'][ $this->ID ]['wp_capabilities'][0] ) ? $GLOBALS['user_meta'][ $this->ID ]['wp_capabilities'][0] : array();
+		if ( is_array( $meta ) ) {
+			if ( ! empty( $meta[ $cap ] ) ) {
+				return true;
+			}
+			foreach ( $meta as $role => $on ) {
+				if ( ! $on ) {
+					continue;
+				}
+				$r = get_role( $role );
+				if ( $r && ! empty( $r->capabilities[ $cap ] ) ) {
+					return true;
+				}
+			}
+		}
+		return false;
 	}
 	public function set_role( $role ) {
 		$this->roles = array( $role );
@@ -472,6 +496,10 @@ function is_user_logged_in() {
 }
 
 function is_super_admin( $id = false ) {
+	if ( ! empty( $GLOBALS['is_multisite'] ) && isset( $GLOBALS['super_admins'] ) ) {
+		$uid = $id ? (int) $id : (int) $GLOBALS['user_id'];
+		return ! empty( $GLOBALS['super_admins'][ $uid ] );
+	}
 	return (int) $GLOBALS['user_id'] === 1;
 }
 
