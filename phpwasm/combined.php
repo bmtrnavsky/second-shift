@@ -401,6 +401,10 @@ function get_locale() {
 }
 
 function get_option( $name, $default = false ) {
+	if ( ! empty( $GLOBALS['throw_in_get_option'] ) && $GLOBALS['throw_in_get_option'] === $name ) {
+		$GLOBALS['throw_in_get_option'] = '';
+		throw new RuntimeException( 'boom' );
+	}
 	return array_key_exists( $name, $GLOBALS['options'] ) ? $GLOBALS['options'][ $name ] : $default;
 }
 
@@ -9414,6 +9418,10 @@ class BT_MCP_Capabilities {
 		$data      = array( 'status' => 403, 'scope' => $scope, 'tool' => $tool_name, 'domain' => $domain );
 
 		if ( 'read' === $scope && ( $writes || $dangerous ) ) {
+			if ( 'wp_run_ability' === $tool_name ) {
+				// Per-ability scope is decided in check_call_risk() with the call args.
+				return true;
+			}
 			return new WP_Error(
 				'bt_mcp_scope_denied',
 				'This credential is scoped read-only, so ' . $tool_name . ' is refused before it runs. Nothing was changed. Use a credential scoped for content or full access if the change is intended.',
@@ -9464,20 +9472,50 @@ class BT_MCP_Capabilities {
 	 * Per-call admin pin (spec gate 2): a destructive or unknown ability
 	 * needs the designated admin user in every mode. True for every tool
 	 * without per-call risk, so the static tools behave exactly as before.
+	 * For a bridged call the read-only credential limit is also decided
+	 * here, from the ability being run.
 	 *
 	 * @param string $tool_name Tool name.
 	 * @param array  $args      Call arguments.
 	 * @return true|WP_Error
 	 */
 	public static function check_call_risk( $tool_name, $args ) {
-		if ( ! BT_MCP_Risk::ability_bridged( $tool_name ) || ! self::is_dangerous_call( $tool_name, $args ) ) {
+		if ( ! BT_MCP_Risk::ability_bridged( $tool_name ) ) {
+			return true;
+		}
+		$risk = self::call_risk( $tool_name, $args );
+		if ( class_exists( 'BT_MCP_Presets' ) && 'read' === BT_MCP_Presets::request_scope() && 'read' !== $risk ) {
+			return new WP_Error(
+				'bt_mcp_scope_denied',
+				'This credential is scoped read-only, so ' . $tool_name . ' is refused before it runs: only an ability labeled read-only may run. Nothing was changed. Use a credential scoped for content or full access if the change is intended.',
+				array( 'status' => 403, 'scope' => 'read', 'tool' => $tool_name, 'domain' => 'abilities' )
+			);
+		}
+		if ( ! self::is_dangerous_call( $tool_name, $args ) ) {
 			return true;
 		}
 		$admin_id = self::admin_user_id();
 		if ( 0 === $admin_id || (int) get_current_user_id() !== $admin_id ) {
-			return new WP_Error( 'bt_mcp_admin_only', 'This ability is destructive or unannotated (treated as destructive), so it is restricted to the designated admin user. Nothing was run.', array( 'status' => 403, 'executed' => false, 'risk' => self::call_risk( $tool_name, $args ) ) );
+			return new WP_Error( 'bt_mcp_admin_only', 'This ability is destructive or unannotated (treated as destructive), so it is restricted to the designated admin user. Nothing was run.', array( 'status' => 403, 'executed' => false, 'risk' => $risk ) );
 		}
 		return true;
+	}
+
+	/**
+	 * Whether the prompt-injection check applies to a call: a write or
+	 * dangerous call. For a bridged ability the answer comes from the
+	 * ability being run, so a read-only lookup is not treated as a write.
+	 *
+	 * @param string $tool_name Tool name.
+	 * @param array  $args      Call arguments.
+	 * @return bool
+	 */
+	public static function needs_untrusted_ack( $tool_name, $args ) {
+		if ( BT_MCP_Risk::ability_bridged( $tool_name ) ) {
+			return 'read' !== self::call_risk( $tool_name, $args );
+		}
+		$catalog = bt_mcp_get_tool_catalog();
+		return ! empty( $catalog[ $tool_name ]['writes'] ) || ! empty( $catalog[ $tool_name ]['dangerous'] );
 	}
 
 	/**
@@ -11777,6 +11815,57 @@ class BT_MCP_Undo {
 	}
 
 	/**
+	 * Load the tool's own handler file before running or capturing it.
+	 *
+	 * Approve, token, preview and execute paths can run with no tool file
+	 * loaded, so a capture function or handler that relies on its tool's
+	 * helpers must load that file first. A concatenated test harness that
+	 * already defined the handler counts as loaded. A missing file, or a
+	 * helper the file requires, is reported as missing rather than thrown.
+	 *
+	 * @param string $tool Tool.
+	 * @return true|WP_Error
+	 */
+	public static function load_tool_file( $tool ) {
+		if ( ! class_exists( 'BT_MCP_Registry' ) ) {
+			return new WP_Error( 'bt_mcp_capture_missing', 'The tool registry is not loaded, so ' . $tool . ' cannot run.' );
+		}
+		$map  = BT_MCP_Registry::handler_map();
+		$file = isset( $map[ $tool ] ) ? (string) $map[ $tool ] : '';
+		if ( '' !== $file && defined( 'BT_MCP_DIR' ) && file_exists( BT_MCP_DIR . 'includes/tools/' . $file ) ) {
+			try {
+				require_once BT_MCP_DIR . 'includes/tools/' . $file;
+			} catch ( Throwable $e ) {
+				return new WP_Error( 'bt_mcp_capture_missing', 'The tool file for ' . $tool . ' is missing a file it needs, so it cannot run.' );
+			}
+		}
+		// The entry function check also catches a half-loaded file on a later call in the same request.
+		$fn = 'bt_mcp_handle_' . str_replace( '-', '_', sanitize_key( $tool ) );
+		if ( '' !== $file && function_exists( $fn ) ) {
+			return true;
+		}
+		return new WP_Error( 'bt_mcp_capture_missing', 'The tool file for ' . $tool . ' is missing, so the target state could not be read.' );
+	}
+
+	/**
+	 * Why a tool's backing plugin cannot supply a state right now ('' when
+	 * it can). Used to tell a missing plugin apart from a changed target.
+	 *
+	 * @param string $tool Tool.
+	 * @return string
+	 */
+	public static function capture_unavailable( $tool ) {
+		$catalog = bt_mcp_get_tool_catalog();
+		if ( ! isset( $catalog[ $tool ]['domain'] ) || 'snippets' !== $catalog[ $tool ]['domain'] ) {
+			return '';
+		}
+		if ( ! class_exists( 'BT_MCP_Snippets_Adapter' ) ) {
+			return 'the Code Snippets plugin files are missing';
+		}
+		return (string) BT_MCP_Snippets_Adapter::unavailable_reason();
+	}
+
+	/**
 	 * Run the catalog capture for one call.
 	 *
 	 * @param string $tool Tool.
@@ -11786,6 +11875,10 @@ class BT_MCP_Undo {
 	public static function capture( $tool, $args ) {
 		$catalog = bt_mcp_get_tool_catalog();
 		$fn      = isset( $catalog[ $tool ]['capture'] ) ? (string) $catalog[ $tool ]['capture'] : '';
+		$loaded  = self::load_tool_file( $tool );
+		if ( is_wp_error( $loaded ) ) {
+			return $loaded;
+		}
 		if ( '' === $fn ) {
 			return null;
 		}
@@ -11803,7 +11896,11 @@ class BT_MCP_Undo {
 		if ( ! is_array( $out ) || ! array_key_exists( 'state', $out ) ) {
 			return new WP_Error( 'bt_mcp_capture_failed', 'Capture returned no state.' );
 		}
-		$out['state'] = self::redact( $out['state'] );
+		// Hash the real target before secrets are masked, so editing only a masked literal still counts as a change.
+		$out['state_sha'] = isset( $out['raw_sha'] ) ? (string) $out['raw_sha'] : self::state_sha( $out['state'] );
+		unset( $out['raw_sha'] );
+		$out['state']     = self::redact( $out['state'] );
+		$out['redacted_sha'] = self::state_sha( $out['state'] );
 		if ( ! isset( $out['hint'] ) ) {
 			$out['hint'] = array();
 		}
@@ -12829,16 +12926,23 @@ function bt_mcp_capture_snippet( $args ) {
 	if ( ! $snippet ) {
 		return null;
 	}
-	$fields = bt_mcp_snippets_fields( $snippet );
+	$fields  = bt_mcp_snippets_fields( $snippet );
+	$raw_sha = BT_MCP_Undo::state_sha(
+		array(
+			'id'     => $id,
+			'fields' => $fields,
+		)
+	);
 	if ( function_exists( 'bt_mcp_snippets_redact' ) ) {
 		$fields['code'] = bt_mcp_snippets_redact( $fields['code'] );
 	}
 	return array(
-		'state' => array(
+		'state'   => array(
 			'id'     => $id,
 			'fields' => $fields,
 		),
-		'hint'  => array(
+		'raw_sha' => $raw_sha,
+		'hint'    => array(
 			'tool' => empty( $fields['active'] ) ? 'wp_deactivate_snippet' : 'wp_activate_snippet',
 			'args' => array(
 				'id'      => $id,
@@ -12926,6 +13030,9 @@ function bt_mcp_capture_seo( $args ) {
  * @return array
  */
 function bt_mcp_capture_rankmath_globals( $args, $tool = '' ) {
+	if ( ! defined( 'RANK_MATH_VERSION' ) && ! class_exists( 'RankMath' ) && ! function_exists( 'rank_math' ) ) {
+		return new WP_Error( 'bt_mcp_capture_missing', 'The Rank Math plugin is not active, so its settings cannot be read.' );
+	}
 	$option = get_option( 'rank-math-options-titles', null );
 	$option = is_array( $option ) ? $option : array();
 
@@ -13250,11 +13357,72 @@ class BT_MCP_Queue {
 	 * @return string
 	 */
 	public static function target_sha( $tool, $args ) {
+		$sha = self::fresh_target_sha( $tool, $args );
+		return is_wp_error( $sha ) ? 'capture_failed' : $sha;
+	}
+
+	/**
+	 * Fresh before-state hash, or the plain reason it cannot be read (a
+	 * missing tool file or plugin is not a changed target).
+	 *
+	 * @param string $tool Tool.
+	 * @param array  $args Args.
+	 * @return string|WP_Error
+	 */
+	public static function fresh_target_sha( $tool, $args ) {
+		$hashes = self::fresh_target_shas( $tool, $args );
+		return is_wp_error( $hashes ) ? $hashes : (string) $hashes[0];
+	}
+
+	/**
+	 * Hashes a stamped row may carry: the real target hash first, plus the
+	 * older redacted-state hash so rows parked before the fix still match.
+	 * A snippet whose masked code changed cannot prove the hidden literal
+	 * is untouched, so snippets accept only the real-target hash.
+	 *
+	 * @param string $tool Tool.
+	 * @param array  $args Args.
+	 * @return string[]|WP_Error
+	 */
+	public static function fresh_target_shas( $tool, $args ) {
 		$cap = BT_MCP_Undo::capture( $tool, $args );
-		if ( is_array( $cap ) ) {
-			return BT_MCP_Undo::state_sha( $cap['state'] );
+		if ( is_wp_error( $cap ) ) {
+			return $cap;
 		}
-		return is_wp_error( $cap ) ? 'capture_failed' : 'none';
+		if ( is_array( $cap ) ) {
+			$redacted = isset( $cap['redacted_sha'] ) ? (string) $cap['redacted_sha'] : BT_MCP_Undo::state_sha( $cap['state'] );
+			$raw      = isset( $cap['state_sha'] ) ? (string) $cap['state_sha'] : $redacted;
+			$catalog  = bt_mcp_get_tool_catalog();
+			$snippets = isset( $catalog[ $tool ]['domain'] ) && 'snippets' === $catalog[ $tool ]['domain'];
+			if ( $snippets || $raw === $redacted ) {
+				return array( $raw );
+			}
+			return array_values( array_unique( array( $raw, $redacted ) ) );
+		}
+		$why = BT_MCP_Undo::capture_unavailable( $tool );
+		if ( '' !== $why ) {
+			return new WP_Error( 'bt_mcp_capture_missing', 'The plugin behind ' . $tool . ' is missing or inactive (' . $why . '), so the target state could not be read.' );
+		}
+		return array( 'none' );
+	}
+
+	/**
+	 * Fresh hashes for a parked row. Rows parked while capture failed carry
+	 * 'capture_failed', so any capture error other than a missing file or
+	 * plugin still matches them for every rule; availability errors are
+	 * reported plainly instead.
+	 *
+	 * @param array $row  Queue row.
+	 * @param array $args Args.
+	 * @return string[]|WP_Error
+	 */
+	public static function row_target_shas( $row, $args ) {
+		$hashes = self::fresh_target_shas( (string) $row['tool_name'], $args );
+		$plain  = array( 'bt_mcp_capture_missing', 'bt_mcp_litespeed_unavailable' );
+		if ( is_wp_error( $hashes ) && ! in_array( $hashes->get_error_code(), $plain, true ) ) {
+			return array( 'capture_failed' );
+		}
+		return $hashes;
 	}
 
 	/* ---------------------------------------------------------------- */
@@ -13535,8 +13703,12 @@ class BT_MCP_Queue {
 			return true;
 		}
 		$table = self::table();
-		$fresh = self::target_sha( $tool, $args );
-		if ( ! hash_equals( (string) $row['before_sha'], $fresh ) ) {
+		$fresh = self::row_target_shas( $row, $args );
+		if ( is_wp_error( $fresh ) ) {
+			BT_MCP_Audit::log( 'bt-mcp/queue-token', array( 'id' => (string) $row['approval_id'], 'tool' => $tool ), 'error', $fresh->get_error_code() );
+			return new WP_Error( $fresh->get_error_code(), $fresh->get_error_message() . ' Nothing was changed.', array( 'status' => 409 ) );
+		}
+		if ( ! in_array( (string) $row['before_sha'], $fresh, true ) ) {
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $table is $wpdb->prefix plus a constant; values are bound by prepare(); a write is never cached.
 			$n = $wpdb->query( $wpdb->prepare( "UPDATE {$table} SET status = 'stale' WHERE id = %d AND status IN ('pending','stale')", (int) $row['id'] ) );
 			if ( 1 !== (int) $n ) {
@@ -13710,8 +13882,12 @@ class BT_MCP_Queue {
 			BT_MCP_Audit::log( 'bt-mcp/queue-approve', array( 'id' => (string) $approval_id ), 'error', 'key_rotated' );
 			return new WP_Error( 'bt_mcp_key_rotated', 'The stored arguments can no longer be decrypted (the auth salt changed). The call has to be parked again.', array( 'status' => 409 ) );
 		}
-		$fresh = self::target_sha( $row['tool_name'], $args );
-		if ( ! hash_equals( (string) $row['before_sha'], $fresh ) && ! $confirm_stale ) {
+		$fresh = self::row_target_shas( $row, $args );
+		if ( is_wp_error( $fresh ) ) {
+			BT_MCP_Audit::log( 'bt-mcp/queue-approve', array( 'id' => (string) $approval_id, 'tool' => $row['tool_name'] ), 'error', $fresh->get_error_code() );
+			return new WP_Error( $fresh->get_error_code(), $fresh->get_error_message() . ' Nothing was run.', array( 'status' => 409 ) );
+		}
+		if ( ! in_array( (string) $row['before_sha'], $fresh, true ) && ! $confirm_stale ) {
 			self::update( (int) $row['id'], array( 'status' => 'stale' ) );
 			BT_MCP_Audit::log( 'bt-mcp/queue-approve', array( 'id' => (string) $approval_id ), 'denied', 'bt_mcp_approval_stale' );
 			return new WP_Error( 'bt_mcp_approval_stale', 'The target changed since the call was parked. Review the fresh before-state and confirm again to run it anyway.', array( 'status' => 409 ) );
@@ -14402,6 +14578,11 @@ public static function search_tools( $args ) {
 				++$hidden;
 				continue;
 			}
+			// The bridge row is a write; a read-only credential's scope is only known per ability, so search does not advertise it.
+			if ( 'wp_run_ability' === $name && class_exists( 'BT_MCP_Presets' ) && 'read' === BT_MCP_Presets::request_scope() ) {
+				++$hidden;
+				continue;
+			}
 			$out[] = array(
 				'name'        => $name,
 				'description' => $def['description'],
@@ -14709,10 +14890,14 @@ public static function search_tools( $args ) {
 				)
 			);
 		}
-		// Lazy load: the ONLY require_once on this path. Loaded before the
-		// classifier and the queue's before-state hash, which read the
-		// domain's helpers; the entry function is checked after gating.
-		// lazy load stubbed: every handler source is concatenated.
+		// Lazy load: loaded before the classifier and the queue's before-state
+		// hash, which read the domain's helpers; the entry function is checked
+		// after gating. A missing file or helper is a plain error, never a throw.
+		$loaded = true;
+		if ( is_wp_error( $loaded ) ) {
+			BT_MCP_Audit::log( $name, $tool_args, 'error', $loaded->get_error_code() );
+			return self::with_mode( new WP_Error( $loaded->get_error_code(), $loaded->get_error_message() . ' Nothing was changed.', array( 'status' => 409 ) ) );
+		}
 		$handler_args = $tool_args;
 		// The envelope keys are registry-only: handler argument allowlists
 		// would refuse them, and a queue binding must not hash them.
@@ -14779,7 +14964,7 @@ public static function search_tools( $args ) {
 		// owner already approved: that human decision covers the exact bound
 		// call, and re-gating it would burn a single-use token.
 		$taint = self::untrusted_taint();
-		$risky = ! empty( $catalog[ $name ]['writes'] ) || ! empty( $catalog[ $name ]['dangerous'] );
+		$risky = BT_MCP_Capabilities::needs_untrusted_ack( $name, $handler_args );
 		$human = $exec || null !== $open_row || '' !== $approval;
 		if ( $taint && $risky && false === $park && ! $human && ! BT_MCP_Risk::is_preview( $name, $handler_args ) ) {
 			$ack = isset( $tool_args['untrusted_ack'] ) ? $tool_args['untrusted_ack'] : null;

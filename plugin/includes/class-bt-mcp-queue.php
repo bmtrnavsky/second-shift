@@ -218,8 +218,9 @@ class BT_MCP_Queue {
 
 	/**
 	 * Fresh hashes for a parked row. Rows parked while capture failed carry
-	 * 'capture_failed', so a plain capture failure still matches them for any
-	 * rule; a missing file or plugin is reported as itself instead.
+	 * 'capture_failed', so any capture error other than a missing file or
+	 * plugin still matches them for every rule; availability errors are
+	 * reported plainly instead.
 	 *
 	 * @param array $row  Queue row.
 	 * @param array $args Args.
@@ -227,7 +228,8 @@ class BT_MCP_Queue {
 	 */
 	public static function row_target_shas( $row, $args ) {
 		$hashes = self::fresh_target_shas( (string) $row['tool_name'], $args );
-		if ( is_wp_error( $hashes ) && 'bt_mcp_capture_failed' === $hashes->get_error_code() ) {
+		$plain  = array( 'bt_mcp_capture_missing', 'bt_mcp_litespeed_unavailable' );
+		if ( is_wp_error( $hashes ) && ! in_array( $hashes->get_error_code(), $plain, true ) ) {
 			return array( 'capture_failed' );
 		}
 		return $hashes;

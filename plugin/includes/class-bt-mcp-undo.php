@@ -202,11 +202,11 @@ class BT_MCP_Undo {
 		if ( '' !== $file && defined( 'BT_MCP_DIR' ) && file_exists( BT_MCP_DIR . 'includes/tools/' . $file ) ) {
 			try {
 				require_once BT_MCP_DIR . 'includes/tools/' . $file;
-				return true;
 			} catch ( Throwable $e ) {
 				return new WP_Error( 'bt_mcp_capture_missing', 'The tool file for ' . $tool . ' is missing a file it needs, so it cannot run.' );
 			}
 		}
+		// The entry function check also catches a half-loaded file on a later call in the same request.
 		$fn = 'bt_mcp_handle_' . str_replace( '-', '_', sanitize_key( $tool ) );
 		if ( '' !== $file && function_exists( $fn ) ) {
 			return true;
