@@ -215,6 +215,10 @@ function test_rules() {
 	verdict( 'wp_create_user', array( 'username' => 'a', 'email' => 'a@x.test' ), 'run', 'B2', 'B2 default role subscriber runs' );
 	update_option( 'default_role', 'administrator' );
 	verdict( 'wp_create_user', array( 'username' => 'a', 'email' => 'a@x.test' ), 'park', 'B2', 'B2 default role administrator parks' );
+	// An empty role list stops at the first argument and falls to the default,
+	// the same way the creator does.
+	update_option( 'default_role', 'site_boss' );
+	verdict( 'wp_create_user', array( 'username' => 'a', 'email' => 'a@x.test', 'role' => array(), 'roles' => array( 'subscriber' ) ), 'park', 'B2', 'B2 empty role list falls through to the privileged default' );
 	update_option( 'default_role', 'subscriber' );
 
 	// B3 wp_update_site_settings.
@@ -693,6 +697,16 @@ function test_stop_list() {
 	ok( 'bt_mcp_untrusted_ack_required' === $info['gating']['rule'], 'get-tool-info: taint gate reports refused' );
 	$info = BT_MCP_Registry::get_tool_info( array( 'name' => 'wp_update_user', 'arguments' => array( 'id' => 3, 'first_name' => 'X', 'untrusted_ack' => true ) ) );
 	ok( empty( $info['gating']['refused'] ), 'get-tool-info: untrusted_ack clears the taint refusal' );
+	// A call that parks queues before the taint gate, so the lookup reports the hold.
+	$info = BT_MCP_Registry::get_tool_info( array( 'name' => 'wp_run_cron_event', 'arguments' => array( 'hook' => 'woocommerce_order_send_email' ) ) );
+	ok( ! empty( $info['gating']['would_park'] ) && 'H4' === $info['gating']['rule'], 'get-tool-info: a parked call reports its hold, not the taint gate' );
+	smart_reset();
+	set_mode( 'smart' );
+	$r   = run( 'wp_update_user', array( 'id' => 3, 'password' => 'Stale-pass-123' ) );
+	$tok = bt_mcp_test_owner_token( $r );
+	$GLOBALS['user_meta'][3]['first_name'] = array( 'Moved' );
+	$info = BT_MCP_Registry::get_tool_info( array( 'name' => 'wp_update_user', 'arguments' => array( 'id' => 3, 'password' => 'Stale-pass-123', 'approval_token' => $tok ) ) );
+	ok( ! empty( $info['gating']['refused'] ) && 'bt_mcp_approval_stale' === $info['gating']['rule'], 'get-tool-info: a token whose target moved reports stale' );
 }
 
 /* ================================================================== */
@@ -1626,7 +1640,7 @@ function test_no_self_approve() {
 	preg_match_all( '/BT_MCP_Queue::(\w+)/', $reg, $m );
 	$calls = array_values( array_unique( $m[1] ) );
 	sort( $calls );
-	eq( $calls, array( 'approved_open', 'available', 'binding', 'close_by_binding', 'executing', 'finish_open', 'park' ), 'registry queue calls are park/read/close only' );
+	eq( $calls, array( 'approval_fresh', 'approved_open', 'available', 'binding', 'close_by_binding', 'executing', 'finish_open', 'park' ), 'registry queue calls are park/read/close only' );
 	// finish_open is only reachable for a row the owner already approved.
 	ok( false !== strpos( $reg, "\$open && \$open['rule'] === \$park['rule']" ), 'finish_open only follows an owner-approved open row' );
 	// Handler map: no tool maps to the queue or approvals file.

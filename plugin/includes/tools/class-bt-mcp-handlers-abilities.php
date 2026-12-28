@@ -382,7 +382,7 @@ function bt_mcp_abilities_prepare( $args ) {
 		return $guard;
 	}
 	$args  = (array) $args;
-	$known = bt_mcp_abilities_known_args( $args, array( 'ability', 'input', 'dry_run', 'approval_token' ), 'wp_run_ability' );
+	$known = bt_mcp_abilities_known_args( $args, array( 'ability', 'input', 'dry_run', 'approval_token', 'untrusted_ack' ), 'wp_run_ability' );
 	if ( is_wp_error( $known ) ) {
 		return $known;
 	}
@@ -763,20 +763,24 @@ function bt_mcp_handle_wp_run_ability( $args ) {
 	$risk = $prep['risk'];
 	$mode = BT_MCP_Capabilities::mode();
 	if ( $prep['dry_run'] ) {
-		$taint = class_exists( 'BT_MCP_Registry' ) ? BT_MCP_Registry::untrusted_taint() : array();
-		$out   = array(
+		$taint     = class_exists( 'BT_MCP_Registry' ) ? BT_MCP_Registry::untrusted_taint() : array();
+		$permitted = null === $prep['input_error'] && $prep['permission']['ok'];
+		// A call refused for bad input or permission never parks, so the
+		// preview reports the same answer as the acting call would get.
+		$needs_approval = $permitted ? bt_mcp_abilities_needs_approval( $mode, $risk ) : false;
+		// The taint gate only applies to a call that would actually run.
+		$ack            = isset( $args['untrusted_ack'] ) ? $args['untrusted_ack'] : null;
+		$ack_ok         = ! empty( $taint ) && class_exists( 'BT_MCP_Registry' ) && BT_MCP_Registry::untrusted_ack_ok( $ack, $taint );
+		$ack_required   = ! $needs_approval && ! empty( $taint ) && BT_MCP_Capabilities::needs_untrusted_ack( 'wp_run_ability', $args ) && ! $ack_ok;
+		$out            = array(
 			'ability'             => $prep['name'],
 			'risk'                => $risk,
 			'executed'            => false,
 			'dry_run'             => true,
 			'input_valid'         => null === $prep['input_error'],
 			'permitted'           => $prep['permission']['ok'],
-			// A call refused for bad input or permission never parks, so the
-			// preview reports the same answer as the acting call would get.
-			'would_need_approval' => ( null === $prep['input_error'] && $prep['permission']['ok'] ) ? bt_mcp_abilities_needs_approval( $mode, $risk ) : false,
-			// After an untrusted read, the acting call is refused until it
-			// carries untrusted_ack true.
-			'untrusted_ack_required' => ! empty( $taint ) && BT_MCP_Capabilities::needs_untrusted_ack( 'wp_run_ability', $args ),
+			'would_need_approval' => $needs_approval,
+			'untrusted_ack_required' => $ack_required,
 			'admin_only'          => bt_mcp_abilities_risk_is_destructive( $risk ),
 			'mode'                => $mode,
 		);

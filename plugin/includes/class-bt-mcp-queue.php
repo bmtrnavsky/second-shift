@@ -495,6 +495,53 @@ class BT_MCP_Queue {
 	}
 
 	/**
+	 * Pending or stale queue row for this exact call, if one exists.
+	 *
+	 * @param string $tool Tool.
+	 * @param array  $args Args.
+	 * @return array|null
+	 */
+	private static function pending_row( $tool, $args ) {
+		return self::find( "user_id = %d AND binding = %s AND status IN ('pending','stale')", array( (int) get_current_user_id(), self::binding( $tool, $args ) ) );
+	}
+
+	/**
+	 * The error that stops a parked row from running when its target moved,
+	 * or null when the stored before-state still matches. Read-only.
+	 *
+	 * @param array $row  Queue row.
+	 * @param array $args Args.
+	 * @return WP_Error|null
+	 */
+	private static function row_fresh_error( $row, $args ) {
+		$fresh = self::row_target_shas( $row, $args );
+		if ( is_wp_error( $fresh ) ) {
+			return new WP_Error( $fresh->get_error_code(), $fresh->get_error_message() . ' Nothing was changed.', array( 'status' => 409 ) );
+		}
+		if ( ! in_array( (string) $row['before_sha'], $fresh, true ) ) {
+			return new WP_Error( 'bt_mcp_approval_stale', 'The target changed since the call was parked. The owner must confirm it again on the approvals screen; this token stays used.', array( 'status' => 409 ) );
+		}
+		return null;
+	}
+
+	/**
+	 * Read-only staleness check for a pending row behind an approval token.
+	 * Mirrors the check close_by_binding() makes at run time.
+	 *
+	 * @param string $tool Tool.
+	 * @param array  $args Args.
+	 * @return true|WP_Error
+	 */
+	public static function approval_fresh( $tool, $args ) {
+		$row = self::pending_row( $tool, $args );
+		if ( ! $row ) {
+			return true;
+		}
+		$error = self::row_fresh_error( $row, $args );
+		return null === $error ? true : $error;
+	}
+
+	/**
 	 * Mark the pending row of a binding executed through the interactive
 	 * Safe-mode token, so the morning queue does not run it twice. The
 	 * token path gets the same stale-target confirmation as the screen
@@ -507,24 +554,24 @@ class BT_MCP_Queue {
 	 */
 	public static function close_by_binding( $tool, $args ) {
 		global $wpdb;
-		$row = self::find( "user_id = %d AND binding = %s AND status IN ('pending','stale')", array( (int) get_current_user_id(), self::binding( $tool, $args ) ) );
+		$row = self::pending_row( $tool, $args );
 		if ( ! $row ) {
 			return true;
 		}
 		$table = self::table();
-		$fresh = self::row_target_shas( $row, $args );
-		if ( is_wp_error( $fresh ) ) {
-			BT_MCP_Audit::log( 'bt-mcp/queue-token', array( 'id' => (string) $row['approval_id'], 'tool' => $tool ), 'error', $fresh->get_error_code() );
-			return new WP_Error( $fresh->get_error_code(), $fresh->get_error_message() . ' Nothing was changed.', array( 'status' => 409 ) );
-		}
-		if ( ! in_array( (string) $row['before_sha'], $fresh, true ) ) {
+		$fresh = self::row_fresh_error( $row, $args );
+		if ( null !== $fresh ) {
+			if ( 'bt_mcp_approval_stale' !== $fresh->get_error_code() ) {
+				BT_MCP_Audit::log( 'bt-mcp/queue-token', array( 'id' => (string) $row['approval_id'], 'tool' => $tool ), 'error', $fresh->get_error_code() );
+				return $fresh;
+			}
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $table is $wpdb->prefix plus a constant; values are bound by prepare(); a write is never cached.
 			$n = $wpdb->query( $wpdb->prepare( "UPDATE {$table} SET status = 'stale' WHERE id = %d AND status IN ('pending','stale')", (int) $row['id'] ) );
 			if ( 1 !== (int) $n ) {
 				return self::lost_race( $row );
 			}
 			BT_MCP_Audit::log( 'bt-mcp/queue-token', array( 'id' => (string) $row['approval_id'], 'tool' => $tool ), 'denied', 'bt_mcp_approval_stale' );
-			return new WP_Error( 'bt_mcp_approval_stale', 'The target changed since the call was parked. The owner must confirm it again on the approvals screen; this token stays used.', array( 'status' => 409 ) );
+			return $fresh;
 		}
 		// Pending/stale -> executed in one conditional UPDATE: the find
 		// above and this write are not atomic, so two token uses racing

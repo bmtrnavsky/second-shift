@@ -250,6 +250,13 @@ function test_cache_purge() {
 	ok( 'would_clear' === layer_of( $r, 'litespeed-cache' )['status'], 'cache: a dry run reports would_clear' );
 	ok( ! isset( $GLOBALS['options']['bt_mcp_cache_site_purge_at'] ), 'cache: a dry run does not claim the cooldown' );
 
+	// Any other truthy value previews too, the same reading the classifier uses.
+	harness_reset();
+	add_litespeed();
+	$r = bt_mcp_handle_wp_clear_cache( array( 'scope' => 'site', 'dry_run' => 'look' ) );
+	ok( is_array( $r ) && false === $r['changed'] && 'would_clear' === layer_of( $r, 'litespeed-cache' )['status'], 'cache: an odd truthy dry_run value still previews' );
+	ok( ! isset( $GLOBALS['options']['bt_mcp_cache_site_purge_at'] ), 'cache: an odd truthy dry_run value does not claim the cooldown' );
+
 	harness_reset();
 	add_litespeed();
 	$GLOBALS['posts'][42]      = new BT_MCP_Test_Post( 42 );

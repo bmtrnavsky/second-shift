@@ -458,10 +458,13 @@ class BT_MCP_Risk {
 	private static function rule_b2( $args ) {
 		$roles = array();
 		foreach ( array( 'role', 'roles' ) as $key ) {
-			if ( isset( $args[ $key ] ) && '' !== $args[ $key ] && array() !== $args[ $key ] ) {
-				$roles = is_array( $args[ $key ] ) ? array_values( $args[ $key ] ) : array( $args[ $key ] );
-				break;
+			// Match the creation handler: an empty list still picks the first
+			// argument and falls through to the site default role.
+			if ( ! isset( $args[ $key ] ) || '' === $args[ $key ] ) {
+				continue;
 			}
+			$roles = is_array( $args[ $key ] ) ? array_values( $args[ $key ] ) : array( $args[ $key ] );
+			break;
 		}
 		if ( ! $roles ) {
 			$roles = array( (string) get_option( 'default_role', 'subscriber' ) );

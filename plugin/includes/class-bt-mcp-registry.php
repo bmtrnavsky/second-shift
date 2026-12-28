@@ -172,7 +172,7 @@ class BT_MCP_Registry {
 	 * @param array $taint Taint record.
 	 * @return bool
 	 */
-	private static function untrusted_ack_ok( $ack, $taint ) {
+	public static function untrusted_ack_ok( $ack, $taint ) {
 		if ( true === $ack || 1 === $ack || '1' === $ack ) {
 			return true;
 		}
@@ -537,32 +537,7 @@ public static function search_tools( $args ) {
 		if ( isset( $args['arguments'] ) && is_array( $args['arguments'] ) ) {
 			$call_args = $args['arguments'];
 			$verdict   = BT_MCP_Risk::classify( $name, $call_args );
-			$gate      = BT_MCP_Capabilities::check_call( $name );
-			if ( true === $gate ) {
-				$gate = BT_MCP_Capabilities::check_call_risk( $name, $call_args );
-			}
-			if ( is_wp_error( $gate ) ) {
-				// The real call is refused before the decision, never parked.
-				$gating['would_park'] = false;
-				$gating['refused']    = $gate->get_error_code();
-				$gating['rule']       = $gate->get_error_code();
-				$gating['reason']     = $gate->get_error_message();
-			} else {
-				$approved = BT_MCP_Capabilities::approval_token_valid( $name, $call_args );
-				$taint    = self::untrusted_taint();
-				$ack      = isset( $call_args['untrusted_ack'] ) ? $call_args['untrusted_ack'] : null;
-				if ( ! $approved && $taint && BT_MCP_Capabilities::needs_untrusted_ack( $name, $call_args ) && ! self::untrusted_ack_ok( $ack, $taint ) && ! BT_MCP_Risk::is_preview( $name, $call_args ) ) {
-					$gating['would_park'] = false;
-					$gating['refused']    = 'bt_mcp_untrusted_ack_required';
-					$gating['rule']       = 'bt_mcp_untrusted_ack_required';
-					$gating['reason']     = 'The caller has read untrusted content and this call needs untrusted_ack true before it can run.';
-				} else {
-					$parks                = $approved ? false : BT_MCP_Capabilities::parks( $name, $call_args, $verdict );
-					$gating['would_park'] = false !== $parks;
-					$gating['rule']       = false !== $parks ? $parks['rule'] : $verdict['rule'];
-					$gating['reason']     = $approved ? 'The owner already approved this exact call.' : ( false !== $parks ? $parks['reason'] : $verdict['reason'] );
-				}
-			}
+			$gating    = array_merge( $gating, self::gating_decision( $name, $call_args, $verdict ) );
 		}
 		return array_merge(
 			array(
@@ -572,6 +547,69 @@ public static function search_tools( $args ) {
 				'gating' => $gating,
 			),
 			$catalog[ $name ]
+		);
+	}
+
+	/**
+	 * How an exact call would gate right now: refused before the decision,
+	 * parked, or allowed to run. Mirrors execute_tool()'s decision order so
+	 * a lookup never promises a path the real call refuses.
+	 *
+	 * @param string $name      Tool name.
+	 * @param array  $call_args Call arguments.
+	 * @param array  $verdict   BT_MCP_Risk::classify() output.
+	 * @return array
+	 */
+	private static function gating_decision( $name, $call_args, $verdict ) {
+		$gate = BT_MCP_Capabilities::check_call( $name );
+		if ( true === $gate ) {
+			$gate = BT_MCP_Capabilities::check_call_risk( $name, $call_args );
+		}
+		if ( is_wp_error( $gate ) ) {
+			// The real call is refused before the decision, never parked.
+			return array(
+				'would_park' => false,
+				'refused'    => $gate->get_error_code(),
+				'rule'       => $gate->get_error_code(),
+				'reason'     => $gate->get_error_message(),
+			);
+		}
+		$approved = BT_MCP_Capabilities::approval_token_valid( $name, $call_args );
+		$parks    = $approved ? false : BT_MCP_Capabilities::parks( $name, $call_args, $verdict );
+		if ( false !== $parks ) {
+			// A parked call queues before the taint gate, so the report names the hold.
+			return array(
+				'would_park' => true,
+				'rule'       => $parks['rule'],
+				'reason'     => $parks['reason'],
+			);
+		}
+		if ( $approved && BT_MCP_Queue::available() ) {
+			// The token path still refuses a pending row whose target moved.
+			$stale = BT_MCP_Queue::approval_fresh( $name, $call_args );
+			if ( is_wp_error( $stale ) ) {
+				return array(
+					'would_park' => false,
+					'refused'    => $stale->get_error_code(),
+					'rule'       => $stale->get_error_code(),
+					'reason'     => $stale->get_error_message(),
+				);
+			}
+		}
+		$taint = self::untrusted_taint();
+		$ack   = isset( $call_args['untrusted_ack'] ) ? $call_args['untrusted_ack'] : null;
+		if ( ! $approved && $taint && BT_MCP_Capabilities::needs_untrusted_ack( $name, $call_args ) && ! self::untrusted_ack_ok( $ack, $taint ) && ! BT_MCP_Risk::is_preview( $name, $call_args ) ) {
+			return array(
+				'would_park' => false,
+				'refused'    => 'bt_mcp_untrusted_ack_required',
+				'rule'       => 'bt_mcp_untrusted_ack_required',
+				'reason'     => 'The caller has read untrusted content and this call needs untrusted_ack true before it can run.',
+			);
+		}
+		return array(
+			'would_park' => false,
+			'rule'       => $verdict['rule'],
+			'reason'     => $approved ? 'The owner already approved this exact call.' : $verdict['reason'],
 		);
 	}
 
@@ -1017,7 +1055,16 @@ public static function search_tools( $args ) {
 		}
 
 		try {
-			$result = call_user_func( $fn, $handler_args );
+			$call_args = $handler_args;
+			if ( 'wp_run_ability' === $name ) {
+				// The bridge reports how the acting call would gate, so it sees the envelope flags the registry keeps out of bindings and allowlists.
+				foreach ( array( 'approval_token', 'untrusted_ack' ) as $key ) {
+					if ( isset( $tool_args[ $key ] ) ) {
+						$call_args[ $key ] = $tool_args[ $key ];
+					}
+				}
+			}
+			$result = call_user_func( $fn, $call_args );
 		} catch ( Throwable $e ) {
 			self::release( $approval, $open_row );
 			self::close( $attempt_id, $name, $tool_args, 'error', 'exception:' . get_class( $e ) );

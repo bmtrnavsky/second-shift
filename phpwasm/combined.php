@@ -10841,10 +10841,13 @@ class BT_MCP_Risk {
 	private static function rule_b2( $args ) {
 		$roles = array();
 		foreach ( array( 'role', 'roles' ) as $key ) {
-			if ( isset( $args[ $key ] ) && '' !== $args[ $key ] && array() !== $args[ $key ] ) {
-				$roles = is_array( $args[ $key ] ) ? array_values( $args[ $key ] ) : array( $args[ $key ] );
-				break;
+			// Match the creation handler: an empty list still picks the first
+			// argument and falls through to the site default role.
+			if ( ! isset( $args[ $key ] ) || '' === $args[ $key ] ) {
+				continue;
 			}
+			$roles = is_array( $args[ $key ] ) ? array_values( $args[ $key ] ) : array( $args[ $key ] );
+			break;
 		}
 		if ( ! $roles ) {
 			$roles = array( (string) get_option( 'default_role', 'subscriber' ) );
@@ -13810,6 +13813,53 @@ class BT_MCP_Queue {
 	}
 
 	/**
+	 * Pending or stale queue row for this exact call, if one exists.
+	 *
+	 * @param string $tool Tool.
+	 * @param array  $args Args.
+	 * @return array|null
+	 */
+	private static function pending_row( $tool, $args ) {
+		return self::find( "user_id = %d AND binding = %s AND status IN ('pending','stale')", array( (int) get_current_user_id(), self::binding( $tool, $args ) ) );
+	}
+
+	/**
+	 * The error that stops a parked row from running when its target moved,
+	 * or null when the stored before-state still matches. Read-only.
+	 *
+	 * @param array $row  Queue row.
+	 * @param array $args Args.
+	 * @return WP_Error|null
+	 */
+	private static function row_fresh_error( $row, $args ) {
+		$fresh = self::row_target_shas( $row, $args );
+		if ( is_wp_error( $fresh ) ) {
+			return new WP_Error( $fresh->get_error_code(), $fresh->get_error_message() . ' Nothing was changed.', array( 'status' => 409 ) );
+		}
+		if ( ! in_array( (string) $row['before_sha'], $fresh, true ) ) {
+			return new WP_Error( 'bt_mcp_approval_stale', 'The target changed since the call was parked. The owner must confirm it again on the approvals screen; this token stays used.', array( 'status' => 409 ) );
+		}
+		return null;
+	}
+
+	/**
+	 * Read-only staleness check for a pending row behind an approval token.
+	 * Mirrors the check close_by_binding() makes at run time.
+	 *
+	 * @param string $tool Tool.
+	 * @param array  $args Args.
+	 * @return true|WP_Error
+	 */
+	public static function approval_fresh( $tool, $args ) {
+		$row = self::pending_row( $tool, $args );
+		if ( ! $row ) {
+			return true;
+		}
+		$error = self::row_fresh_error( $row, $args );
+		return null === $error ? true : $error;
+	}
+
+	/**
 	 * Mark the pending row of a binding executed through the interactive
 	 * Safe-mode token, so the morning queue does not run it twice. The
 	 * token path gets the same stale-target confirmation as the screen
@@ -13822,24 +13872,24 @@ class BT_MCP_Queue {
 	 */
 	public static function close_by_binding( $tool, $args ) {
 		global $wpdb;
-		$row = self::find( "user_id = %d AND binding = %s AND status IN ('pending','stale')", array( (int) get_current_user_id(), self::binding( $tool, $args ) ) );
+		$row = self::pending_row( $tool, $args );
 		if ( ! $row ) {
 			return true;
 		}
 		$table = self::table();
-		$fresh = self::row_target_shas( $row, $args );
-		if ( is_wp_error( $fresh ) ) {
-			BT_MCP_Audit::log( 'bt-mcp/queue-token', array( 'id' => (string) $row['approval_id'], 'tool' => $tool ), 'error', $fresh->get_error_code() );
-			return new WP_Error( $fresh->get_error_code(), $fresh->get_error_message() . ' Nothing was changed.', array( 'status' => 409 ) );
-		}
-		if ( ! in_array( (string) $row['before_sha'], $fresh, true ) ) {
+		$fresh = self::row_fresh_error( $row, $args );
+		if ( null !== $fresh ) {
+			if ( 'bt_mcp_approval_stale' !== $fresh->get_error_code() ) {
+				BT_MCP_Audit::log( 'bt-mcp/queue-token', array( 'id' => (string) $row['approval_id'], 'tool' => $tool ), 'error', $fresh->get_error_code() );
+				return $fresh;
+			}
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $table is $wpdb->prefix plus a constant; values are bound by prepare(); a write is never cached.
 			$n = $wpdb->query( $wpdb->prepare( "UPDATE {$table} SET status = 'stale' WHERE id = %d AND status IN ('pending','stale')", (int) $row['id'] ) );
 			if ( 1 !== (int) $n ) {
 				return self::lost_race( $row );
 			}
 			BT_MCP_Audit::log( 'bt-mcp/queue-token', array( 'id' => (string) $row['approval_id'], 'tool' => $tool ), 'denied', 'bt_mcp_approval_stale' );
-			return new WP_Error( 'bt_mcp_approval_stale', 'The target changed since the call was parked. The owner must confirm it again on the approvals screen; this token stays used.', array( 'status' => 409 ) );
+			return $fresh;
 		}
 		// Pending/stale -> executed in one conditional UPDATE: the find
 		// above and this write are not atomic, so two token uses racing
@@ -14396,7 +14446,7 @@ class BT_MCP_Registry {
 	 * @param array $taint Taint record.
 	 * @return bool
 	 */
-	private static function untrusted_ack_ok( $ack, $taint ) {
+	public static function untrusted_ack_ok( $ack, $taint ) {
 		if ( true === $ack || 1 === $ack || '1' === $ack ) {
 			return true;
 		}
@@ -14761,32 +14811,7 @@ public static function search_tools( $args ) {
 		if ( isset( $args['arguments'] ) && is_array( $args['arguments'] ) ) {
 			$call_args = $args['arguments'];
 			$verdict   = BT_MCP_Risk::classify( $name, $call_args );
-			$gate      = BT_MCP_Capabilities::check_call( $name );
-			if ( true === $gate ) {
-				$gate = BT_MCP_Capabilities::check_call_risk( $name, $call_args );
-			}
-			if ( is_wp_error( $gate ) ) {
-				// The real call is refused before the decision, never parked.
-				$gating['would_park'] = false;
-				$gating['refused']    = $gate->get_error_code();
-				$gating['rule']       = $gate->get_error_code();
-				$gating['reason']     = $gate->get_error_message();
-			} else {
-				$approved = BT_MCP_Capabilities::approval_token_valid( $name, $call_args );
-				$taint    = self::untrusted_taint();
-				$ack      = isset( $call_args['untrusted_ack'] ) ? $call_args['untrusted_ack'] : null;
-				if ( ! $approved && $taint && BT_MCP_Capabilities::needs_untrusted_ack( $name, $call_args ) && ! self::untrusted_ack_ok( $ack, $taint ) && ! BT_MCP_Risk::is_preview( $name, $call_args ) ) {
-					$gating['would_park'] = false;
-					$gating['refused']    = 'bt_mcp_untrusted_ack_required';
-					$gating['rule']       = 'bt_mcp_untrusted_ack_required';
-					$gating['reason']     = 'The caller has read untrusted content and this call needs untrusted_ack true before it can run.';
-				} else {
-					$parks                = $approved ? false : BT_MCP_Capabilities::parks( $name, $call_args, $verdict );
-					$gating['would_park'] = false !== $parks;
-					$gating['rule']       = false !== $parks ? $parks['rule'] : $verdict['rule'];
-					$gating['reason']     = $approved ? 'The owner already approved this exact call.' : ( false !== $parks ? $parks['reason'] : $verdict['reason'] );
-				}
-			}
+			$gating    = array_merge( $gating, self::gating_decision( $name, $call_args, $verdict ) );
 		}
 		return array_merge(
 			array(
@@ -14796,6 +14821,69 @@ public static function search_tools( $args ) {
 				'gating' => $gating,
 			),
 			$catalog[ $name ]
+		);
+	}
+
+	/**
+	 * How an exact call would gate right now: refused before the decision,
+	 * parked, or allowed to run. Mirrors execute_tool()'s decision order so
+	 * a lookup never promises a path the real call refuses.
+	 *
+	 * @param string $name      Tool name.
+	 * @param array  $call_args Call arguments.
+	 * @param array  $verdict   BT_MCP_Risk::classify() output.
+	 * @return array
+	 */
+	private static function gating_decision( $name, $call_args, $verdict ) {
+		$gate = BT_MCP_Capabilities::check_call( $name );
+		if ( true === $gate ) {
+			$gate = BT_MCP_Capabilities::check_call_risk( $name, $call_args );
+		}
+		if ( is_wp_error( $gate ) ) {
+			// The real call is refused before the decision, never parked.
+			return array(
+				'would_park' => false,
+				'refused'    => $gate->get_error_code(),
+				'rule'       => $gate->get_error_code(),
+				'reason'     => $gate->get_error_message(),
+			);
+		}
+		$approved = BT_MCP_Capabilities::approval_token_valid( $name, $call_args );
+		$parks    = $approved ? false : BT_MCP_Capabilities::parks( $name, $call_args, $verdict );
+		if ( false !== $parks ) {
+			// A parked call queues before the taint gate, so the report names the hold.
+			return array(
+				'would_park' => true,
+				'rule'       => $parks['rule'],
+				'reason'     => $parks['reason'],
+			);
+		}
+		if ( $approved && BT_MCP_Queue::available() ) {
+			// The token path still refuses a pending row whose target moved.
+			$stale = BT_MCP_Queue::approval_fresh( $name, $call_args );
+			if ( is_wp_error( $stale ) ) {
+				return array(
+					'would_park' => false,
+					'refused'    => $stale->get_error_code(),
+					'rule'       => $stale->get_error_code(),
+					'reason'     => $stale->get_error_message(),
+				);
+			}
+		}
+		$taint = self::untrusted_taint();
+		$ack   = isset( $call_args['untrusted_ack'] ) ? $call_args['untrusted_ack'] : null;
+		if ( ! $approved && $taint && BT_MCP_Capabilities::needs_untrusted_ack( $name, $call_args ) && ! self::untrusted_ack_ok( $ack, $taint ) && ! BT_MCP_Risk::is_preview( $name, $call_args ) ) {
+			return array(
+				'would_park' => false,
+				'refused'    => 'bt_mcp_untrusted_ack_required',
+				'rule'       => 'bt_mcp_untrusted_ack_required',
+				'reason'     => 'The caller has read untrusted content and this call needs untrusted_ack true before it can run.',
+			);
+		}
+		return array(
+			'would_park' => false,
+			'rule'       => $verdict['rule'],
+			'reason'     => $approved ? 'The owner already approved this exact call.' : $verdict['reason'],
 		);
 	}
 
@@ -15241,7 +15329,16 @@ public static function search_tools( $args ) {
 		}
 
 		try {
-			$result = call_user_func( $fn, $handler_args );
+			$call_args = $handler_args;
+			if ( 'wp_run_ability' === $name ) {
+				// The bridge reports how the acting call would gate, so it sees the envelope flags the registry keeps out of bindings and allowlists.
+				foreach ( array( 'approval_token', 'untrusted_ack' ) as $key ) {
+					if ( isset( $tool_args[ $key ] ) ) {
+						$call_args[ $key ] = $tool_args[ $key ];
+					}
+				}
+			}
+			$result = call_user_func( $fn, $call_args );
 		} catch ( Throwable $e ) {
 			self::release( $approval, $open_row );
 			self::close( $attempt_id, $name, $tool_args, 'error', 'exception:' . get_class( $e ) );
