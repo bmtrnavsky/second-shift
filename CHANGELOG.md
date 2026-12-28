@@ -2,6 +2,12 @@
 
 ## 1.1.0 — in progress
 
+- YOLO has eight owner switches: Write and edit content, Change the design,
+  Install and update plugins, Delete plugins, Run code snippets, Permanently
+  delete content, Change site settings and regular users, and Use other
+  plugins' actions. All start on. Turning one off makes that kind of action
+  wait for approval in YOLO under rule Y1; Smart and Safe ignore the switches,
+  and an owner's Run choice for one action still beats a group switch.
 - New tool (catalog 178 -> 179): `wp_install_theme` installs one theme from
   WordPress.org by slug, previews by default, checks a child theme's parent
   download link, and parks in Safe and Smart (rule I3). `activate: true`

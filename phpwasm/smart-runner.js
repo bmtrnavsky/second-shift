@@ -46,6 +46,7 @@ const TOOL_SOURCES = [
 const CORE_SOURCES = [
   path.join(PLUGIN, 'includes', 'bt-mcp-tool-catalog.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-capabilities.php'),
+  path.join(PLUGIN, 'includes', 'class-bt-mcp-yolo-switches.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-audit.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-risk-rules.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-ability-policy.php'),

@@ -121,7 +121,7 @@ function test_mode() {
 
 /* No MCP path writes bt_mcp_* (spec section 3). */
 function test_no_mode_write_path() {
-	$keys = array( 'bt_mcp_mode', 'bt_mcp_yolo_ack', 'bt_mcp_approvals', 'bt_mcp_admin_user', 'bt_mcp_queue_disabled', 'bt_mcp_snapshot_before_update', 'bt_mcp_queue_expiry_hours', 'bt_mcp_db_version' );
+	$keys = array( 'bt_mcp_mode', 'bt_mcp_yolo_ack', 'bt_mcp_approvals', 'bt_mcp_admin_user', 'bt_mcp_queue_disabled', 'bt_mcp_snapshot_before_update', 'bt_mcp_queue_expiry_hours', 'bt_mcp_db_version', 'bt_mcp_yolo_switches' );
 	foreach ( $keys as $key ) {
 		smart_reset();
 		$before = $GLOBALS['options'];

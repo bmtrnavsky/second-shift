@@ -21,6 +21,7 @@ const TESTS_B = path.join(__dirname, 'card1-tests-b.php');
 const CORE_SOURCES = [
   'includes/bt-mcp-tool-catalog.php',
   'includes/class-bt-mcp-capabilities.php',
+  'includes/class-bt-mcp-yolo-switches.php',
   'includes/class-bt-mcp-audit.php',
   'includes/class-bt-mcp-risk-rules.php',
   'includes/class-bt-mcp-undo.php',

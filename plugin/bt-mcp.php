@@ -33,6 +33,7 @@ require_once BT_MCP_DIR . 'includes/class-bt-mcp-audit.php';
 require_once BT_MCP_DIR . 'includes/class-bt-mcp-risk-rules.php';
 require_once BT_MCP_DIR . 'includes/class-bt-mcp-ability-policy.php';
 require_once BT_MCP_DIR . 'includes/class-bt-mcp-mail-file-switches.php';
+require_once BT_MCP_DIR . 'includes/class-bt-mcp-yolo-switches.php';
 require_once BT_MCP_DIR . 'includes/class-bt-mcp-snippet-check.php';
 require_once BT_MCP_DIR . 'includes/class-bt-mcp-mail-hold.php';
 require_once BT_MCP_DIR . 'includes/class-bt-mcp-lifecycle.php';

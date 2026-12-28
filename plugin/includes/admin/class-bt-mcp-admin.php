@@ -156,6 +156,19 @@ class BT_MCP_Admin {
 			add_settings_error( 'bt_mcp', 'saved', 'Abilities bridge saved.', 'success' );
 			return;
 		}
+		if ( isset( $_POST['bt_mcp_save_yolo_switches'] ) && current_user_can( 'manage_options' ) ) {
+			check_admin_referer( 'bt_mcp_save_yolo_switches' );
+			// phpcs:disable WordPress.Security.NonceVerification.Missing -- verified by check_admin_referer() above.
+			$raw = isset( $_POST['bt_mcp_yolo_switches'] ) && is_array( $_POST['bt_mcp_yolo_switches'] ) ? wp_unslash( $_POST['bt_mcp_yolo_switches'] ) : array();
+			// phpcs:enable WordPress.Security.NonceVerification.Missing
+			$result = self::apply_yolo_switches( $raw );
+			if ( is_wp_error( $result ) ) {
+				add_settings_error( 'bt_mcp', $result->get_error_code(), __( 'YOLO switches NOT saved:', 'bt-mcp' ) . ' ' . $result->get_error_message(), 'error' );
+				return;
+			}
+			add_settings_error( 'bt_mcp', 'saved', __( 'YOLO switches saved.', 'bt-mcp' ), 'success' );
+			return;
+		}
 		if ( isset( $_POST['bt_mcp_save_extra_switches'] ) && current_user_can( 'manage_options' ) ) {
 			check_admin_referer( 'bt_mcp_save_extra_switches' );
 			// phpcs:disable WordPress.Security.NonceVerification.Missing -- verified by check_admin_referer() above.
@@ -351,6 +364,61 @@ class BT_MCP_Admin {
 			$ok ? 'switches ' . ( $on ? implode( ',', $on ) : 'none' ) . ' on' : 'read-back mismatch'
 		);
 		return $ok ? true : new WP_Error( 'bt_mcp_write_mismatch', 'The switches did not read back as written.' );
+	}
+
+	/**
+	 * Write the eight YOLO group switches, with a read-back and an audit row.
+	 *
+	 * @param array $values Submitted key => truthy.
+	 * @return true|WP_Error
+	 */
+	public static function apply_yolo_switches( $values ) {
+		if ( ! current_user_can( 'manage_options' ) ) {
+			BT_MCP_Audit::log( 'bt-mcp/admin-yolo-switches', array(), 'denied', 'bt_mcp_forbidden' );
+			return new WP_Error( 'bt_mcp_forbidden', 'Changing YOLO switches needs manage_options.' );
+		}
+		$old  = BT_MCP_Yolo_Switches::all();
+		$next = BT_MCP_Yolo_Switches::normalize( $values );
+		update_option( BT_MCP_Yolo_Switches::OPTION, $next, false );
+		$ok      = get_option( BT_MCP_Yolo_Switches::OPTION, null ) === $next;
+		$on      = array();
+		$off     = array();
+		$changed = array();
+		foreach ( $next as $key => $value ) {
+			if ( '1' === $value ) {
+				$on[] = $key;
+			} else {
+				$off[] = $key;
+			}
+			if ( ( '1' === $value ) !== ! empty( $old[ $key ] ) ) {
+				$changed[] = $key . '=' . ( '1' === $value ? 'on' : 'off' );
+			}
+		}
+		BT_MCP_Audit::log(
+			'bt-mcp/admin-yolo-switches',
+			array( 'on' => $on, 'off' => $off ),
+			$ok ? 'ok' : 'error',
+			$ok ? ( $changed ? 'changed ' . implode( ',', $changed ) : 'no change' ) : 'read-back mismatch'
+		);
+		return $ok ? true : new WP_Error( 'bt_mcp_write_mismatch', 'The YOLO switches did not read back as written.' );
+	}
+
+	/**
+	 * Render the "YOLO switches" form and the locked stop list.
+	 */
+	private static function yolo_switches_section() {
+		$all    = BT_MCP_Yolo_Switches::all();
+		$labels = BT_MCP_Yolo_Switches::labels();
+		echo '<h2>' . esc_html__( 'YOLO switches', 'bt-mcp' ) . '</h2>';
+		echo '<p>' . esc_html__( 'These apply in YOLO only. Turn one off and that kind of action waits for your approval. Smart and Safe ignore them, and all start on.', 'bt-mcp' ) . '</p>';
+		echo '<form method="post">';
+		wp_nonce_field( 'bt_mcp_save_yolo_switches' );
+		foreach ( $labels as $key => $label ) {
+			echo '<p><label><input type="checkbox" name="bt_mcp_yolo_switches[' . esc_attr( $key ) . ']" value="1"' . checked( ! empty( $all[ $key ] ), true, false ) . ' /> ' . esc_html( $label ) . '</label></p>';
+		}
+		echo '<p>' . esc_html__( 'Locked, always asks in every mode (not a switch): deleting a user, changing Second Shift\'s own settings, money actions, outgoing email while its switch is off, and owner logins.', 'bt-mcp' ) . '</p>';
+		echo '<p><input type="submit" name="bt_mcp_save_yolo_switches" class="button" value="' . esc_attr__( 'Save YOLO switches', 'bt-mcp' ) . '" /></p>';
+		echo '</form>';
 	}
 
 	/**
@@ -690,6 +758,7 @@ class BT_MCP_Admin {
 				<input type="number" name="bt_mcp_snapshot_before_update" value="<?php echo esc_attr( (string) (int) get_option( 'bt_mcp_snapshot_before_update', 0 ) ); ?>" min="0" max="1440" /></label></p>
 				<p><input type="submit" name="bt_mcp_save_mode" class="button" value="Save mode" /></p>
 			</form>
+			<?php self::yolo_switches_section(); ?>
 			<?php self::extra_switches_section(); ?>
 			<h2>Abilities bridge</h2>
 			<form method="post">

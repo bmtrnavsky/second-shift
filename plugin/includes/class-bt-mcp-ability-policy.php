@@ -540,6 +540,11 @@ function bt_mcp_ability_decision( $ability, $args ) {
 	if ( 'email' === $category && ! $email_switch_on ) {
 		return $out( 'park', 'H4', 'Email actions wait for the owner in every mode, including YOLO. One approval covers this call only.', true );
 	}
+	// YOLO group switch: an email action whose extra switch is on still waits
+	// when other plugins' actions are switched off.
+	if ( 'yolo' === $mode && 'read' !== $category && class_exists( 'BT_MCP_Yolo_Switches' ) && ! BT_MCP_Yolo_Switches::is_on( 'bridge' ) ) {
+		return $out( 'park', 'Y1', BT_MCP_Yolo_Switches::hold_reason( 'bridge' ) );
+	}
 	if ( 'email' === $category && $email_switch_on ) {
 		return $out( 'run', bt_mcp_ability_risk_rule( $risk ), 'The customer email switch is on, so email actions run.' );
 	}

@@ -745,3 +745,210 @@ function test_switches_settings() {
 	c2_switches( array( 'customer_email' ) );
 	eq( BT_MCP_Mail_File_Switches::is_on( 'customer_email' ), true, 'customer email switch reads on' );
 }
+
+function yolo_switch_state( $on ) {
+	$values = array();
+	foreach ( $on as $key ) {
+		$values[ $key ] = '1';
+	}
+	return BT_MCP_Admin::apply_yolo_switches( $values );
+}
+
+function yolo_parks( $mode, $off, $tool, $args ) {
+	set_mode( $mode );
+	$values = array();
+	foreach ( BT_MCP_Yolo_Switches::keys() as $key ) {
+		if ( ! in_array( $key, $off, true ) ) {
+			$values[ $key ] = '1';
+		}
+	}
+	update_option( 'bt_mcp_yolo_switches', BT_MCP_Yolo_Switches::normalize( $values ) );
+	$verdict = BT_MCP_Risk::classify( $tool, $args );
+	return BT_MCP_Capabilities::parks( $tool, $args, $verdict );
+}
+
+function test_yolo_switches() {
+	c2_reset( 'yolo' );
+	$keys = BT_MCP_Yolo_Switches::keys();
+	eq( $keys, array( 'content', 'design', 'plugins', 'plugin_delete', 'snippets', 'permanent_delete', 'settings', 'bridge' ), 'eight switch keys in spec order' );
+	eq( BT_MCP_Yolo_Switches::all(), array_fill_keys( $keys, true ), 'switches missing from storage all start on' );
+
+	// Unreadable stored value fails safe as off; a partial row reads its missing keys as off.
+	update_option( 'bt_mcp_yolo_switches', 'broken' );
+	eq( BT_MCP_Yolo_Switches::all(), array_fill_keys( $keys, false ), 'unreadable stored switches read as off' );
+	update_option( 'bt_mcp_yolo_switches', array( 'content' => '1' ) );
+	$partial = BT_MCP_Yolo_Switches::all();
+	eq( $partial['content'], true, 'explicit on reads on' );
+	eq( $partial['design'], false, 'missing row reads off' );
+
+	// Only the settings screen can write the switches (permission, read-back, audit).
+	c2_reset( 'yolo' );
+	$GLOBALS['caps']['manage_options'] = false;
+	$r = BT_MCP_Admin::apply_yolo_switches( array() );
+	code( $r, 'bt_mcp_forbidden', 'non-admin cannot change YOLO switches' );
+	eq( BT_MCP_Yolo_Switches::all(), array_fill_keys( $keys, true ), 'denied save changed nothing' );
+	$GLOBALS['caps']['manage_options'] = true;
+	noerr( yolo_switch_state( array_values( array_diff( $keys, array( 'content' ) ) ) ), 'admin turns content off' );
+	eq( BT_MCP_Yolo_Switches::all()['content'], false, 'content off stored' );
+	eq( BT_MCP_Yolo_Switches::is_on( 'design' ), true, 'other switches stay on' );
+	$audit = c2_audit_last();
+	eq( $audit['result'], 'ok', 'switch save audited ok' );
+	ok( false !== strpos( $audit['detail'], 'content=off' ), 'audit detail names the changed switch' );
+	noerr( BT_MCP_Admin::apply_yolo_switches( array( 'unknown' => '1' ) ), 'unknown switch key ignored' );
+	eq( BT_MCP_Yolo_Switches::all(), array_fill_keys( $keys, false ), 'unknown key does not turn anything on' );
+
+	ok( in_array( 'bt_mcp_yolo_switches', BT_MCP_Lifecycle::OPTIONS, true ), 'uninstall option list includes yolo switches' );
+	$snap  = isset( $GLOBALS['plugin_sources']['includes/tools/class-bt-mcp-handlers-snapshots-write.php'] ) ? $GLOBALS['plugin_sources']['includes/tools/class-bt-mcp-handlers-snapshots-write.php'] : '';
+	ok( false !== strpos( $snap, "'bt_mcp_yolo_switches'" ), 'snapshot kept options include yolo switches' );
+	$admin = isset( $GLOBALS['plugin_sources']['includes/admin/class-bt-mcp-admin.php'] ) ? $GLOBALS['plugin_sources']['includes/admin/class-bt-mcp-admin.php'] : '';
+	ok( false !== strpos( $admin, "check_admin_referer( 'bt_mcp_save_yolo_switches' )" ), 'settings save checks nonce' );
+	ok( false !== strpos( $admin, "wp_nonce_field( 'bt_mcp_save_yolo_switches' )" ), 'settings form carries nonce' );
+	ok( false !== strpos( $admin, 'Locked, always asks' ), 'settings screen shows the stop list locked' );
+	$writers = array();
+	foreach ( (array) $GLOBALS['plugin_sources'] as $rel => $src ) {
+		if ( false !== strpos( $src, 'update_option( BT_MCP_Yolo_Switches::OPTION' ) ) {
+			$writers[] = $rel;
+		}
+	}
+	eq( $writers, array( 'includes/admin/class-bt-mcp-admin.php' ), 'only the settings screen writes yolo switches' );
+
+	// Every writing tool belongs to a switch or is a stop/exception, and a new
+	// unmapped tool would fail here.
+	$catalog = bt_mcp_get_tool_catalog();
+	$map     = BT_MCP_Yolo_Switches::map();
+	$special = array( 'wp_run_ability', 'wp_rest_write' );
+	$stop    = BT_MCP_Yolo_Switches::stop_tools();
+	$exempt  = BT_MCP_Yolo_Switches::exempt_tools();
+	$writes  = 0;
+	foreach ( $catalog as $name => $def ) {
+		if ( empty( $def['writes'] ) ) {
+			continue;
+		}
+		$writes++;
+		$known = isset( $map[ $name ] ) || in_array( $name, $special, true ) || in_array( $name, $stop, true ) || in_array( $name, $exempt, true );
+		ok( $known, 'writing tool ' . $name . ' has a YOLO switch or is a stop/exception' );
+		if ( isset( $map[ $name ] ) ) {
+			ok( ! empty( $map[ $name ] ) && ! array_diff( $map[ $name ], $keys ), 'switch keys valid for ' . $name );
+		}
+		if ( ! in_array( $name, $stop, true ) && ! in_array( $name, $exempt, true ) ) {
+			ok( ! empty( BT_MCP_Yolo_Switches::switches_for( $name, array() ) ), 'switches_for returns keys for ' . $name );
+		}
+	}
+	ok( $writes > 0, 'writing tools were checked' );
+	eq( $stop, array( 'wp_delete_user' ), 'only delete-user is a native stop tool' );
+	eq( $exempt, array( 'wp_create_snapshot', 'wp_send_feedback' ), 'only backup and feedback are exceptions' );
+
+	// Conditional switch keys.
+	eq( BT_MCP_Yolo_Switches::switches_for( 'wp_delete_post', array( 'force' => false ) ), array( 'content' ), 'non-forced post delete is content only' );
+	eq( BT_MCP_Yolo_Switches::switches_for( 'wp_delete_post', array( 'force' => true ) ), array( 'content', 'permanent_delete' ), 'forced post delete also needs permanent_delete' );
+	eq( BT_MCP_Yolo_Switches::switches_for( 'wp_delete_post', array( 'force' => 'false' ) ), array( 'content', 'permanent_delete' ), 'non-empty string force matches the handler permanent delete' );
+	eq( BT_MCP_Yolo_Switches::switches_for( 'wp_delete_term', array() ), array( 'content', 'permanent_delete' ), 'term delete has no trash so also permanent_delete' );
+	$media = BT_MCP_Yolo_Switches::switches_for( 'wp_delete_media', array() );
+	if ( defined( 'MEDIA_TRASH' ) && MEDIA_TRASH ) {
+		eq( $media, array( 'content' ), 'media trash on: plain media delete is content only' );
+	} else {
+		eq( $media, array( 'content', 'permanent_delete' ), 'media trash off: media delete is content and permanent_delete' );
+	}
+	eq( BT_MCP_Yolo_Switches::switches_for( 'wp_update_theme', array() ), array( 'design', 'plugins' ), 'theme update needs design and plugins' );
+	eq( BT_MCP_Yolo_Switches::switches_for( 'wp_update_theme_mod', array() ), array( 'design', 'plugins' ), 'theme settings need design and plugins' );
+	eq( BT_MCP_Yolo_Switches::switches_for( 'wp_update_global_styles', array( 'styles' => array( 'color' => array() ) ) ), array( 'design' ), 'global styles design write is design only' );
+	eq( BT_MCP_Yolo_Switches::switches_for( 'wp_update_global_styles', array( 'settings' => array( 'layout' => array() ) ) ), array( 'design', 'plugins' ), 'global theme settings need design and plugins' );
+	eq( BT_MCP_Yolo_Switches::switches_for( 'wp_update_global_styles', array( 'styles' => array(), 'settings' => array() ) ), array( 'design', 'plugins' ), 'global styles with settings needs both switches' );
+	eq( BT_MCP_Yolo_Switches::switches_for( 'wp_create_preview_link', array( 'id' => 1 ) ), array( 'content' ), 'preview link is content' );
+	eq( BT_MCP_Yolo_Switches::switches_for( 'wp_rest_write', array( 'route' => '/wp/v2/posts', 'method' => 'POST' ) ), array( 'content' ), 'REST post write is content' );
+	eq( BT_MCP_Yolo_Switches::switches_for( 'wp_rest_write', array( 'route' => '/wp/v2/posts/1', 'method' => 'DELETE', 'params' => array( 'force' => true ) ) ), array( 'content', 'permanent_delete' ), 'REST forced delete also needs permanent_delete' );
+	eq( BT_MCP_Yolo_Switches::switches_for( 'wp_rest_write', array( 'route' => ' /wp/v2/posts/1 ', 'method' => ' delete ', 'params' => array( 'force' => true ) ) ), array( 'content', 'permanent_delete' ), 'REST route and method normalize like dispatch' );
+	eq( BT_MCP_Yolo_Switches::switches_for( 'wp_rest_write', array( 'route' => '/wp/v2/posts', 'method' => 'DELETE!', 'params' => array( 'force' => true ) ) ), array( 'content', 'permanent_delete' ), 'REST method sanitization matches dispatch' );
+	eq( BT_MCP_Yolo_Switches::switches_for( 'wp_rest_write', array( 'route' => '/wp/v2/posts/1', 'method' => 'DELETE', 'params' => array( 'force' => true ), 'query' => array( 'force' => false ) ) ), array( 'content' ), 'REST later parameter bag overrides force' );
+	eq( BT_MCP_Yolo_Switches::switches_for( 'wp_rest_write', array( 'route' => '/wp/v2/categories/2', 'method' => 'DELETE', 'confirm' => true ) ), array( 'content', 'permanent_delete' ), 'REST term delete has no trash so also permanent_delete' );
+	eq( BT_MCP_Yolo_Switches::switches_for( 'wp_create_snapshot', array() ), array(), 'backup is exempt' );
+	eq( BT_MCP_Yolo_Switches::switches_for( 'wp_send_feedback', array() ), array(), 'feedback is exempt' );
+	eq( BT_MCP_Yolo_Switches::switches_for( 'wp_delete_user', array() ), array(), 'delete user is a locked stop, not a switch' );
+	eq( BT_MCP_Yolo_Switches::switches_for( 'wp_run_ability', array() ), array( 'bridge' ), 'bridged abilities use the bridge switch' );
+	eq( BT_MCP_Yolo_Switches::switches_for( 'wp_get_post', array() ), array(), 'read tool has no switch' );
+
+	// Each switch: off waits under Y1 in YOLO, on runs, Smart ignores it.
+	$labels = BT_MCP_Yolo_Switches::labels();
+	$cases  = array(
+		'content'          => array( 'wp_update_post', array( 'id' => 1, 'title' => 'x' ) ),
+		'design'           => array( 'wp_update_template', array( 'id' => 'theme//slug', 'content' => 'x' ) ),
+		'plugins'          => array( 'wp_activate_plugin', array( 'plugin' => 'akismet/akismet.php' ) ),
+		'plugin_delete'    => array( 'wp_delete_plugin', array( 'plugin' => 'akismet/akismet.php', 'dry_run' => false ) ),
+		'snippets'         => array( 'wp_save_snippet', array( 'name' => 'x', 'code' => 'echo 1;', 'dry_run' => false ) ),
+		'permanent_delete' => array( 'wp_delete_post', array( 'id' => 1, 'force' => true ) ),
+		'settings'         => array( 'wp_update_site_settings', array( 'blogname' => 'New' ) ),
+		'bridge'           => array( 'wp_run_ability', array( 'ability' => 'c2/two-notices', 'input' => array( 'admin_email' => 'brad@example.test', 'customer_email' => 'c@example.test' ), 'dry_run' => false ) ),
+	);
+	foreach ( $cases as $key => $case ) {
+		$tool = $case[0];
+		$args = $case[1];
+		eq( yolo_parks( 'yolo', array(), $tool, $args ), false, $key . ' on: action runs in YOLO' );
+		$held = yolo_parks( 'yolo', array( $key ), $tool, $args );
+		ok( is_array( $held ) && 'park' === $held['verdict'] && 'Y1' === $held['rule'], $key . ' off: action waits under Y1 in YOLO' );
+		if ( is_array( $held ) ) {
+			ok( false !== strpos( $held['reason'], $labels[ $key ] ), $key . ' off: reason names its switch' );
+		}
+		eq( yolo_parks( 'smart', array( $key ), $tool, $args ), yolo_parks( 'smart', array(), $tool, $args ), $key . ' switch ignored in Smart' );
+	}
+
+	// The stop list is not a switch.
+	$held_stop = yolo_parks( 'yolo', $keys, 'wp_delete_user', array( 'id' => 2, 'reassign' => 1 ) );
+	ok( is_array( $held_stop ) && 'park' === $held_stop['verdict'] && 'Y1' !== $held_stop['rule'], 'delete user is a locked stop, not a switch' );
+
+	// Theme settings (theme.json settings) also wait when plugins is off.
+	$held_gs = yolo_parks( 'yolo', array( 'plugins' ), 'wp_update_global_styles', array( 'settings' => array( 'layout' => array( 'contentSize' => '800px' ) ) ) );
+	ok( is_array( $held_gs ) && 'park' === $held_gs['verdict'] && 'Y1' === $held_gs['rule'], 'global theme settings wait when plugins is off' );
+	eq( yolo_parks( 'yolo', array(), 'wp_update_global_styles', array( 'styles' => array( 'color' => array( 'background' => '#fff' ) ) ) ), false, 'global styles design write runs with switches on' );
+	eq( yolo_parks( 'yolo', array( 'plugins' ), 'wp_update_global_styles', array( 'styles' => array( 'color' => array( 'background' => '#fff' ) ) ) ), false, 'global styles design write ignores plugins switch' );
+
+	// Bridge off: an ability waits, approval runs it, owner Run beats the switch, Ask stays Ask.
+	$bridge_off = array_values( array_diff( $keys, array( 'bridge' ) ) );
+	c2_reset( 'yolo' );
+	noerr( yolo_switch_state( $bridge_off ), 'turn bridge off' );
+	c2_switches( array( 'customer_email' ) );
+	$r = ab( 'c2/two-notices', array( 'admin_email' => 'brad@example.test', 'customer_email' => 'customer@example.test' ) );
+	code( $r, 'bt_mcp_approval_pending', 'bridge off: ability action waits' );
+	eq( edata( $r, 'rule' ), 'Y1', 'bridge off parked Y1' );
+	ok( false !== strpos( edata( $r, 'reason' ), $labels['bridge'] ), 'bridge hold names its switch' );
+	eq( c2_calls( 'c2/two-notices' ), 0, 'ability did not run while parked' );
+	$row = c2_pending()[0];
+	noerr( BT_MCP_Queue::approve( $row['approval_id'] ), 'approving a Y1 call runs it' );
+	eq( c2_calls( 'c2/two-notices' ), 1, 'approved ability ran once' );
+
+	c2_reset( 'yolo' );
+	noerr( yolo_switch_state( $bridge_off ), 'turn bridge off for owner choice' );
+	c2_set_choice( 'c2/two-notices', 'run' );
+	$GLOBALS['mail'] = array();
+	$r = ab( 'c2/two-notices', array( 'admin_email' => 'brad@example.test', 'customer_email' => 'customer@example.test' ) );
+	noerr( $r, 'owner Run beats an off group switch' );
+	eq( c2_calls( 'c2/two-notices' ), 1, 'Run action ran with bridge off' );
+
+	c2_reset( 'yolo' );
+	noerr( yolo_switch_state( $bridge_off ), 'turn bridge off for Ask' );
+	c2_set_choice( 'c2/two-notices', 'ask' );
+	$r = ab( 'c2/two-notices', array( 'admin_email' => 'brad@example.test', 'customer_email' => 'customer@example.test' ) );
+	code( $r, 'bt_mcp_approval_pending', 'owner Ask still waits with bridge off' );
+	eq( edata( $r, 'rule' ), 'OA', 'owner Ask wins before the switch' );
+
+	// Email switch on + bridge off: email action still waits as Y1; bridge on runs.
+	c2_reset( 'yolo' );
+	noerr( yolo_switch_state( $bridge_off ), 'turn bridge off for email action' );
+	c2_switches( array( 'customer_email' ) );
+	$r = ab( 'woocommerce/order-send-email', array( 'email' => 'customer@example.test', 'subject' => 'Hi', 'body' => 'Body' ) );
+	code( $r, 'bt_mcp_approval_pending', 'email switch on + bridge off: email action waits' );
+	eq( edata( $r, 'rule' ), 'Y1', 'email switch does not skip the bridge switch' );
+	eq( c2_calls( 'woocommerce/order-send-email' ), 0, 'email action did not run while bridge off' );
+	eq( $GLOBALS['mail'], array(), 'no mail sent while bridge off' );
+	c2_reset( 'yolo' );
+	c2_switches( array( 'customer_email' ) );
+	$r = ab( 'woocommerce/order-send-email', array( 'email' => 'customer@example.test', 'subject' => 'Hi', 'body' => 'Body' ) );
+	noerr( $r, 'email switch on + bridge on: email action runs' );
+	eq( count( $GLOBALS['mail'] ), 1, 'email action sent one message' );
+
+	// A stop-list rule wins before the switch.
+	c2_reset( 'yolo' );
+	noerr( yolo_switch_state( $bridge_off ), 'turn bridge off for money action' );
+	$r = ab( 'woocommerce/order-update-status', array( 'id' => 20, 'customer_email' => 'customer@example.test' ) );
+	code( $r, 'bt_mcp_approval_pending', 'bridge off: money action still waits' );
+	eq( edata( $r, 'rule' ), 'H3', 'money stop wins before the switch' );
+}

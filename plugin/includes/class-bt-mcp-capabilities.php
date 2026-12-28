@@ -352,7 +352,24 @@ class BT_MCP_Capabilities {
 		}
 		if ( 'yolo' === $mode ) {
 			// A stop-list hold applies in every mode; everything else runs.
-			return ( 'park' === $verdict['verdict'] && ! empty( $verdict['hard'] ) ) ? $verdict : false;
+			if ( 'park' === $verdict['verdict'] && ! empty( $verdict['hard'] ) ) {
+				return $verdict;
+			}
+			// A bridged ability's switch hold comes from its own decision.
+			if ( 'park' === $verdict['verdict'] && 'Y1' === $verdict['rule'] ) {
+				return $verdict;
+			}
+			if ( ! BT_MCP_Risk::ability_bridged( $tool_name ) ) {
+				$key = class_exists( 'BT_MCP_Yolo_Switches' ) ? BT_MCP_Yolo_Switches::stopped_by( $tool_name, $args ) : '';
+				if ( '' !== $key ) {
+					return array(
+						'verdict' => 'park',
+						'rule'    => 'Y1',
+						'reason'  => BT_MCP_Yolo_Switches::hold_reason( $key ),
+					);
+				}
+			}
+			return false;
 		}
 		if ( 'park' === $verdict['verdict'] ) {
 			return $verdict;
