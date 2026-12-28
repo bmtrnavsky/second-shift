@@ -54,7 +54,9 @@ const stripLazyLoad = (src) =>
     .replace(/\t\trequire_once BT_MCP_DIR \. 'includes\/tools\/' \. \$map\[ \$name \];\n/g, "\t\t// lazy load stubbed: every handler source is concatenated.\n")
     .replace(/BT_MCP_Undo::load_tool_file\( \$name \)/g, 'true');
 
-const stubs = stripOpen(fs.readFileSync(path.join(__dirname, 'b9-stubs.php'), 'utf8'));
+const stubs = ['b9-stubs.php', 'theme-stubs.php']
+  .map((f) => stripOpen(fs.readFileSync(path.join(__dirname, f), 'utf8')))
+  .join('\n');
 const handlers = TOOL_SOURCES.map((name) => {
   const f = name.startsWith('../') ? path.join(TOOLS, name) : path.join(TOOLS, name);
   return stripRequire(stripOpen(fs.readFileSync(f, 'utf8')));

@@ -13,7 +13,7 @@ const { loadNodeRuntime } = require('@php-wasm/node');
 const { PHP } = require('@php-wasm/universal');
 
 const PLUGIN = (process.env.BT_MCP_PLUGIN || path.resolve(__dirname, '..', 'plugin')).replace(/\\/g, '/');
-const STUBS = [path.join(__dirname, 'b9-stubs.php'), path.join(__dirname, 'snippets-stubs.php')];
+const STUBS = [path.join(__dirname, 'b9-stubs.php'), path.join(__dirname, 'theme-stubs.php'), path.join(__dirname, 'snippets-stubs.php')];
 const FAKE = path.join(__dirname, 'snippets-fake-plugin.php');
 const TESTS_A = path.join(__dirname, 'card1-tests-a.php');
 const TESTS_B = path.join(__dirname, 'card1-tests-b.php');

@@ -13,7 +13,7 @@ const { PHP } = require('@php-wasm/universal');
 
 const PLUGIN = (process.env.BT_MCP_PLUGIN || path.resolve(__dirname, '..', 'plugin')).replace(/\\/g, '/');
 const TOOLS = path.join(PLUGIN, 'includes', 'tools');
-const STUBS = [path.join(__dirname, 'b9-stubs.php'), path.join(__dirname, 'rankmath-globals-stubs.php')];
+const STUBS = [path.join(__dirname, 'b9-stubs.php'), path.join(__dirname, 'theme-stubs.php'), path.join(__dirname, 'rankmath-globals-stubs.php')];
 const TESTS = path.join(__dirname, 'author-social-tests.php');
 
 const TOOL_SOURCES = [

@@ -13,7 +13,7 @@ const { PHP } = require('@php-wasm/universal');
 
 const PLUGIN = (process.env.BT_MCP_PLUGIN || path.resolve(__dirname, '..', 'plugin')).replace(/\\/g, '/');
 const TOOLS = path.join(PLUGIN, 'includes', 'tools');
-const STUBS = path.join(__dirname, 'b9-stubs.php');
+const STUBS = [path.join(__dirname, 'b9-stubs.php'), path.join(__dirname, 'theme-stubs.php')];
 const TESTS = path.join(__dirname, 'b9-tests.php');
 
 const TOOL_SOURCES = [
@@ -119,7 +119,7 @@ const makePhp = async () => {
   console.log('php syntax: ' + files.length + ' files, ' + bad + ' failures');
 
   // --- 2. functional tests
-  const stubs = stripOpen(fs.readFileSync(STUBS, 'utf8'));
+  const stubs = STUBS.map((f) => stripOpen(fs.readFileSync(f, 'utf8'))).join('\n');
   const tests = stripOpen(fs.readFileSync(TESTS, 'utf8'));
   const handlers = TOOL_SOURCES.map((name) =>
     stripRequire(stripOpen(fs.readFileSync(path.join(TOOLS, name), 'utf8')))

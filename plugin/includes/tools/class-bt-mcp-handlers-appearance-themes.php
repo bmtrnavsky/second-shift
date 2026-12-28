@@ -539,14 +539,14 @@ function bt_mcp_themes_prepare_install( $args ) {
 	if ( is_wp_error( $files ) ) {
 		return $files;
 	}
-	foreach ( array( 'theme.php', 'file.php', 'class-wp-upgrader.php', 'class-wp-ajax-upgrader-skin.php' ) as $include ) {
-		$path = ABSPATH . 'wp-admin/includes/' . $include;
-		if ( file_exists( $path ) ) {
-			require_once $path;
-		}
-	}
-	if ( ! function_exists( 'themes_api' ) || ! class_exists( 'Theme_Upgrader' ) || ! class_exists( 'WP_Ajax_Upgrader_Skin' ) ) {
-		return new WP_Error( 'bt_mcp_upgrader_unavailable', 'The WordPress theme installer is not available here.', array( 'status' => 500 ) );
+	$loaded = bt_mcp_plugins_require_upgrader(
+		array( 'theme.php', 'file.php', 'class-wp-upgrader.php', 'class-wp-ajax-upgrader-skin.php' ),
+		'themes_api',
+		'Theme_Upgrader',
+		'The WordPress theme installer is not available here.'
+	);
+	if ( is_wp_error( $loaded ) ) {
+		return $loaded;
 	}
 	$found = bt_mcp_themes_directory_entry( $slug );
 	if ( is_wp_error( $found ) ) {

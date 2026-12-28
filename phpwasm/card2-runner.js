@@ -11,7 +11,7 @@ const { PHP } = require('@php-wasm/universal');
 const PLUGIN = (process.env.BT_MCP_PLUGIN || path.resolve(__dirname, '..', 'plugin')).replace(/\\/g, '/');
 const TOOLS = path.join(PLUGIN, 'includes', 'tools');
 const CORE = path.join(__dirname, 'wp-core-7.1.3');
-const STUBS = ['b9-stubs.php', 'smart-stubs.php', 'abilities-stubs.php', 'card2-stubs.php'].map((f) => path.join(__dirname, f));
+const STUBS = ['b9-stubs.php', 'theme-stubs.php', 'smart-stubs.php', 'abilities-stubs.php', 'card2-stubs.php'].map((f) => path.join(__dirname, f));
 const FIXTURE = path.join(__dirname, 'card2-fixture.php');
 const TESTS = path.join(__dirname, 'card2-tests.php');
 

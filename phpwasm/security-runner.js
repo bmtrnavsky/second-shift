@@ -7,7 +7,7 @@ const { loadNodeRuntime } = require('@php-wasm/node');
 const { PHP } = require('@php-wasm/universal');
 
 const PLUGIN = (process.env.BT_MCP_PLUGIN || require('path').resolve(__dirname, '..', 'plugin')).replace(/\\/g, '/');
-const STUBS = path.join(__dirname, 'b9-stubs.php');
+const STUBS = [path.join(__dirname, 'b9-stubs.php'), path.join(__dirname, 'theme-stubs.php')];
 const EXTRA = path.join(__dirname, 'security-stubs.php');
 const TESTS = path.join(__dirname, 'security-tests.php');
 
@@ -76,7 +76,7 @@ const makePhp = async () => {
   }
   console.log('php syntax: ' + files.length + ' files, ' + bad + ' failures');
 
-  const stubs = stripOpen(fs.readFileSync(STUBS, 'utf8'));
+  const stubs = STUBS.map((f) => stripOpen(fs.readFileSync(f, 'utf8'))).join('\n');
   const extra = stripOpen(fs.readFileSync(EXTRA, 'utf8'));
   const tests = stripOpen(fs.readFileSync(TESTS, 'utf8'));
   const core = CORE_SOURCES.map((f) => stripLazyLoad(stripOpen(fs.readFileSync(f, 'utf8')))).join('\n');

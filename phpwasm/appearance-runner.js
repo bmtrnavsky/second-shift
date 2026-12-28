@@ -8,7 +8,7 @@ const { PHP } = require('@php-wasm/universal');
 
 const PLUGIN = (process.env.BT_MCP_PLUGIN || path.resolve(__dirname, '..', 'plugin')).replace(/\\/g, '/');
 const TOOLS = path.join(PLUGIN, 'includes', 'tools');
-const STUBS = path.join(__dirname, 'appearance-stubs.php');
+const STUBS = [path.join(__dirname, 'appearance-stubs.php'), path.join(__dirname, 'theme-stubs.php')];
 const TESTS = path.join(__dirname, 'appearance-tests.php');
 
 const SOURCES = [
@@ -72,14 +72,14 @@ const stripRequire = (src) => src.replace(/^\s*require_once __DIR__ \. '[^']+';\
   console.log('php syntax: ' + files.length + ' files, ' + bad + ' failures');
 
   // --- 2. functional tests
-  const stubs = stripOpen(fs.readFileSync(STUBS, 'utf8'));
+  const stubs = STUBS.map((f) => stripOpen(fs.readFileSync(f, 'utf8'))).join('\n');
   const tests = stripOpen(fs.readFileSync(TESTS, 'utf8'));
   const sources = SOURCES.map((name) =>
     stripRequire(stripOpen(fs.readFileSync(path.join(TOOLS, name), 'utf8')))
   ).join('\n');
 
   const footer =
-    "\n$groups = array('test_theme_mods','test_custom_css','test_themes','test_theme_install','test_templates_styles','test_menus','test_menu_items','test_menu_order','test_widgets');\n" +
+    "\n$groups = array('test_theme_mods','test_custom_css','test_themes','test_theme_install_preview','test_theme_install_refusals','test_theme_install_requirements','test_theme_install_gates','test_theme_install_install','test_theme_install_child','test_theme_install_parent_failures','test_templates_styles','test_menus','test_menu_items','test_menu_order','test_widgets');\n" +
     "foreach ($groups as $t) {\n" +
     "  $p0 = $GLOBALS['passes']; $f0 = $GLOBALS['fails'];\n" +
     "  try { $t(); } catch (Throwable $e) { echo 'FAIL ' . $t . ' threw ' . $e->getMessage() . ' @' . $e->getFile() . ':' . $e->getLine() . \"\\n\"; $GLOBALS['fails']++; }\n" +

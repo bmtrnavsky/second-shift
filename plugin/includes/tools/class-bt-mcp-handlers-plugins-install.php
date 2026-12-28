@@ -121,6 +121,28 @@ function bt_mcp_plugins_files_writable( $context, $dir = '' ) {
 }
 
 /**
+ * Load the upgrader files and verify the functions and classes they provide.
+ *
+ * @param array  $includes Upgrader include file names under wp-admin/includes/.
+ * @param string $function Directory lookup function (plugins_api or themes_api).
+ * @param string $class    Upgrader class name (Plugin_Upgrader or Theme_Upgrader).
+ * @param string $message  Error message when the installer is unavailable.
+ * @return true|WP_Error
+ */
+function bt_mcp_plugins_require_upgrader( $includes, $function, $class, $message ) {
+	foreach ( $includes as $include ) {
+		$path = ABSPATH . 'wp-admin/includes/' . $include;
+		if ( file_exists( $path ) ) {
+			require_once $path;
+		}
+	}
+	if ( ! function_exists( $function ) || ! class_exists( $class ) || ! class_exists( 'WP_Ajax_Upgrader_Skin' ) ) {
+		return new WP_Error( 'bt_mcp_upgrader_unavailable', $message, array( 'status' => 500 ) );
+	}
+	return true;
+}
+
+/**
  * Run one package install through a core upgrader class.
  *
  * @param string $class   Upgrader class name (Plugin_Upgrader or Theme_Upgrader).
@@ -209,14 +231,14 @@ function bt_mcp_handle_wp_install_plugin( $args ) {
 		return $files;
 	}
 
-	foreach ( array( 'plugin-install.php', 'plugin.php', 'file.php', 'class-wp-upgrader.php', 'class-wp-ajax-upgrader-skin.php' ) as $include ) {
-		$path = ABSPATH . 'wp-admin/includes/' . $include;
-		if ( file_exists( $path ) ) {
-			require_once $path;
-		}
-	}
-	if ( ! function_exists( 'plugins_api' ) || ! class_exists( 'Plugin_Upgrader' ) || ! class_exists( 'WP_Ajax_Upgrader_Skin' ) ) {
-		return new WP_Error( 'bt_mcp_upgrader_unavailable', 'The WordPress plugin installer is not available here.', array( 'status' => 500 ) );
+	$loaded = bt_mcp_plugins_require_upgrader(
+		array( 'plugin-install.php', 'plugin.php', 'file.php', 'class-wp-upgrader.php', 'class-wp-ajax-upgrader-skin.php' ),
+		'plugins_api',
+		'Plugin_Upgrader',
+		'The WordPress plugin installer is not available here.'
+	);
+	if ( is_wp_error( $loaded ) ) {
+		return $loaded;
 	}
 	$info = plugins_api(
 		'plugin_information',
