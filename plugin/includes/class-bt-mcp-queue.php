@@ -842,7 +842,7 @@ class BT_MCP_Queue {
 		$changed = $wpdb->query( $wpdb->prepare( "UPDATE {$table} SET status = 'rejected', args_enc = '', decided_by = %d, decided_at = %s WHERE id = %d AND status IN ('pending','stale')", (int) get_current_user_id(), gmdate( 'Y-m-d H:i:s' ), (int) $row['id'] ) );
 		$ok      = 1 === (int) $changed;
 		BT_MCP_Audit::log( 'bt-mcp/queue-reject', array( 'id' => (string) $approval_id, 'tool' => $row['tool_name'] ), $ok ? 'ok' : 'error', 'approval=' . $row['approval_id'] . ' rule=' . $row['rule'] . ( $ok ? '' : ' read-back mismatch' ) );
-		return $ok ? true : new WP_Error( 'bt_mcp_write_mismatch', 'The rejection did not read back.', array( 'status' => 500 ) );
+		return $ok ? true : new WP_Error( 'bt_mcp_write_mismatch', __( 'The rejection did not read back.', 'bt-mcp' ), array( 'status' => 500 ) );
 	}
 
 	/**
@@ -1093,12 +1093,31 @@ class BT_MCP_Queue {
 	}
 
 	/**
+	 * Emails sent with the customer email switch on in the last day.
+	 *
+	 * @return int
+	 */
+	public static function sent_emails_count() {
+		$since = gmdate( 'Y-m-d H:i:s', (int) current_time( 'timestamp' ) - DAY_IN_SECONDS );
+		return BT_MCP_Audit::count(
+			array(
+				'tool_name' => 'bt-mcp/mail-hold',
+				'result'    => 'ok',
+				'detail'    => 'message sent',
+				'since'     => $since,
+			)
+		);
+	}
+
+	/**
 	 * Digest body: count, tools and rules. Never args, never approve links.
 	 *
-	 * @param array $rows Pending rows.
+	 * @param array $rows    Pending rows.
+	 * @param int   $expired Held emails that expired.
+	 * @param int   $sent    Emails sent with the switch on.
 	 * @return string
 	 */
-	public static function digest_body( $rows, $expired = 0 ) {
+	public static function digest_body( $rows, $expired = 0, $sent = 0 ) {
 		$lines = array( count( $rows ) . ' call(s) are waiting for your approval in Second Shift.', '' );
 		foreach ( $rows as $row ) {
 			$lines[] = '- ' . $row['tool_name'] . ' (rule ' . $row['rule'] . ', expires ' . $row['expires_at'] . ' UTC)';
@@ -1106,6 +1125,10 @@ class BT_MCP_Queue {
 		if ( (int) $expired > 0 ) {
 			$lines[] = '';
 			$lines[] = (int) $expired . ' held email(s) expired without sending.';
+		}
+		if ( (int) $sent > 0 ) {
+			$lines[] = '';
+			$lines[] = (int) $sent . ' email(s) were sent with the customer email switch on in the last day.';
 		}
 		$lines[] = '';
 		$lines[] = 'Review them in wp-admin: ' . admin_url( 'options-general.php?page=bt-mcp-approvals' );
@@ -1130,6 +1153,6 @@ class BT_MCP_Queue {
 		$subject = $rows
 			? '[Second Shift] ' . count( $rows ) . ' call(s) waiting for approval'
 			: '[Second Shift] ' . $expired . ' held email(s) expired without sending';
-		return (bool) wp_mail( $admin->user_email, $subject, self::digest_body( $rows, $expired ) );
+		return (bool) wp_mail( $admin->user_email, $subject, self::digest_body( $rows, $expired, self::sent_emails_count() ) );
 	}
 }

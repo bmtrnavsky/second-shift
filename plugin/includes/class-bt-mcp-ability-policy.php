@@ -146,6 +146,12 @@ function bt_mcp_ability_keyword_category( $name, $label, $description ) {
 	) ) );
 	$user_words  = array( 'user', 'role', 'capability', 'password', 'login', 'member', 'account' );
 	$delete_words = array( 'delete', 'remove', 'erase', 'drop', 'destroy' );
+	// A snippet-management ability is code whatever its description mentions,
+	// so the snippet scan runs on the code it saves or switches on.
+	$head = array_merge( bt_mcp_ability_words( $name ), bt_mcp_ability_words( $label ) );
+	if ( bt_mcp_ability_has_words( $head, array( 'snippet', 'php' ) ) ) {
+		return 'code';
+	}
 	if ( bt_mcp_ability_has_words( $tokens, $delete_words ) && bt_mcp_ability_has_words( $tokens, $user_words ) ) {
 		return 'user_delete';
 	}

@@ -497,13 +497,13 @@ class BT_MCP_Mail_Hold {
 		BT_MCP_Queue::sweep();
 		$row = BT_MCP_Queue::get( $approval_id );
 		if ( ! $row || ( isset( $row['type'] ) && 'email' !== $row['type'] ) || ! in_array( $row['status'], array( 'pending', 'stale' ), true ) ) {
-			return new WP_Error( 'bt_mcp_approval_not_pending', 'That held email is not pending.', array( 'status' => 409 ) );
+			return new WP_Error( 'bt_mcp_approval_not_pending', __( 'That held email is not pending.', 'bt-mcp' ), array( 'status' => 409 ) );
 		}
 		$message = BT_MCP_Queue::decrypt( $row['args_enc'] );
 		if ( ! is_array( $message ) || ! isset( $message['to'] ) ) {
 			BT_MCP_Queue::settle_held_email( (int) $row['id'], false, 'key_rotated' );
 			BT_MCP_Audit::log( 'bt-mcp/queue-email', array( 'id' => (string) $approval_id ), 'error', 'key_rotated' );
-			return new WP_Error( 'bt_mcp_key_rotated', 'The held email can no longer be decrypted. Decline it instead.', array( 'status' => 409 ) );
+			return new WP_Error( 'bt_mcp_key_rotated', __( 'The held email can no longer be decrypted. Decline it instead.', 'bt-mcp' ), array( 'status' => 409 ) );
 		}
 		$missing = self::missing_attachment( isset( $message['attachments'] ) ? $message['attachments'] : array() );
 		if ( '' !== $missing ) {
@@ -516,7 +516,7 @@ class BT_MCP_Mail_Hold {
 		}
 		// Claim the row first so two Send clicks cannot both dispatch it.
 		if ( ! BT_MCP_Queue::claim_held_email( (int) $row['id'] ) ) {
-			return new WP_Error( 'bt_mcp_approval_not_pending', 'That held email is not pending.', array( 'status' => 409 ) );
+			return new WP_Error( 'bt_mcp_approval_not_pending', __( 'That held email is not pending.', 'bt-mcp' ), array( 'status' => 409 ) );
 		}
 		$sent = self::with_bypass(
 			static function () use ( $message ) {
@@ -537,7 +537,7 @@ class BT_MCP_Mail_Hold {
 			$sent ? 'held email sent' : 'held email send failed'
 		);
 		if ( ! $sent ) {
-			return new WP_Error( 'bt_mcp_email_send_failed', 'WordPress did not send the email.', array( 'status' => 500 ) );
+			return new WP_Error( 'bt_mcp_email_send_failed', __( 'WordPress did not send the email.', 'bt-mcp' ), array( 'status' => 500 ) );
 		}
 		return array( 'approval_id' => (string) $approval_id, 'status' => 'executed', 'result' => 'sent' );
 	}

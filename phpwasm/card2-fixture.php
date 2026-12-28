@@ -190,7 +190,7 @@ function c2_register_abilities() {
 		'wpcode/set-snippet-status',
 		array(
 			'label'               => 'Set Code Snippet Status',
-			'description'         => 'Activates or deactivates a snippet.',
+			'description'         => 'Activates or deactivates a snippet for user accounts.',
 			'category'            => 'wpcode-management',
 			'input_schema'        => $snippet_input,
 			'execute_callback'    => function ( $input ) {

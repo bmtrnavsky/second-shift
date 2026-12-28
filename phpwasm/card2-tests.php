@@ -155,6 +155,7 @@ function test_scan_answers() {
 	eq( BT_MCP_Snippet_Check::base_label( 'eval (as a callback)' ), 'eval', 'suffix stripped' );
 	eq( BT_MCP_Snippet_Check::base_label( 'eval (named as a string)' ), 'eval', 'string suffix stripped' );
 	eq( bt_mcp_ability_keyword_category( 'x/y', 'Snippet manager', 'Creates snippets and sends email' ), 'code', 'snippet ability with email in its description is code' );
+	eq( bt_mcp_ability_keyword_category( 'x/y', 'Snippet manager', 'Creates snippets for user accounts' ), 'code', 'snippet ability mentioning user accounts is code' );
 }
 
 function test_yolo_snippets() {
@@ -527,6 +528,8 @@ function test_email_hold() {
 	noerr( BT_MCP_Queue::send_digest(), 'digest sends when expired held email exists' );
 	eq( count( $GLOBALS['mail'] ), 1, 'digest sent one email' );
 	ok( false !== strpos( $GLOBALS['mail'][0]['body'], 'expired without sending' ), 'digest body counts expired held email' );
+	ok( false !== strpos( BT_MCP_Queue::digest_body( array(), 0, 2 ), '2 email(s) were sent' ), 'digest body counts sent emails' );
+	ok( false === strpos( BT_MCP_Queue::digest_body( array(), 1, 0 ), 'were sent' ), 'digest body omits sent line when none sent' );
 
 	// Malformed recipient token containing an admin address is held.
 	c2_reset( 'yolo' );

@@ -424,6 +424,9 @@ class BT_MCP_Audit {
 			} elseif ( 'result' === $key ) {
 				$clauses[] = 'result = %s';
 				$values[]  = (string) $value;
+			} elseif ( 'detail' === $key ) {
+				$clauses[] = 'detail = %s';
+				$values[]  = (string) $value;
 			} elseif ( 'since' === $key ) {
 				$clauses[] = 'logged_at >= %s';
 				$values[]  = (string) $value;
