@@ -10594,9 +10594,6 @@ class BT_MCP_Risk {
 			return false;
 		}
 		$args = is_array( $args ) ? $args : array();
-		if ( 'wp_restore_snapshot' === $tool ) {
-			return ! self::is_preview( $tool, $args );
-		}
 		if ( 'wp_activate_snippet' === $tool ) {
 			return self::snippet_is_php( $args );
 		}
