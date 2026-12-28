@@ -324,12 +324,12 @@ function test_unavailable() {
 function test_catalog() {
 	abilities_reset();
 	$c = bt_mcp_get_tool_catalog();
-	eq( count( $c ), 178, 'catalog is 178 tools (162 + 3 bridge + 4 blocksy-spectra + 1 moderate + 4 globals/config + 2 author social + 2 plugin install/delete)' );
+	eq( count( $c ), 179, 'catalog is 179 tools (162 + 3 bridge + 4 blocksy-spectra + 1 moderate + 4 globals/config + 2 author social + 2 plugin install/delete + 1 theme install)' );
 	$dz = 0;
 	foreach ( $c as $def ) {
 		$dz += empty( $def['dangerous'] ) ? 0 : 1;
 	}
-	eq( $dz, 25, 'static dangerous holds at 25' );
+	eq( $dz, 26, 'static dangerous holds at 26' );
 	$map = BT_MCP_Registry::handler_map();
 	foreach ( array( 'wp_list_abilities' => false, 'wp_get_ability' => false, 'wp_run_ability' => true ) as $t => $writes ) {
 		ok( isset( $c[ $t ] ), $t . ' in the catalog' );

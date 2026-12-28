@@ -115,7 +115,7 @@ function test_as_catalog() {
 
 	ok( isset( $catalog['wp_get_author_social'] ), 'wp_get_author_social is catalogued' );
 	ok( isset( $catalog['wp_update_author_social'] ), 'wp_update_author_social is catalogued' );
-	eq( count( $catalog ), 178, 'catalog is 178 tools' );
+	eq( count( $catalog ), 179, 'catalog is 179 tools' );
 
 	$get = isset( $catalog['wp_get_author_social'] ) ? $catalog['wp_get_author_social'] : array();
 	eq( isset( $get['domain'] ) ? $get['domain'] : '', 'users', 'get lives in the users domain' );

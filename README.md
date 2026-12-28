@@ -6,7 +6,7 @@
 
 ![Second Shift](docs/social-preview.png)
 
-A GPL WordPress MCP server. It exposes **178 tools** through **3 wire tools**,
+A GPL WordPress MCP server. It exposes **179 tools** through **3 wire tools**,
 with Application-Password-only authentication, per-call capability checks, a
 Smart mode approval queue, and an audit log.
 
@@ -16,7 +16,7 @@ Smart mode approval queue, and an audit log.
 
 ## What it is
 
-Second Shift connects an AI client to WordPress without handing it 178 tools
+Second Shift connects an AI client to WordPress without handing it 179 tools
 at once. The client sees three tools:
 
 - `bt-mcp-search-tools` — find catalog tools by keyword or domain

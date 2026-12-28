@@ -1,7 +1,14 @@
 <?php
 /**
- * BT-MCP theme handlers (4 tools, 2 dangerous): wp_get_active_theme,
- * wp_list_themes, wp_switch_theme, wp_update_theme.
+ * BT-MCP theme handlers (5 tools, 3 dangerous): wp_get_active_theme,
+ * wp_list_themes, wp_switch_theme, wp_update_theme, wp_install_theme.
+ *
+ * wp_install_theme installs one theme from WordPress.org by slug and shares
+ * the plugin installer's slug, link, filesystem and version helpers. A child
+ * theme's parent is named in the preview and its download link is checked
+ * before anything is installed; the parent is installed first from that
+ * checked link so core cannot fetch a different one. It previews by default
+ * and waits for the owner in Safe and Smart.
  *
  * Borrow (GPLv2+, paths relative to upstream/):
  * easy-mcp-ai/includes/tools/themes/class-get-active-theme.php — the fields a
@@ -64,6 +71,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 require_once __DIR__ . '/class-bt-mcp-handlers-appearance.php';
 require_once __DIR__ . '/class-bt-mcp-handlers-snapshots.php';
+require_once __DIR__ . '/class-bt-mcp-handlers-plugins-install.php';
 
 /**
  * Details of the active theme.
@@ -360,4 +368,353 @@ function bt_mcp_handle_wp_update_theme( $args ) {
 		'active'      => get_stylesheet() === $stylesheet || get_template() === $stylesheet,
 		'messages'    => $messages,
 	);
+}
+
+/**
+ * Whether a theme folder is already installed.
+ *
+ * @param string $slug Theme slug.
+ * @return bool
+ */
+function bt_mcp_themes_installed( $slug ) {
+	$theme = wp_get_theme( $slug );
+	return $theme->exists();
+}
+
+/**
+ * Whether an installed theme is usable (no missing-file or template errors).
+ *
+ * @param string $slug Theme slug.
+ * @return bool
+ */
+function bt_mcp_themes_usable( $slug ) {
+	$theme = wp_get_theme( $slug );
+	return $theme->exists() && ! $theme->errors();
+}
+
+/**
+ * Folder where themes are installed.
+ *
+ * @return string
+ */
+function bt_mcp_themes_root() {
+	if ( function_exists( 'get_theme_root' ) ) {
+		return (string) get_theme_root();
+	}
+	return ( defined( 'WP_CONTENT_DIR' ) ? WP_CONTENT_DIR : ABSPATH . 'wp-content' ) . '/themes';
+}
+
+/**
+ * Fetch and validate a theme's WordPress.org directory entry and link.
+ *
+ * @param string $slug Theme slug.
+ * @return array|WP_Error { info, package, requires, requires_php }
+ */
+function bt_mcp_themes_directory_entry( $slug ) {
+	$info = themes_api(
+		'theme_information',
+		array(
+			'slug'   => $slug,
+			'fields' => array(
+				'sections'        => false,
+				'active_installs' => true,
+				'last_updated'    => true,
+				'template'        => true,
+				'parent'          => true,
+				'requires'        => true,
+				'requires_php'    => true,
+				'download_link'   => true,
+			),
+		)
+	);
+	if ( is_wp_error( $info ) ) {
+		return new WP_Error( 'bt_mcp_not_in_directory', 'WordPress.org did not return a theme for "' . $slug . '": ' . bt_mcp_plugins_safe_text( $info->get_error_message() ) . ' Nothing was installed.', array( 'status' => 404 ) );
+	}
+	$info    = (object) $info;
+	$package = isset( $info->download_link ) ? $info->download_link : '';
+	if ( ! isset( $info->slug ) || $slug !== (string) $info->slug || ! bt_mcp_plugins_wporg_package( $package, 'theme' ) ) {
+		return new WP_Error( 'bt_mcp_untrusted_package', 'The theme directory did not return a WordPress.org download for "' . $slug . '". Nothing was installed.', array( 'status' => 502 ) );
+	}
+	$needs_wp  = isset( $info->requires ) && is_scalar( $info->requires ) ? (string) $info->requires : '';
+	$needs_php = isset( $info->requires_php ) && is_scalar( $info->requires_php ) ? (string) $info->requires_php : '';
+	$versions  = bt_mcp_plugins_versions_ok( $slug, $needs_wp, $needs_php );
+	if ( is_wp_error( $versions ) ) {
+		return $versions;
+	}
+	return array(
+		'info'         => $info,
+		'package'      => $package,
+		'requires'     => $needs_wp,
+		'requires_php' => $needs_php,
+	);
+}
+
+/**
+ * Parent theme details for a child theme, with its link checked too.
+ *
+ * @param object $info Theme directory entry.
+ * @param string $slug Theme slug.
+ * @return array|WP_Error { parent: array|null, package: string }
+ */
+function bt_mcp_themes_parent_entry( $info, $slug ) {
+	$template = isset( $info->template ) && is_scalar( $info->template ) ? trim( (string) $info->template ) : '';
+	if ( '' === $template || $template === $slug ) {
+		return array( 'parent' => null, 'package' => '' );
+	}
+	$checked = bt_mcp_plugins_slug_arg( array( 'slug' => $template ), 'theme' );
+	if ( is_wp_error( $checked ) ) {
+		return new WP_Error( 'bt_mcp_untrusted_package', 'The theme directory named an invalid parent theme. Nothing was installed.', array( 'status' => 502 ) );
+	}
+	$found = bt_mcp_themes_directory_entry( $template );
+	if ( is_wp_error( $found ) ) {
+		return $found;
+	}
+	$pinfo = $found['info'];
+	return array(
+		'parent'  => array(
+			'slug'      => $template,
+			'name'      => bt_mcp_system_plain_text( isset( $pinfo->name ) ? (string) $pinfo->name : $template, 200 ),
+			'version'   => isset( $pinfo->version ) ? (string) $pinfo->version : '',
+			'installed' => bt_mcp_themes_usable( $template ),
+		),
+		'entry'   => $pinfo,
+		'package' => $found['package'],
+	);
+}
+
+/**
+ * Preview fields for one theme directory entry.
+ *
+ * @param string $slug   Theme slug.
+ * @param array  $found  Entry from bt_mcp_themes_directory_entry().
+ * @param array|null $parent Parent details.
+ * @return array
+ */
+function bt_mcp_themes_install_about( $slug, $found, $parent ) {
+	$info = $found['info'];
+	return array(
+		'slug'            => $slug,
+		'name'            => bt_mcp_system_plain_text( isset( $info->name ) ? (string) $info->name : $slug, 200 ),
+		'version'         => isset( $info->version ) ? (string) $info->version : '',
+		'active_installs' => isset( $info->active_installs ) ? (int) $info->active_installs : null,
+		'last_updated'    => isset( $info->last_updated ) ? (string) $info->last_updated : '',
+		'requires'        => $found['requires'],
+		'requires_php'    => $found['requires_php'],
+		'parent'          => $parent,
+		'source'          => 'wordpress.org',
+	);
+}
+
+/**
+ * Validate an install call and read the theme directory entries before acting.
+ *
+ * @param array $args Handler arguments.
+ * @return array|WP_Error
+ */
+function bt_mcp_themes_prepare_install( $args ) {
+	$gate = BT_MCP_Capabilities::check_call( 'wp_install_theme' );
+	if ( is_wp_error( $gate ) ) {
+		return $gate;
+	}
+	$args    = (array) $args;
+	$unknown = bt_mcp_reject_unknown_args( $args, array( 'slug', 'activate', 'dry_run' ), 'wp_install_theme' );
+	if ( is_wp_error( $unknown ) ) {
+		return $unknown;
+	}
+	$slug = bt_mcp_plugins_slug_arg( $args, 'theme' );
+	if ( is_wp_error( $slug ) ) {
+		return $slug;
+	}
+	$activate = isset( $args['activate'] ) && BT_MCP_Risk::truthy( $args['activate'] );
+	if ( ! current_user_can( 'install_themes' ) ) {
+		return new WP_Error( 'bt_mcp_forbidden', 'You cannot install themes on this site.', array( 'status' => 403 ) );
+	}
+	if ( $activate && ! current_user_can( 'switch_themes' ) ) {
+		return new WP_Error( 'bt_mcp_forbidden', 'You cannot activate themes on this site. Nothing was installed.', array( 'status' => 403 ) );
+	}
+	if ( bt_mcp_themes_installed( $slug ) ) {
+		return new WP_Error( 'bt_mcp_already_installed', '"' . $slug . '" is already installed. Use wp_switch_theme or wp_update_theme. Nothing was changed.', array( 'status' => 409, 'theme' => $slug ) );
+	}
+	$files = bt_mcp_plugins_files_writable( 'theme_install', bt_mcp_themes_root() );
+	if ( is_wp_error( $files ) ) {
+		return $files;
+	}
+	foreach ( array( 'theme.php', 'file.php', 'class-wp-upgrader.php', 'class-wp-ajax-upgrader-skin.php' ) as $include ) {
+		$path = ABSPATH . 'wp-admin/includes/' . $include;
+		if ( file_exists( $path ) ) {
+			require_once $path;
+		}
+	}
+	if ( ! function_exists( 'themes_api' ) || ! class_exists( 'Theme_Upgrader' ) || ! class_exists( 'WP_Ajax_Upgrader_Skin' ) ) {
+		return new WP_Error( 'bt_mcp_upgrader_unavailable', 'The WordPress theme installer is not available here.', array( 'status' => 500 ) );
+	}
+	$found = bt_mcp_themes_directory_entry( $slug );
+	if ( is_wp_error( $found ) ) {
+		return $found;
+	}
+	$parent = bt_mcp_themes_parent_entry( $found['info'], $slug );
+	if ( is_wp_error( $parent ) ) {
+		return $parent;
+	}
+	if ( $parent['parent'] && bt_mcp_themes_installed( (string) $parent['parent']['slug'] ) && ! bt_mcp_themes_usable( (string) $parent['parent']['slug'] ) ) {
+		return new WP_Error( 'bt_mcp_broken_theme', 'The parent theme "' . $parent['parent']['slug'] . '" is installed but broken. Fix or remove it in wp-admin before installing this child theme. Nothing was installed.', array( 'status' => 409 ) );
+	}
+	return array(
+		'slug'     => $slug,
+		'activate' => $activate,
+		'found'    => $found,
+		'parent'   => $parent,
+	);
+}
+
+/**
+ * Install one theme package through the core upgrader.
+ *
+ * @param string $slug    Theme slug (for the error message).
+ * @param string $package Checked WordPress.org package URL.
+ * @return true|WP_Error
+ */
+function bt_mcp_themes_run_install( $slug, $package ) {
+	$ran = bt_mcp_plugins_run_installer( 'Theme_Upgrader', $package );
+	if ( function_exists( 'wp_clean_themes_cache' ) ) {
+		wp_clean_themes_cache();
+	}
+	if ( true !== $ran['result'] ) {
+		return new WP_Error( 'bt_mcp_install_failed', 'Installing "' . $slug . '" failed: ' . bt_mcp_plugins_safe_text( bt_mcp_plugins_upgrader_why( $ran['result'], $ran['skin_err'] ) ), array( 'status' => 500 ) );
+	}
+	return true;
+}
+
+/**
+ * Pin core's parent-theme lookup to the directory entry and download link
+ * already checked here, so a second lookup cannot swap the parent package.
+ *
+ * @param array $parent Parent entry from bt_mcp_themes_parent_entry().
+ * @return callable|null Filter callback, or null when there is no parent.
+ */
+function bt_mcp_themes_pin_parent( $parent ) {
+	if ( empty( $parent['parent'] ) ) {
+		return null;
+	}
+	$slug  = (string) $parent['parent']['slug'];
+	$entry = isset( $parent['entry'] ) ? $parent['entry'] : null;
+	return static function ( $result, $action, $args ) use ( $slug, $entry ) {
+		if ( 'theme_information' !== $action || ! is_object( $entry ) || ! isset( $args->slug ) ) {
+			return $result;
+		}
+		return (string) $args->slug === $slug ? $entry : $result;
+	};
+}
+
+/**
+ * Build the success result for an installed theme.
+ *
+ * @param string  $slug     Theme slug.
+ * @param array   $prepared Output of bt_mcp_themes_prepare_install().
+ * @param WP_Theme $theme   Installed theme read back from disk.
+ * @return array
+ */
+function bt_mcp_themes_install_result( $slug, $prepared, $theme ) {
+	$about = bt_mcp_themes_install_about( $slug, $prepared['found'], $prepared['parent']['parent'] );
+	$out   = array_merge(
+		array(
+			'dry_run'    => false,
+			'installed'  => true,
+			'verified'   => true,
+			'stylesheet' => (string) $theme->get_stylesheet(),
+			'active'     => get_stylesheet() === (string) $theme->get_stylesheet(),
+		),
+		$about,
+		array( 'undo' => 'WordPress has no theme delete tool: switch back with wp_switch_theme, then delete the unused theme in wp-admin.' )
+	);
+	$out['version'] = (string) $theme->get( 'Version' );
+	if ( $out['parent'] ) {
+		$out['parent']['installed'] = bt_mcp_themes_usable( (string) $out['parent']['slug'] );
+	}
+	return $out;
+}
+
+/**
+ * Switch to a freshly installed theme and keep the previous theme for undo.
+ *
+ * @param string $slug Theme slug.
+ * @param array  $out  Install result.
+ * @return array
+ */
+function bt_mcp_themes_activate_installed( $slug, $out ) {
+	$on            = bt_mcp_handle_wp_switch_theme( array( 'stylesheet' => $slug ) );
+	$out['active'] = get_stylesheet() === $slug;
+	if ( is_wp_error( $on ) ) {
+		$out['activation_error'] = $on->get_error_code() . ': ' . bt_mcp_plugins_safe_text( $on->get_error_message() );
+	} else {
+		$out['previous'] = $on['previous'];
+	}
+	return $out;
+}
+
+/**
+ * Install the theme (and its parent first, when needed) and read it back.
+ *
+ * @param array $prepared Output of bt_mcp_themes_prepare_install().
+ * @return array|WP_Error
+ */
+function bt_mcp_themes_finish_install( $prepared ) {
+	$slug = (string) $prepared['slug'];
+	$pin  = bt_mcp_themes_pin_parent( $prepared['parent'] );
+	if ( $pin ) {
+		add_filter( 'themes_api', $pin, 10, 3 );
+	}
+	try {
+		$done = bt_mcp_themes_run_install( $slug, (string) $prepared['found']['package'] );
+	} finally {
+		if ( $pin ) {
+			remove_filter( 'themes_api', $pin, 10 );
+		}
+	}
+	if ( is_wp_error( $done ) ) {
+		return $done;
+	}
+	$theme = wp_get_theme( $slug );
+	if ( ! $theme->exists() ) {
+		return new WP_Error( 'bt_mcp_install_failed', 'Installing "' . $slug . '" failed: the theme was not found after install.', array( 'status' => 500 ) );
+	}
+	$parent_slug = $prepared['parent']['parent'] ? (string) $prepared['parent']['parent']['slug'] : '';
+	if ( '' !== $parent_slug && ! bt_mcp_themes_usable( $parent_slug ) ) {
+		if ( function_exists( 'delete_theme' ) ) {
+			delete_theme( $slug );
+		}
+		return new WP_Error( 'bt_mcp_install_failed', 'Installing "' . $slug . '" failed: its parent theme "' . $parent_slug . '" could not be installed, so the child theme was removed.', array( 'status' => 500 ) );
+	}
+	$out = bt_mcp_themes_install_result( $slug, $prepared, $theme );
+	if ( ! empty( $prepared['activate'] ) ) {
+		$out = bt_mcp_themes_activate_installed( $slug, $out );
+	}
+	return $out;
+}
+
+/**
+ * wp_install_theme: install one theme from WordPress.org.
+ *
+ * @param array $args slug, activate, dry_run.
+ * @return array|WP_Error
+ */
+function bt_mcp_handle_wp_install_theme( $args ) {
+	$prepared = bt_mcp_themes_prepare_install( $args );
+	if ( is_wp_error( $prepared ) ) {
+		return $prepared;
+	}
+	if ( bt_mcp_plugins_is_preview( $args ) ) {
+		$about = bt_mcp_themes_install_about( $prepared['slug'], $prepared['found'], $prepared['parent']['parent'] );
+		return array_merge(
+			array(
+				'dry_run'        => true,
+				'installed'      => false,
+				'would_install'  => true,
+				'would_activate' => $prepared['activate'],
+			),
+			$about,
+			array( 'next_step' => 'Send dry_run false to install.' )
+		);
+	}
+	return bt_mcp_themes_finish_install( $prepared );
 }

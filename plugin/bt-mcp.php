@@ -2,7 +2,7 @@
 /**
  * Plugin Name:       Second Shift MCP
  * Plugin URI:        https://bradtrnavsky.com/
- * Description:       WordPress MCP server: 178 tools behind 3 wire tools on its own /wp-json/bt-mcp/mcp route. Application-Passwords-only auth, two-gate capability checks, audit logging.
+ * Description:       WordPress MCP server: 179 tools behind 3 wire tools on its own /wp-json/bt-mcp/mcp route. Application-Passwords-only auth, two-gate capability checks, audit logging.
  * Version:           1.0.2
  * Requires at least: 6.9
  * Requires PHP:      7.4

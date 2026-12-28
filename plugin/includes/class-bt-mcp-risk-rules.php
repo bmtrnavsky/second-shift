@@ -54,6 +54,7 @@ class BT_MCP_Risk {
 			'wp_update_rankmath_globals' => array( array( 'A5', 'A', 'every acting call' ) ),
 			'wp_install_plugin'       => array( array( 'I1', 'A', 'every acting call' ) ),
 			'wp_delete_plugin'        => array( array( 'I2', 'A', 'every acting call' ) ),
+			'wp_install_theme'        => array( array( 'I3', 'A', 'every acting call' ) ),
 			'wp_update_user'          => array( array( 'B1', 'B', 'password, email, or a role change touching a privileged role' ) ),
 			'wp_create_user'          => array( array( 'B2', 'B', 'the resolved role is privileged' ) ),
 			'wp_update_site_settings' => array( array( 'B3', 'B', 'admin_email in the payload' ) ),
@@ -245,6 +246,8 @@ class BT_MCP_Risk {
 				return self::park( 'I1', 'Installing a plugin adds new code to the site.' );
 			case 'wp_delete_plugin':
 				return self::park( 'I2', 'Deleting a plugin removes its files and can erase its data.' );
+			case 'wp_install_theme':
+				return self::park( 'I3', 'Installing a theme adds new code to the site.' );
 			case 'wp_restore_snapshot':
 				return self::park( 'A2', 'A snapshot restore rewrites the whole site.' );
 			case 'wp_update_author_social':

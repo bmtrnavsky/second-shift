@@ -8,11 +8,11 @@ Stable tag: 1.0.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/old-licenses/gpl-2.0.txt
 
-WordPress MCP server: 3 tools on the wire, 178 behind execute. App-password auth, capability gates, audit log.
+WordPress MCP server: 3 tools on the wire, 179 behind execute. App-password auth, capability gates, audit log.
 
 == Description ==
 
-Second Shift MCP exposes the full 178-tool catalog without dumping 178 tools on every connect. MCP clients see exactly three tools:
+Second Shift MCP exposes the full 179-tool catalog without dumping 179 tools on every connect. MCP clients see exactly three tools:
 
 * `bt-mcp/search-tools` — find tools by keyword/domain
 * `bt-mcp/get-tool-info` — full definition for one tool

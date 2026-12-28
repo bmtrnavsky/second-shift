@@ -52,12 +52,12 @@ function src( $file ) {
 function test_catalog() {
 	bt_mcp_snap_reset();
 	$c = bt_mcp_get_tool_catalog();
-	eq( count( $c ), 178, 'catalog is 178 tools' );
+	eq( count( $c ), 179, 'catalog is 179 tools' );
 	$dz = 0;
 	foreach ( $c as $def ) {
 		$dz += empty( $def['dangerous'] ) ? 0 : 1;
 	}
-	eq( $dz, 25, '25 dangerous tools' );
+	eq( $dz, 26, '26 dangerous tools' );
 	$map = BT_MCP_Registry::handler_map();
 	foreach ( array( 'wp_list_snapshots', 'wp_get_snapshot', 'wp_create_snapshot', 'wp_restore_snapshot' ) as $t ) {
 		eq( $c[ $t ]['domain'], 'backups', $t . ' domain backups' );

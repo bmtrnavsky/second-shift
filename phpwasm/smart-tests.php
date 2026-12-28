@@ -170,6 +170,8 @@ function test_rules() {
 	verdict( 'wp_install_plugin', array( 'slug' => 'good-forms' ), 'run', 'preview', 'I1 install preview runs' );
 	verdict( 'wp_delete_plugin', array( 'plugin' => 'hello-dolly/hello.php', 'dry_run' => false ), 'park', 'I2', 'I2 delete plugin parks' );
 	verdict( 'wp_delete_plugin', array( 'plugin' => 'hello-dolly/hello.php' ), 'run', 'preview', 'I2 delete plugin preview runs' );
+	verdict( 'wp_install_theme', array( 'slug' => 'fresh-theme', 'dry_run' => false ), 'park', 'I3', 'I3 install theme parks' );
+	verdict( 'wp_install_theme', array( 'slug' => 'fresh-theme' ), 'run', 'preview', 'I3 install theme preview runs' );
 	verdict( 'wp_delete_user', array( 'id' => 3 ), 'park', 'A1', 'A1 delete user without reassign parks' );
 	verdict( 'wp_restore_snapshot', array( 'nonce' => 'abc', 'dry_run' => false ), 'park', 'A2', 'A2 restore apply parks' );
 	verdict( 'wp_restore_snapshot', array( 'nonce' => 'abc', 'dry_run' => 'false' ), 'park', 'A2', 'A2 restore apply ("false" string) parks' );
@@ -418,10 +420,10 @@ function test_rules() {
 	foreach ( BT_MCP_Risk::rules() as $tool => $rows ) {
 		$rule = $rows[0][0];
 		ok( ! empty( $GLOBALS['seen'][ $rule ]['park'] ) || in_array( $rule, array( 'U8', 'U9', 'U13' ), true ), 'rule ' . $rule . ' has a park case' );
-		$neg = ! empty( $GLOBALS['seen'][ $rule ]['run'] ) || in_array( $rule, array( 'A1', 'A2', 'A3', 'A4', 'A5', 'I1', 'I2' ), true );
+		$neg = ! empty( $GLOBALS['seen'][ $rule ]['run'] ) || in_array( $rule, array( 'A1', 'A2', 'A3', 'A4', 'A5', 'I1', 'I2', 'I3' ), true );
 		ok( $neg, 'rule ' . $rule . ' has a run case' );
 	}
-	eq( count( BT_MCP_Risk::rules() ), 30, 'rules table has 30 tool rows' );
+	eq( count( BT_MCP_Risk::rules() ), 31, 'rules table has 31 tool rows' );
 	// classify() is pure: no option, table or audit write.
 	$o = $GLOBALS['options'];
 	$a = count( $GLOBALS['audit_rows'] );
@@ -502,6 +504,24 @@ function test_modes() {
 	ok( ! BT_MCP_Capabilities::needs_approval( 'wp_activate_snippet', array( 'id' => 310, 'dry_run' => false ) ), 'yolo runs a clean PHP snippet (L17)' );
 	ok( ! BT_MCP_Capabilities::needs_approval( 'wp_activate_snippet', array( 'id' => 311, 'dry_run' => false ) ), 'yolo still runs a clean CSS snippet' );
 	ok( ! BT_MCP_Capabilities::needs_approval( 'wp_activate_snippet', array( 'id' => 999, 'dry_run' => false ) ), 'yolo missing snippet: the handler refuses, no park' );
+
+	// Turning on an installed plugin: Safe waits, Smart and YOLO run.
+	foreach ( array( 'safe' => 'S0', 'smart' => false, 'yolo' => false ) as $mode => $want ) {
+		smart_reset();
+		set_mode( $mode );
+		$p = BT_MCP_Capabilities::parks( 'wp_activate_plugin', array( 'plugin' => 'hello-dolly/hello.php' ) );
+		eq( false === $p ? false : $p['rule'], $want, $mode . ': turning on an installed plugin verdict' );
+	}
+	smart_reset();
+	set_mode( 'safe' );
+	$waited = run( 'wp_activate_plugin', array( 'plugin' => 'hello-dolly/hello.php' ) );
+	ok( is_wp_error( $waited ) && 'S0' === ( $waited->get_error_data()['rule'] ?? '' ), 'Safe: turning on an installed plugin waits under S0' );
+	foreach ( array( 'smart', 'yolo' ) as $mode ) {
+		smart_reset();
+		set_mode( $mode );
+		$on = run( 'wp_activate_plugin', array( 'plugin' => 'hello-dolly/hello.php' ) );
+		ok( is_array( $on ) && true === $on['activated'] && is_plugin_active( 'hello-dolly/hello.php' ), $mode . ': turning on an installed plugin runs' );
+	}
 }
 
 /* ================================================================== */
@@ -839,12 +859,12 @@ function test_capture() {
 	sort( $catalog_keys );
 	sort( $map_keys );
 	eq( $map_keys, $catalog_keys, 'handler_map covers exactly the catalog tools' );
-	eq( count( $catalog ), 178, 'catalog is 178 tools' );
+	eq( count( $catalog ), 179, 'catalog is 179 tools' );
 	$dz = 0;
 	foreach ( $catalog as $def ) {
 		$dz += empty( $def['dangerous'] ) ? 0 : 1;
 	}
-	eq( $dz, 25, 'dangerous holds at 25' );
+	eq( $dz, 26, 'dangerous holds at 26' );
 	foreach ( array( 'wp_get_approval', 'wp_get_undo' ) as $t ) {
 		ok( empty( $catalog[ $t ]['dangerous'] ) && empty( $catalog[ $t ]['writes'] ), $t . ' is a read tool, not dangerous' );
 		eq( $catalog[ $t ]['cap'], 'read', $t . ' needs only read' );
@@ -1442,6 +1462,61 @@ function test_queue() {
 	eq( BT_MCP_Admin_Approvals::decide( 'reject', $ids[0] ), true, 'screen reject' );
 	eq( BT_MCP_Admin_Approvals::decide( 'approve', $ids[1] )['status'], 'executed', 'screen approve' );
 	eq( BT_MCP_Admin_Approvals::decide( 'sweep', '' ), array( 'pending' => 0 ), 'screen sweep' );
+
+	// One approval covers install + activate: the install parks once,
+	// and approving it turns the plugin on without a second waiting call.
+	smart_reset();
+	$GLOBALS['wporg']['good-forms'] = array(
+		'name' => 'Good Forms', 'slug' => 'good-forms', 'version' => '2.0',
+		'requires' => '6.0', 'requires_php' => '7.4', 'tested' => '7.2',
+		'active_installs' => 5000, 'last_updated' => '2026-12-01',
+		'download_link' => 'https://downloads.wordpress.org/plugin/good-forms.2.0.zip',
+	);
+	$p = run( 'wp_install_plugin', array( 'slug' => 'good-forms', 'activate' => true, 'dry_run' => false ) );
+	code( $p, 'bt_mcp_approval_pending', 'install with activate parks once' );
+	eq( count( pending_rows() ), 1, 'only the install call is waiting' );
+	$out = BT_MCP_Queue::approve( $p->get_error_data()['approval_id'] );
+	eq( $out['status'], 'executed', 'one approval executes the install' );
+	ok( is_plugin_active( 'good-forms/good-forms.php' ), 'install + activate ran with one approval' );
+	$waiting = array_filter( pending_rows(), static function ( $row ) { return 'pending' === $row['status']; } );
+	eq( count( $waiting ), 0, 'no second approval row for activation' );
+	eq( count( pending_rows() ), 1, 'only the install row exists' );
+
+	// Theme install through the registry: a child theme, its parent, the
+	// registry-issued undo_id, and that row's hint switching back.
+	smart_reset();
+	$GLOBALS['themes'] = array(
+		'blocksy' => array( 'exists' => true, 'name' => 'Blocksy', 'version' => '2.0.9', 'template' => 'blocksy' ),
+	);
+	$GLOBALS['wporg_themes'] = array(
+		'parent-theme' => array(
+			'name' => 'Parent Theme', 'slug' => 'parent-theme', 'version' => '2.0',
+			'active_installs' => 100, 'last_updated' => '2026-12-01', 'requires' => '6.0', 'requires_php' => '7.4',
+			'download_link' => 'https://downloads.wordpress.org/theme/parent-theme.2.0.zip',
+		),
+		'child-theme' => array(
+			'name' => 'Child Theme', 'slug' => 'child-theme', 'version' => '1.0',
+			'active_installs' => 10, 'last_updated' => '2026-12-01', 'requires' => '6.0', 'requires_php' => '7.4',
+			'template' => 'parent-theme', 'parent' => array( 'slug' => 'parent-theme' ),
+			'download_link' => 'https://downloads.wordpress.org/theme/child-theme.1.0.zip',
+		),
+	);
+	update_option( 'stylesheet', 'blocksy' );
+	update_option( 'template', 'blocksy' );
+	set_mode( 'yolo' );
+	$r = BT_MCP_Registry::execute_tool( array( 'name' => 'wp_install_theme', 'arguments' => array( 'slug' => 'child-theme', 'activate' => true, 'dry_run' => false ) ) );
+	ok( is_array( $r ) && true === $r['installed'] && true === $r['active'], 'theme install via registry: child installed and active' );
+	ok( ! empty( $r['undo_id'] ), 'theme install via registry: undo_id returned for the switch' );
+	eq( get_stylesheet(), 'child-theme', 'theme install via registry: active theme is the child' );
+	eq( get_template(), 'parent-theme', 'theme install via registry: parent theme is installed' );
+	$row = ! empty( $r['undo_id'] ) ? BT_MCP_Undo::row( (int) $r['undo_id'] ) : null;
+	$hint = $row ? json_decode( (string) $row['restore_hint'], true ) : null;
+	ok( is_array( $hint ) && 'wp_switch_theme' === ( $hint['tool'] ?? '' ) && 'blocksy' === ( $hint['args']['stylesheet'] ?? '' ), 'theme install via registry: undo row points back to the old theme' );
+	if ( is_array( $hint ) && isset( $hint['args'] ) ) {
+		$back = run( $hint['tool'], $hint['args'] );
+		ok( is_array( $back ) && 'blocksy' === get_stylesheet(), 'theme install via registry: replaying the undo hint returns to the old theme' );
+	}
+	ok( count( array_filter( $GLOBALS['themes_api_calls'], static function ( $s ) { return 'parent-theme' === $s; } ) ) >= 1, 'theme install via registry: parent link checked' );
 }
 
 /* ================================================================== */

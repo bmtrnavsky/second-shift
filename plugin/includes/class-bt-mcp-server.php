@@ -4,7 +4,7 @@
  *
  * The adapter owns transport/session/wire; we own three abilities and pass
  * exactly those three to create_server on our own route,
- * /wp-json/bt-mcp/mcp. The 178-tool catalog NEVER hits the wire.
+ * /wp-json/bt-mcp/mcp. The 179-tool catalog NEVER hits the wire.
  *
  * Exposure (Opus M-2 / A-1, A-2): the server is created on
  * `mcp_adapter_init` (the adapter refuses servers created anywhere else),
@@ -202,7 +202,7 @@ class BT_MCP_Server {
 			'bt-mcp/search-tools',
 			array(
 				'label'               => 'Search Second Shift MCP tools',
-				'description'         => 'Search the 178-tool catalog by keyword and/or domain. Dangerous tools are hidden unless include_dangerous is true. A keyword search also returns matching WordPress Abilities from any plugin (abilities: name, via wp_run_ability, risk).',
+				'description'         => 'Search the 179-tool catalog by keyword and/or domain. Dangerous tools are hidden unless include_dangerous is true. A keyword search also returns matching WordPress Abilities from any plugin (abilities: name, via wp_run_ability, risk).',
 				'input_schema'        => array(
 					'type'       => 'object',
 					'properties' => array(
@@ -302,7 +302,7 @@ class BT_MCP_Server {
 			self::ROUTE_NAMESPACE,
 			self::ROUTE,
 			'Second Shift MCP',
-			'Second Shift on-demand MCP toolset (3 meta tools; 178-tool catalog behind execute).',
+			'Second Shift on-demand MCP toolset (3 meta tools; 179-tool catalog behind execute).',
 			BT_MCP_VERSION,
 			array( 'WP\\MCP\\Transport\\HttpTransport' ),
 			'WP\\MCP\\Infrastructure\\ErrorHandling\\ErrorLogMcpErrorHandler',

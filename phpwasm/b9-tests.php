@@ -55,7 +55,7 @@ function audit_count() {
 function test_dispatch_gates() {
 	bt_mcp_test_reset();
 	$catalog = bt_mcp_get_tool_catalog();
-	eq( count( $catalog ), 178, 'catalog is 178 rows' );	ok( ! empty( $catalog['wp_delete_user']['dangerous'] ), 'wp_delete_user is flagged dangerous' );
+	eq( count( $catalog ), 179, 'catalog is 179 rows' );	ok( ! empty( $catalog['wp_delete_user']['dangerous'] ), 'wp_delete_user is flagged dangerous' );
 	eq( $catalog['wp_get_plugin_settings']['source'], 'royal', 'plugin settings is a Royal base (D-7)' );
 	eq( $catalog['wp_update_permalink_structure']['source'], 'royal', 'permalink update is a Royal base (D-7)' );
 

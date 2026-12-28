@@ -39,6 +39,8 @@ const TOOL_SOURCES = [
   'class-bt-mcp-precise-edit.php',
   'class-bt-mcp-handlers-smart.php',
   'class-bt-mcp-handlers-blocksy-spectra.php', // capture coverage needs bt_mcp_capture_blocksy_extension
+  'class-bt-mcp-handlers-appearance.php',
+  'class-bt-mcp-handlers-appearance-themes.php',
 ];
 
 const CORE_SOURCES = [

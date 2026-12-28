@@ -1080,6 +1080,19 @@ function bt_mcp_capture_template( $args ) {
 }
 
 /**
+ * Active theme state when an install also switches the theme, else null.
+ *
+ * @param array $args Args.
+ * @return array|null
+ */
+function bt_mcp_capture_theme_install( $args ) {
+	if ( empty( $args['activate'] ) || ! BT_MCP_Risk::truthy( $args['activate'] ) ) {
+		return null;
+	}
+	return bt_mcp_capture_theme_state( array(), 'wp_switch_theme' );
+}
+
+/**
  * Active theme pair, and the target theme's version for updates.
  *
  * @param array  $args Args.

@@ -40,18 +40,20 @@ function bt_mcp_plugins_is_preview( $args ) {
 }
 
 /**
- * Validate a WordPress.org plugin slug.
+ * Validate a WordPress.org plugin or theme slug.
  *
- * @param array $args Arguments.
+ * @param array  $args Arguments.
+ * @param string $kind plugin or theme.
  * @return string|WP_Error
  */
-function bt_mcp_plugins_slug_arg( $args ) {
-	$slug = isset( $args['slug'] ) && is_string( $args['slug'] ) ? trim( $args['slug'] ) : '';
+function bt_mcp_plugins_slug_arg( $args, $kind = 'plugin' ) {
+	$label = 'theme' === $kind ? 'theme' : 'plugin';
+	$slug  = isset( $args['slug'] ) && is_string( $args['slug'] ) ? trim( $args['slug'] ) : '';
 	if ( '' === $slug ) {
-		return new WP_Error( 'bt_mcp_missing_args', 'slug is required: the last part of the plugin\'s WordPress.org address, e.g. contact-form-7.', array( 'status' => 400 ) );
+		return new WP_Error( 'bt_mcp_missing_args', 'slug is required: the last part of the ' . $label . '\'s WordPress.org address, e.g. ' . ( 'theme' === $label ? 'hello-elementor' : 'contact-form-7' ) . '.', array( 'status' => 400 ) );
 	}
 	if ( strlen( $slug ) > 200 || ! preg_match( '/^[a-z0-9]+(?:-+[a-z0-9]+)*$/', $slug ) ) {
-		return new WP_Error( 'bt_mcp_bad_slug', 'slug must be a WordPress.org plugin slug (lowercase letters, digits and dashes). URLs, zip files and paths are not accepted.', array( 'status' => 400 ) );
+		return new WP_Error( 'bt_mcp_bad_slug', 'slug must be a WordPress.org ' . $label . ' slug (lowercase letters, digits and dashes). URLs, zip files and paths are not accepted.', array( 'status' => 400 ) );
 	}
 	return $slug;
 }
@@ -75,37 +77,98 @@ function bt_mcp_plugins_file_for_slug( $slug ) {
 /**
  * Whether a download link is a WordPress.org package.
  *
- * @param mixed $url Link.
+ * @param mixed  $url  Link.
+ * @param string $kind plugin or theme.
  * @return bool
  */
-function bt_mcp_plugins_wporg_package( $url ) {
+function bt_mcp_plugins_wporg_package( $url, $kind = 'plugin' ) {
 	if ( ! is_string( $url ) || '' === $url ) {
 		return false;
 	}
 	$parts = wp_parse_url( $url );
+	$type  = 'theme' === $kind ? 'theme' : 'plugin';
 	return is_array( $parts )
 		&& isset( $parts['scheme'], $parts['host'], $parts['path'] )
 		&& 'https' === strtolower( $parts['scheme'] )
 		&& 'downloads.wordpress.org' === strtolower( $parts['host'] )
 		&& ! isset( $parts['user'] ) && ! isset( $parts['pass'] ) && ! isset( $parts['port'] )
-		&& 1 === preg_match( '#^/plugin/[A-Za-z0-9._-]+\.zip$#', $parts['path'] );
+		&& 1 === preg_match( '#^/' . $type . '/[A-Za-z0-9._-]+\.zip$#', $parts['path'] );
 }
 
 /**
  * File changes allowed, with direct filesystem access.
  *
  * @param string $context wp_is_file_mod_allowed() context.
+ * @param string $dir     Target directory (defaults to the plugins folder).
  * @return true|WP_Error
  */
-function bt_mcp_plugins_files_writable( $context ) {
+function bt_mcp_plugins_files_writable( $context, $dir = '' ) {
 	if ( function_exists( 'wp_is_file_mod_allowed' ) && ! wp_is_file_mod_allowed( $context ) ) {
 		return new WP_Error( 'bt_mcp_file_mods_disabled', 'File modifications are disabled on this site (DISALLOW_FILE_MODS). Nothing was changed.', array( 'status' => 403 ) );
 	}
 	if ( file_exists( ABSPATH . 'wp-admin/includes/file.php' ) ) {
 		require_once ABSPATH . 'wp-admin/includes/file.php';
 	}
-	if ( function_exists( 'get_filesystem_method' ) && 'direct' !== get_filesystem_method( array(), WP_PLUGIN_DIR ) ) {
-		return new WP_Error( 'bt_mcp_filesystem_unavailable', 'WordPress has no direct access to the plugins folder, so this needs credentials the tool cannot supply. Use wp-admin instead. Nothing was changed.', array( 'status' => 409 ) );
+	$plugins = defined( 'WP_PLUGIN_DIR' ) ? WP_PLUGIN_DIR : ( defined( 'WP_CONTENT_DIR' ) ? WP_CONTENT_DIR . '/plugins' : ABSPATH . 'wp-content/plugins' );
+	if ( '' === $dir ) {
+		$dir = $plugins;
+	}
+	$what = $plugins === $dir ? 'plugins' : 'themes';
+	if ( function_exists( 'get_filesystem_method' ) && 'direct' !== get_filesystem_method( array(), $dir ) ) {
+		return new WP_Error( 'bt_mcp_filesystem_unavailable', 'WordPress has no direct access to the ' . $what . ' folder, so this needs credentials the tool cannot supply. Use wp-admin instead. Nothing was changed.', array( 'status' => 409 ) );
+	}
+	return true;
+}
+
+/**
+ * Run one package install through a core upgrader class.
+ *
+ * @param string $class   Upgrader class name (Plugin_Upgrader or Theme_Upgrader).
+ * @param string $package Package URL.
+ * @return array { result: mixed, skin_err: mixed }
+ */
+function bt_mcp_plugins_run_installer( $class, $package ) {
+	$skin     = new WP_Ajax_Upgrader_Skin();
+	$upgrader = new $class( $skin );
+	$result   = $upgrader->install( $package );
+	return array(
+		'result'   => $result,
+		'skin_err' => method_exists( $skin, 'get_errors' ) ? $skin->get_errors() : null,
+	);
+}
+
+/**
+ * Readable failure reason from an upgrader result and its skin errors.
+ *
+ * @param mixed    $result   Upgrader install()/bulk_upgrade() result.
+ * @param WP_Error $skin_err Skin errors (may be null).
+ * @return string
+ */
+function bt_mcp_plugins_upgrader_why( $result, $skin_err ) {
+	if ( is_wp_error( $result ) ) {
+		return $result->get_error_message();
+	}
+	if ( is_wp_error( $skin_err ) && $skin_err->get_error_code() ) {
+		return $skin_err->get_error_message();
+	}
+	return 'WordPress did not report a reason.';
+}
+
+/**
+ * Refuse a package that needs a newer WordPress or PHP than this site.
+ *
+ * @param string $slug      Package slug.
+ * @param string $needs_wp  Required WordPress version ('' when none).
+ * @param string $needs_php Required PHP version ('' when none).
+ * @return true|WP_Error
+ */
+function bt_mcp_plugins_versions_ok( $slug, $needs_wp, $needs_php ) {
+	$wp = isset( $GLOBALS['wp_version'] ) ? (string) $GLOBALS['wp_version'] : '';
+	if ( '' !== $needs_wp && '' !== $wp && version_compare( $wp, $needs_wp, '<' ) ) {
+		return new WP_Error( 'bt_mcp_incompatible', '"' . $slug . '" needs WordPress ' . $needs_wp . '; this site runs ' . $wp . '. Nothing was installed.', array( 'status' => 409 ) );
+	}
+	if ( '' !== $needs_php && version_compare( PHP_VERSION, $needs_php, '<' ) ) {
+		return new WP_Error( 'bt_mcp_incompatible', '"' . $slug . '" needs PHP ' . $needs_php . '; this site runs ' . PHP_VERSION . '. Nothing was installed.', array( 'status' => 409 ) );
 	}
 	return true;
 }
@@ -175,12 +238,9 @@ function bt_mcp_handle_wp_install_plugin( $args ) {
 	}
 	$needs_wp  = isset( $info->requires ) && is_scalar( $info->requires ) ? (string) $info->requires : '';
 	$needs_php = isset( $info->requires_php ) && is_scalar( $info->requires_php ) ? (string) $info->requires_php : '';
-	$wp        = isset( $GLOBALS['wp_version'] ) ? (string) $GLOBALS['wp_version'] : '';
-	if ( '' !== $needs_wp && '' !== $wp && version_compare( $wp, $needs_wp, '<' ) ) {
-		return new WP_Error( 'bt_mcp_incompatible', '"' . $slug . '" needs WordPress ' . $needs_wp . '; this site runs ' . $wp . '. Nothing was installed.', array( 'status' => 409 ) );
-	}
-	if ( '' !== $needs_php && version_compare( PHP_VERSION, $needs_php, '<' ) ) {
-		return new WP_Error( 'bt_mcp_incompatible', '"' . $slug . '" needs PHP ' . $needs_php . '; this site runs ' . PHP_VERSION . '. Nothing was installed.', array( 'status' => 409 ) );
+	$versions  = bt_mcp_plugins_versions_ok( $slug, $needs_wp, $needs_php );
+	if ( is_wp_error( $versions ) ) {
+		return $versions;
 	}
 	$about = array(
 		'slug'             => $slug,
@@ -205,16 +265,15 @@ function bt_mcp_handle_wp_install_plugin( $args ) {
 		);
 	}
 
-	$skin     = new WP_Ajax_Upgrader_Skin();
-	$upgrader = new Plugin_Upgrader( $skin );
-	$result   = $upgrader->install( $package );
-	$skin_err = method_exists( $skin, 'get_errors' ) ? $skin->get_errors() : null;
+	$ran      = bt_mcp_plugins_run_installer( 'Plugin_Upgrader', $package );
+	$result   = $ran['result'];
+	$skin_err = $ran['skin_err'];
 	if ( function_exists( 'wp_clean_plugins_cache' ) ) {
 		wp_clean_plugins_cache();
 	}
 	$file = bt_mcp_plugins_file_for_slug( $slug );
 	if ( true !== $result || '' === $file ) {
-		$why = is_wp_error( $result ) ? $result->get_error_message() : ( is_wp_error( $skin_err ) && $skin_err->get_error_code() ? $skin_err->get_error_message() : 'WordPress did not report a reason.' );
+		$why = bt_mcp_plugins_upgrader_why( $result, $skin_err );
 		return new WP_Error( 'bt_mcp_install_failed', 'Installing "' . $slug . '" failed: ' . bt_mcp_plugins_safe_text( $why ), array( 'status' => 500, 'plugin' => '' === $file ? null : $file ) );
 	}
 	$header = bt_mcp_plugins_header( $file );

@@ -2,6 +2,10 @@
 
 ## 1.1.0 — in progress
 
+- New tool (catalog 178 -> 179): `wp_install_theme` installs one theme from
+  WordPress.org by slug, previews by default, checks a child theme's parent
+  download link, and parks in Safe and Smart (rule I3). `activate: true`
+  records the previous theme first and returns an undo id for the switch.
 - New tools (2, catalog 176 -> 178): `wp_install_plugin` installs from
   WordPress.org by slug only, and `wp_delete_plugin` deletes an inactive
   plugin. Both preview by default, ask the owner in Safe and Smart, and run in

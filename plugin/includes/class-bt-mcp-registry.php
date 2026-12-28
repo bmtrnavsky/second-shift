@@ -1,6 +1,6 @@
 <?php
 /**
- * BT-MCP registry: on-demand exposure of the 178-tool catalog.
+ * BT-MCP registry: on-demand exposure of the 179-tool catalog.
  *
  * Only THREE abilities ever hit the wire:
  *   bt-mcp/search-tools  — keyword/domain search over the catalog (read cap)
@@ -352,6 +352,7 @@ class BT_MCP_Registry {
 			'wp_list_themes'      => 'class-bt-mcp-handlers-appearance-themes.php',
 			'wp_switch_theme'     => 'class-bt-mcp-handlers-appearance-themes.php',
 			'wp_update_theme'     => 'class-bt-mcp-handlers-appearance-themes.php',
+			'wp_install_theme'    => 'class-bt-mcp-handlers-appearance-themes.php',
 			// Templates + global styles (5, 2 dangerous).
 			'wp_get_template'     => 'class-bt-mcp-handlers-appearance-templates.php',
 			'wp_list_templates'   => 'class-bt-mcp-handlers-appearance-templates.php',

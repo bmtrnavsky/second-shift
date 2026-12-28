@@ -16,6 +16,11 @@ const SOURCES = [
   '../bt-mcp-redact.php', // shared secret-key test, always loaded by bt-mcp.php
   'class-bt-mcp-handlers-system-base.php',
   'class-bt-mcp-handlers-snapshots.php',
+  'class-bt-mcp-handlers-plugins.php',
+  'class-bt-mcp-handlers-plugins-write.php',
+  'class-bt-mcp-handlers-plugins-install.php',
+  '../class-bt-mcp-risk-rules.php',
+  '../bt-mcp-tool-catalog.php',
   'class-bt-mcp-handlers-appearance.php',
   'class-bt-mcp-handlers-appearance-css.php',
   'class-bt-mcp-handlers-appearance-themes.php',
@@ -37,8 +42,7 @@ function walk(dir, out = []) {
 }
 
 const stripOpen = (src) => src.replace(/^<\?php\s*/, '');
-const stripRequire = (src) =>
-  src.replace(/^\s*require_once __DIR__ \. '\/class-bt-mcp-handlers-(appearance(-(css|themes|templates|menus|menu-items|menu-order|widgets))?|snapshots|system-base)\.php';\s*$/gm, '');
+const stripRequire = (src) => src.replace(/^\s*require_once __DIR__ \. '[^']+';\s*$/gm, '');
 
 (async () => {
   let procId = 107;
@@ -75,7 +79,7 @@ const stripRequire = (src) =>
   ).join('\n');
 
   const footer =
-    "\n$groups = array('test_theme_mods','test_custom_css','test_themes','test_templates_styles','test_menus','test_menu_items','test_menu_order','test_widgets');\n" +
+    "\n$groups = array('test_theme_mods','test_custom_css','test_themes','test_theme_install','test_templates_styles','test_menus','test_menu_items','test_menu_order','test_widgets');\n" +
     "foreach ($groups as $t) {\n" +
     "  $p0 = $GLOBALS['passes']; $f0 = $GLOBALS['fails'];\n" +
     "  try { $t(); } catch (Throwable $e) { echo 'FAIL ' . $t . ' threw ' . $e->getMessage() . ' @' . $e->getFile() . ':' . $e->getLine() . \"\\n\"; $GLOBALS['fails']++; }\n" +

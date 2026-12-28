@@ -91,6 +91,9 @@ class WP_Theme {
 	public function errors() {
 		return ! empty( $this->data['broken'] ) ? new WP_Error( 'theme_broken', 'Broken theme: style.css is missing.' ) : false;
 	}
+	public function display( $header ) {
+		return $this->get( $header );
+	}
 	public function is_allowed() {
 		return ! isset( $this->data['allowed'] ) || $this->data['allowed'];
 	}
@@ -188,7 +191,7 @@ $GLOBALS['gate_deny']      = array();
 $GLOBALS['gate_calls']     = array();
 $GLOBALS['user_id']        = 1;
 $GLOBALS['admin_id']       = 1;
-$GLOBALS['dangerous']      = array( 'wp_switch_theme', 'wp_update_theme', 'wp_update_custom_css', 'wp_update_template', 'wp_update_global_styles' );
+$GLOBALS['dangerous']      = array( 'wp_switch_theme', 'wp_update_theme', 'wp_install_theme', 'wp_update_custom_css', 'wp_update_template', 'wp_update_global_styles' );
 $GLOBALS['active']         = 'blocksy';
 $GLOBALS['themes']         = array();
 $GLOBALS['css']            = array();
@@ -204,6 +207,13 @@ $GLOBALS['gs']             = array( 'id' => 0, 'settings' => array(), 'styles' =
 $GLOBALS['templates']      = array();
 $GLOBALS['posts']          = array();
 $GLOBALS['update_themes']  = null;
+$GLOBALS['wporg_themes']   = array();
+$GLOBALS['theme_install_calls'] = array();
+$GLOBALS['theme_install_fails'] = false;
+$GLOBALS['theme_install_noop']  = false;
+$GLOBALS['theme_install_fail_slug'] = '';
+$GLOBALS['themes_api_calls'] = array();
+$GLOBALS['themes_api_second'] = array();
 $GLOBALS['file_mods']      = true;
 $GLOBALS['fs_method']      = 'direct';
 $GLOBALS['upgrade_mode']   = 'ok';
@@ -289,10 +299,30 @@ function validate_file( $file, $allowed = array() ) {
 	}
 	return 0;
 }
-function apply_filters( $tag, $value ) {
+function apply_filters( $tag, $value, ...$rest ) {
+	$list = isset( $GLOBALS['bt_mcp_filters'][ $tag ] ) ? $GLOBALS['bt_mcp_filters'][ $tag ] : array();
+	usort( $list, static function ( $a, $b ) { return $a[1] <=> $b[1]; } );
+	foreach ( $list as $f ) {
+		$args = array_slice( array_merge( array( $value ), $rest ), 0, max( 1, (int) $f[2] ) );
+		$value = call_user_func_array( $f[0], $args );
+	}
 	return $value;
 }
-function add_filter() {}
+function add_filter( $tag, $callback, $priority = 10, $args = 1 ) {
+	$GLOBALS['bt_mcp_filters'][ $tag ][] = array( $callback, $priority, $args );
+	return true;
+}
+function remove_filter( $tag, $callback, $priority = 10 ) {
+	if ( empty( $GLOBALS['bt_mcp_filters'][ $tag ] ) ) {
+		return false;
+	}
+	foreach ( $GLOBALS['bt_mcp_filters'][ $tag ] as $i => $f ) {
+		if ( $f[0] === $callback && (int) $f[1] === (int) $priority ) {
+			unset( $GLOBALS['bt_mcp_filters'][ $tag ][ $i ] );
+		}
+	}
+	return true;
+}
 function add_action() {}
 function remove_action() {}
 function do_action() {}
@@ -371,11 +401,57 @@ function wp_get_themes( $args = array() ) {
 function switch_theme( $stylesheet ) {
 	if ( ! $GLOBALS['switch_noop'] ) {
 		$GLOBALS['active'] = $stylesheet;
+		$data = isset( $GLOBALS['themes'][ $stylesheet ] ) ? $GLOBALS['themes'][ $stylesheet ] : array();
+		$tpl  = isset( $data['template'] ) && '' !== $data['template'] ? $data['template'] : $stylesheet;
+		update_option( 'stylesheet', $stylesheet );
+		update_option( 'template', $tpl );
 	}
 }
 function wp_clean_themes_cache() {}
+function delete_theme( $stylesheet, $redirect = '' ) {
+	unset( $GLOBALS['themes'][ $stylesheet ] );
+	return true;
+}
 function get_theme_root( $stylesheet = null ) {
 	return '/tmp/wp-content/themes';
+}
+function themes_api( $action, $args = array() ) {
+	$args   = (array) $args;
+	$slug   = isset( $args['slug'] ) ? (string) $args['slug'] : '';
+	$fields = isset( $args['fields'] ) && is_array( $args['fields'] ) ? $args['fields'] : array();
+	$pinned = apply_filters( 'themes_api', false, $action, (object) $args );
+	if ( $pinned ) {
+		if ( '' !== $slug ) {
+			$GLOBALS['themes_api_calls'][] = $slug;
+		}
+		return (object) $pinned;
+	}
+	if ( '' !== $slug ) {
+		$GLOBALS['themes_api_calls'][] = $slug;
+	}
+	if ( ! isset( $GLOBALS['wporg_themes'][ $slug ] ) ) {
+		return new WP_Error( 'themes_api_failed', 'Theme not found.' );
+	}
+	$seen = 0;
+	foreach ( $GLOBALS['themes_api_calls'] as $called ) {
+		$seen += ( $called === $slug ) ? 1 : 0;
+	}
+	if ( $seen > 1 && isset( $GLOBALS['themes_api_second'][ $slug ] ) ) {
+		return (object) $GLOBALS['themes_api_second'][ $slug ];
+	}
+	$data = $GLOBALS['wporg_themes'][ $slug ];
+	$out  = array();
+	foreach ( array( 'name', 'slug', 'version', 'download_link' ) as $key ) {
+		if ( array_key_exists( $key, $data ) ) {
+			$out[ $key ] = $data[ $key ];
+		}
+	}
+	foreach ( array( 'active_installs', 'last_updated', 'template', 'parent', 'requires', 'requires_php' ) as $key ) {
+		if ( ! empty( $fields[ $key ] ) && array_key_exists( $key, $data ) ) {
+			$out[ $key ] = $data[ $key ];
+		}
+	}
+	return (object) $out;
 }
 function validate_theme_requirements( $stylesheet ) {
 	if ( in_array( $stylesheet, $GLOBALS['requirements_fail'], true ) ) {
@@ -425,6 +501,57 @@ class Theme_Upgrader {
 	public $skin;
 	public function __construct( $skin ) {
 		$this->skin = $skin;
+	}
+	public function install( $package, $args = array() ) {
+		$GLOBALS['theme_install_calls'][] = $package;
+		$file = basename( (string) $package );
+		$slug = preg_replace( '/\.zip$/', '', $file );
+		$slug = preg_replace( '/\.[0-9]+(\.[0-9]+)*$/', '', (string) $slug );
+		if ( ! empty( $GLOBALS['theme_install_fails'] ) || ( ! empty( $GLOBALS['theme_install_fail_slug'] ) && $GLOBALS['theme_install_fail_slug'] === $slug ) ) {
+			return new WP_Error( 'download_failed', 'Download failed from https://downloads.wordpress.org/theme/x.zip?key=SECRET' );
+		}
+		if ( ! empty( $GLOBALS['theme_install_noop'] ) ) {
+			return true;
+		}
+		$info = isset( $GLOBALS['wporg_themes'][ $slug ] ) ? $GLOBALS['wporg_themes'][ $slug ] : array();
+		$tpl  = isset( $info['template'] ) ? (string) $info['template'] : $slug;
+		$GLOBALS['themes'][ $slug ] = array(
+			'exists'      => true,
+			'name'        => isset( $info['name'] ) ? $info['name'] : 'Installed ' . $slug,
+			'version'     => isset( $info['version'] ) ? $info['version'] : '1.0',
+			'template'    => $tpl,
+			'parent'      => ( '' !== $tpl && $tpl !== $slug ) ? $tpl : '',
+			'author'      => '',
+			'description' => '',
+		);
+		if ( '' !== $tpl && $tpl !== $slug && empty( $GLOBALS['themes'][ $tpl ]['exists'] ) ) {
+			// Core fetches the parent after placing the child, through themes_api.
+			$p = themes_api(
+				'theme_information',
+				array(
+					'slug'   => $tpl,
+					'fields' => array( 'sections' => false, 'tags' => false ),
+				)
+			);
+			if ( is_wp_error( $p ) || empty( $p->download_link ) ) {
+				$this->skin->error( new WP_Error( 'parent_theme_not_found', 'The parent theme could not be found: ' . $tpl ) );
+				return true;
+			}
+			$GLOBALS['theme_install_calls'][] = $p->download_link;
+			if ( ! empty( $GLOBALS['theme_install_fail_slug'] ) && $GLOBALS['theme_install_fail_slug'] === $tpl ) {
+				$this->skin->error( new WP_Error( 'download_failed', 'Download failed from https://downloads.wordpress.org/theme/x.zip?key=SECRET' ) );
+				return true;
+			}
+			$GLOBALS['themes'][ $tpl ] = array(
+				'exists'      => true,
+				'name'        => isset( $p->name ) ? $p->name : $tpl,
+				'version'     => isset( $p->version ) ? $p->version : '',
+				'template'    => $tpl,
+				'author'      => '',
+				'description' => '',
+			);
+		}
+		return true;
 	}
 	public function bulk_upgrade( $themes ) {
 		$slug = $themes[0];

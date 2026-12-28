@@ -67,6 +67,16 @@ function apply_filters( $tag, $value, ...$rest ) {
 	if ( isset( $GLOBALS['filters'][ $tag ] ) && is_callable( $GLOBALS['filters'][ $tag ] ) ) {
 		return call_user_func( $GLOBALS['filters'][ $tag ], $value, ...$rest );
 	}
+	// Card 2 runner: a real callback stack (multiple priorities, removal).
+	if ( ! empty( $GLOBALS['stub_filter_hooks'] ) && function_exists( 'bt_mcp_stub_apply_filters' ) ) {
+		return bt_mcp_stub_apply_filters( $tag, $value, $rest );
+	}
+	$list = isset( $GLOBALS['bt_mcp_filters'][ $tag ] ) ? $GLOBALS['bt_mcp_filters'][ $tag ] : array();
+	usort( $list, static function ( $a, $b ) { return $a[1] <=> $b[1]; } );
+	foreach ( $list as $f ) {
+		$args  = array_slice( array_merge( array( $value ), $rest ), 0, max( 1, (int) $f[2] ) );
+		$value = call_user_func_array( $f[0], $args );
+	}
 	return $value;
 }
 
@@ -86,10 +96,25 @@ function add_action( $tag, $callback, $priority = 10, $args = 1 ) {
 }
 
 function add_filter( $tag, $callback, $priority = 10, $args = 1 ) {
+	if ( ! empty( $GLOBALS['stub_filter_hooks'] ) && function_exists( 'bt_mcp_stub_add_filter' ) ) {
+		return bt_mcp_stub_add_filter( $tag, $callback, $priority, $args );
+	}
+	$GLOBALS['bt_mcp_filters'][ $tag ][] = array( $callback, $priority, $args );
 	return true;
 }
 
 function remove_filter( $tag, $callback, $priority = 10 ) {
+	if ( ! empty( $GLOBALS['stub_filter_hooks'] ) && function_exists( 'bt_mcp_stub_remove_filter' ) ) {
+		return bt_mcp_stub_remove_filter( $tag, $callback, $priority );
+	}
+	if ( empty( $GLOBALS['bt_mcp_filters'][ $tag ] ) ) {
+		return false;
+	}
+	foreach ( $GLOBALS['bt_mcp_filters'][ $tag ] as $i => $f ) {
+		if ( $f[0] === $callback && (int) $f[1] === (int) $priority ) {
+			unset( $GLOBALS['bt_mcp_filters'][ $tag ][ $i ] );
+		}
+	}
 	return true;
 }
 
@@ -119,6 +144,8 @@ function bt_mcp_test_reset() {
 		'activate_plugins'  => true,
 		'update_plugins'    => true,
 		'install_plugins'   => true,
+		'install_themes'    => true,
+		'switch_themes'     => true,
 		'edit_theme_options' => true,
 		'manage_categories' => true,
 		'unfiltered_html'   => true,
@@ -160,6 +187,15 @@ function bt_mcp_test_reset() {
 		'woocommerce/woocommerce.php' => array( 'Name' => 'WooCommerce', 'Version' => '9.1.0', 'RequiresPlugins' => '' ),
 	);
 	$GLOBALS['active_plugins'] = array( 'akismet/akismet.php' );
+	$GLOBALS['themes']         = array();
+	$GLOBALS['wporg_themes']   = array();
+	$GLOBALS['theme_install_calls'] = array();
+	$GLOBALS['theme_install_fails'] = false;
+	$GLOBALS['theme_install_noop']  = false;
+	$GLOBALS['theme_install_fail_slug'] = '';
+	$GLOBALS['themes_api_calls'] = array();
+	$GLOBALS['themes_api_second'] = array();
+	$GLOBALS['bt_mcp_filters'] = array();
 
 	$GLOBALS['options']['permalink_structure'] = '/%postname%/';
 	$GLOBALS['options']['blogname']            = 'Test Site';
@@ -965,6 +1001,28 @@ class BT_MCP_Test_WPDB {
 		if ( preg_match( '/^SELECT MAX\(id\) FROM wp_bt_mcp_audit$/', trim( $sql ) ) ) {
 			return count( $GLOBALS['audit_rows'] );
 		}
+		if ( preg_match( '/^SELECT COUNT\(\*\) FROM wp_bt_mcp_audit(.*)$/s', trim( $sql ), $am ) ) {
+			$where = $am[1];
+			$n     = 0;
+			foreach ( $GLOBALS['audit_rows'] as $row ) {
+				$hit = true;
+				foreach ( array( 'tool_name', 'result', 'detail' ) as $col ) {
+					if ( preg_match( "/" . $col . " = '([^']*)'/", $where, $c ) ) {
+						$want = stripslashes( $c[1] );
+						$have = isset( $row[ $col ] ) ? (string) $row[ $col ] : '';
+						$hit  = $hit && $want === $have;
+					}
+				}
+				if ( preg_match( "/logged_at >= '([^']*)'/", $where, $c ) ) {
+					$have = isset( $row['logged_at'] ) ? (string) $row['logged_at'] : '';
+					$hit  = $hit && '' !== $have && $have >= stripslashes( $c[1] );
+				}
+				if ( $hit ) {
+					++$n;
+				}
+			}
+			return $n;
+		}
 		if ( preg_match( '/FROM (wp_bt_mcp_(?:undo|pending|tokens))/', $sql, $m ) ) {
 			$rows = bt_mcp_test_table_select( $m[1], $sql );
 			if ( preg_match( '/SELECT COUNT\(\*\)/', $sql ) ) {
@@ -1363,6 +1421,187 @@ class Plugin_Upgrader {
 	public function upgrade( $plugin ) {
 		$out = $this->bulk_upgrade( array( $plugin ) );
 		return isset( $out[ $plugin ] ) ? $out[ $plugin ] : false;
+	}
+}
+
+/* ------------------------------------------------------------------ */
+/* Themes: directory lookup, install stub, switch                      */
+/* ------------------------------------------------------------------ */
+
+class WP_Theme {
+	private $slug;
+	private $data;
+	public function __construct( $slug, $data ) {
+		$this->slug = $slug;
+		$this->data = $data;
+	}
+	public function get( $field ) {
+		$map = array(
+			'Name'        => 'name',
+			'Version'     => 'version',
+			'Author'      => 'author',
+			'Description' => 'description',
+			'RequiresWP'  => 'requires',
+			'RequiresPHP' => 'requires_php',
+			'Template'    => 'template',
+		);
+		$key = isset( $map[ $field ] ) ? $map[ $field ] : strtolower( $field );
+		return isset( $this->data[ $key ] ) ? $this->data[ $key ] : '';
+	}
+	public function get_stylesheet() {
+		return $this->slug;
+	}
+	public function get_template() {
+		return ! empty( $this->data['template'] ) ? $this->data['template'] : $this->slug;
+	}
+	public function exists() {
+		return ! empty( $this->data['exists'] );
+	}
+	public function parent() {
+		if ( empty( $this->data['parent'] ) || empty( $GLOBALS['themes'][ $this->data['parent'] ]['exists'] ) ) {
+			return false;
+		}
+		return new WP_Theme( $this->data['parent'], $GLOBALS['themes'][ $this->data['parent'] ] );
+	}
+	public function errors() {
+		return false;
+	}
+	public function is_allowed() {
+		return true;
+	}
+	public function is_block_theme() {
+		return false;
+	}
+}
+
+function get_stylesheet() {
+	return (string) get_option( 'stylesheet' );
+}
+function get_template() {
+	return (string) get_option( 'template' );
+}
+function wp_get_theme( $stylesheet = null ) {
+	$slug = null === $stylesheet ? get_stylesheet() : (string) $stylesheet;
+	$data = isset( $GLOBALS['themes'][ $slug ] ) ? $GLOBALS['themes'][ $slug ] : array( 'exists' => false );
+	return new WP_Theme( $slug, $data );
+}
+function wp_get_themes( $args = array() ) {
+	$out = array();
+	foreach ( $GLOBALS['themes'] as $slug => $data ) {
+		$out[ $slug ] = new WP_Theme( $slug, $data );
+	}
+	return $out;
+}
+function get_theme_root( $stylesheet = null ) {
+	return ( defined( 'WP_CONTENT_DIR' ) ? WP_CONTENT_DIR : ABSPATH . 'wp-content' ) . '/themes';
+}
+function switch_theme( $stylesheet ) {
+	$data = isset( $GLOBALS['themes'][ $stylesheet ] ) ? $GLOBALS['themes'][ $stylesheet ] : array();
+	$tpl  = isset( $data['template'] ) && '' !== $data['template'] ? $data['template'] : $stylesheet;
+	update_option( 'stylesheet', $stylesheet );
+	update_option( 'template', $tpl );
+}
+function wp_clean_themes_cache() {}
+function validate_theme_requirements( $stylesheet ) {
+	return true;
+}
+function themes_api( $action, $args = array() ) {
+	$args   = (array) $args;
+	$slug   = isset( $args['slug'] ) ? (string) $args['slug'] : '';
+	$fields = isset( $args['fields'] ) && is_array( $args['fields'] ) ? $args['fields'] : array();
+	$pinned = apply_filters( 'themes_api', false, $action, (object) $args );
+	if ( $pinned ) {
+		if ( '' !== $slug ) {
+			$GLOBALS['themes_api_calls'][] = $slug;
+		}
+		return (object) $pinned;
+	}
+	if ( '' !== $slug ) {
+		$GLOBALS['themes_api_calls'][] = $slug;
+	}
+	if ( ! isset( $GLOBALS['wporg_themes'][ $slug ] ) ) {
+		return new WP_Error( 'themes_api_failed', 'Theme not found.' );
+	}
+	$seen = 0;
+	foreach ( $GLOBALS['themes_api_calls'] as $called ) {
+		$seen += ( $called === $slug ) ? 1 : 0;
+	}
+	if ( $seen > 1 && isset( $GLOBALS['themes_api_second'][ $slug ] ) ) {
+		return (object) $GLOBALS['themes_api_second'][ $slug ];
+	}
+	$data = $GLOBALS['wporg_themes'][ $slug ];
+	$out  = array();
+	foreach ( array( 'name', 'slug', 'version', 'download_link' ) as $key ) {
+		if ( array_key_exists( $key, $data ) ) {
+			$out[ $key ] = $data[ $key ];
+		}
+	}
+	foreach ( array( 'active_installs', 'last_updated', 'template', 'parent', 'requires', 'requires_php' ) as $key ) {
+		if ( ! empty( $fields[ $key ] ) && array_key_exists( $key, $data ) ) {
+			$out[ $key ] = $data[ $key ];
+		}
+	}
+	return (object) $out;
+}
+
+class Theme_Upgrader {
+	public $skin;
+	public function __construct( $skin = null ) {
+		$this->skin = $skin;
+	}
+	public function install( $package, $args = array() ) {
+		$GLOBALS['theme_install_calls'][] = $package;
+		$file = basename( (string) $package );
+		$slug = preg_replace( '/\.zip$/', '', $file );
+		$slug = preg_replace( '/\.[0-9]+(\.[0-9]+)*$/', '', (string) $slug );
+		if ( ! empty( $GLOBALS['theme_install_fails'] ) || ( ! empty( $GLOBALS['theme_install_fail_slug'] ) && $GLOBALS['theme_install_fail_slug'] === $slug ) ) {
+			return new WP_Error( 'download_failed', 'Download failed from https://downloads.wordpress.org/theme/x.zip?key=SECRET' );
+		}
+		if ( ! empty( $GLOBALS['theme_install_noop'] ) ) {
+			return true;
+		}
+		$info = isset( $GLOBALS['wporg_themes'][ $slug ] ) ? $GLOBALS['wporg_themes'][ $slug ] : array();
+		$tpl  = isset( $info['template'] ) ? (string) $info['template'] : $slug;
+		if ( '' !== $tpl && $tpl !== $slug && empty( $GLOBALS['themes'][ $tpl ]['exists'] ) ) {
+			$p = themes_api(
+				'theme_information',
+				array(
+					'slug'   => $tpl,
+					'fields' => array(
+						'sections'        => false,
+						'active_installs' => true,
+						'last_updated'    => true,
+						'template'        => true,
+						'parent'          => true,
+						'requires'        => true,
+						'requires_php'    => true,
+						'download_link'   => true,
+					),
+				)
+			);
+			if ( is_wp_error( $p ) || empty( $p->download_link ) ) {
+				return new WP_Error( 'parent_theme_not_found', 'The parent theme could not be found: ' . $tpl );
+			}
+			$GLOBALS['theme_install_calls'][] = $p->download_link;
+			$GLOBALS['themes'][ $tpl ] = array(
+				'exists'      => true,
+				'name'        => isset( $p->name ) ? $p->name : $tpl,
+				'version'     => isset( $p->version ) ? $p->version : '',
+				'template'    => $tpl,
+				'author'      => '',
+				'description' => '',
+			);
+		}
+		$GLOBALS['themes'][ $slug ] = array(
+			'exists'      => true,
+			'name'        => isset( $info['name'] ) ? $info['name'] : 'Installed ' . $slug,
+			'version'     => isset( $info['version'] ) ? $info['version'] : '1.0',
+			'template'    => $tpl,
+			'parent'      => ( '' !== $tpl && $tpl !== $slug ) ? $tpl : '',
+			'author'      => '',
+			'description' => '',
+		);
+		return true;
 	}
 }
 
@@ -4776,18 +5015,20 @@ function bt_mcp_plugins_is_preview( $args ) {
 }
 
 /**
- * Validate a WordPress.org plugin slug.
+ * Validate a WordPress.org plugin or theme slug.
  *
- * @param array $args Arguments.
+ * @param array  $args Arguments.
+ * @param string $kind plugin or theme.
  * @return string|WP_Error
  */
-function bt_mcp_plugins_slug_arg( $args ) {
-	$slug = isset( $args['slug'] ) && is_string( $args['slug'] ) ? trim( $args['slug'] ) : '';
+function bt_mcp_plugins_slug_arg( $args, $kind = 'plugin' ) {
+	$label = 'theme' === $kind ? 'theme' : 'plugin';
+	$slug  = isset( $args['slug'] ) && is_string( $args['slug'] ) ? trim( $args['slug'] ) : '';
 	if ( '' === $slug ) {
-		return new WP_Error( 'bt_mcp_missing_args', 'slug is required: the last part of the plugin\'s WordPress.org address, e.g. contact-form-7.', array( 'status' => 400 ) );
+		return new WP_Error( 'bt_mcp_missing_args', 'slug is required: the last part of the ' . $label . '\'s WordPress.org address, e.g. ' . ( 'theme' === $label ? 'hello-elementor' : 'contact-form-7' ) . '.', array( 'status' => 400 ) );
 	}
 	if ( strlen( $slug ) > 200 || ! preg_match( '/^[a-z0-9]+(?:-+[a-z0-9]+)*$/', $slug ) ) {
-		return new WP_Error( 'bt_mcp_bad_slug', 'slug must be a WordPress.org plugin slug (lowercase letters, digits and dashes). URLs, zip files and paths are not accepted.', array( 'status' => 400 ) );
+		return new WP_Error( 'bt_mcp_bad_slug', 'slug must be a WordPress.org ' . $label . ' slug (lowercase letters, digits and dashes). URLs, zip files and paths are not accepted.', array( 'status' => 400 ) );
 	}
 	return $slug;
 }
@@ -4811,37 +5052,98 @@ function bt_mcp_plugins_file_for_slug( $slug ) {
 /**
  * Whether a download link is a WordPress.org package.
  *
- * @param mixed $url Link.
+ * @param mixed  $url  Link.
+ * @param string $kind plugin or theme.
  * @return bool
  */
-function bt_mcp_plugins_wporg_package( $url ) {
+function bt_mcp_plugins_wporg_package( $url, $kind = 'plugin' ) {
 	if ( ! is_string( $url ) || '' === $url ) {
 		return false;
 	}
 	$parts = wp_parse_url( $url );
+	$type  = 'theme' === $kind ? 'theme' : 'plugin';
 	return is_array( $parts )
 		&& isset( $parts['scheme'], $parts['host'], $parts['path'] )
 		&& 'https' === strtolower( $parts['scheme'] )
 		&& 'downloads.wordpress.org' === strtolower( $parts['host'] )
 		&& ! isset( $parts['user'] ) && ! isset( $parts['pass'] ) && ! isset( $parts['port'] )
-		&& 1 === preg_match( '#^/plugin/[A-Za-z0-9._-]+\.zip$#', $parts['path'] );
+		&& 1 === preg_match( '#^/' . $type . '/[A-Za-z0-9._-]+\.zip$#', $parts['path'] );
 }
 
 /**
  * File changes allowed, with direct filesystem access.
  *
  * @param string $context wp_is_file_mod_allowed() context.
+ * @param string $dir     Target directory (defaults to the plugins folder).
  * @return true|WP_Error
  */
-function bt_mcp_plugins_files_writable( $context ) {
+function bt_mcp_plugins_files_writable( $context, $dir = '' ) {
 	if ( function_exists( 'wp_is_file_mod_allowed' ) && ! wp_is_file_mod_allowed( $context ) ) {
 		return new WP_Error( 'bt_mcp_file_mods_disabled', 'File modifications are disabled on this site (DISALLOW_FILE_MODS). Nothing was changed.', array( 'status' => 403 ) );
 	}
 	if ( file_exists( ABSPATH . 'wp-admin/includes/file.php' ) ) {
 		require_once ABSPATH . 'wp-admin/includes/file.php';
 	}
-	if ( function_exists( 'get_filesystem_method' ) && 'direct' !== get_filesystem_method( array(), WP_PLUGIN_DIR ) ) {
-		return new WP_Error( 'bt_mcp_filesystem_unavailable', 'WordPress has no direct access to the plugins folder, so this needs credentials the tool cannot supply. Use wp-admin instead. Nothing was changed.', array( 'status' => 409 ) );
+	$plugins = defined( 'WP_PLUGIN_DIR' ) ? WP_PLUGIN_DIR : ( defined( 'WP_CONTENT_DIR' ) ? WP_CONTENT_DIR . '/plugins' : ABSPATH . 'wp-content/plugins' );
+	if ( '' === $dir ) {
+		$dir = $plugins;
+	}
+	$what = $plugins === $dir ? 'plugins' : 'themes';
+	if ( function_exists( 'get_filesystem_method' ) && 'direct' !== get_filesystem_method( array(), $dir ) ) {
+		return new WP_Error( 'bt_mcp_filesystem_unavailable', 'WordPress has no direct access to the ' . $what . ' folder, so this needs credentials the tool cannot supply. Use wp-admin instead. Nothing was changed.', array( 'status' => 409 ) );
+	}
+	return true;
+}
+
+/**
+ * Run one package install through a core upgrader class.
+ *
+ * @param string $class   Upgrader class name (Plugin_Upgrader or Theme_Upgrader).
+ * @param string $package Package URL.
+ * @return array { result: mixed, skin_err: mixed }
+ */
+function bt_mcp_plugins_run_installer( $class, $package ) {
+	$skin     = new WP_Ajax_Upgrader_Skin();
+	$upgrader = new $class( $skin );
+	$result   = $upgrader->install( $package );
+	return array(
+		'result'   => $result,
+		'skin_err' => method_exists( $skin, 'get_errors' ) ? $skin->get_errors() : null,
+	);
+}
+
+/**
+ * Readable failure reason from an upgrader result and its skin errors.
+ *
+ * @param mixed    $result   Upgrader install()/bulk_upgrade() result.
+ * @param WP_Error $skin_err Skin errors (may be null).
+ * @return string
+ */
+function bt_mcp_plugins_upgrader_why( $result, $skin_err ) {
+	if ( is_wp_error( $result ) ) {
+		return $result->get_error_message();
+	}
+	if ( is_wp_error( $skin_err ) && $skin_err->get_error_code() ) {
+		return $skin_err->get_error_message();
+	}
+	return 'WordPress did not report a reason.';
+}
+
+/**
+ * Refuse a package that needs a newer WordPress or PHP than this site.
+ *
+ * @param string $slug      Package slug.
+ * @param string $needs_wp  Required WordPress version ('' when none).
+ * @param string $needs_php Required PHP version ('' when none).
+ * @return true|WP_Error
+ */
+function bt_mcp_plugins_versions_ok( $slug, $needs_wp, $needs_php ) {
+	$wp = isset( $GLOBALS['wp_version'] ) ? (string) $GLOBALS['wp_version'] : '';
+	if ( '' !== $needs_wp && '' !== $wp && version_compare( $wp, $needs_wp, '<' ) ) {
+		return new WP_Error( 'bt_mcp_incompatible', '"' . $slug . '" needs WordPress ' . $needs_wp . '; this site runs ' . $wp . '. Nothing was installed.', array( 'status' => 409 ) );
+	}
+	if ( '' !== $needs_php && version_compare( PHP_VERSION, $needs_php, '<' ) ) {
+		return new WP_Error( 'bt_mcp_incompatible', '"' . $slug . '" needs PHP ' . $needs_php . '; this site runs ' . PHP_VERSION . '. Nothing was installed.', array( 'status' => 409 ) );
 	}
 	return true;
 }
@@ -4911,12 +5213,9 @@ function bt_mcp_handle_wp_install_plugin( $args ) {
 	}
 	$needs_wp  = isset( $info->requires ) && is_scalar( $info->requires ) ? (string) $info->requires : '';
 	$needs_php = isset( $info->requires_php ) && is_scalar( $info->requires_php ) ? (string) $info->requires_php : '';
-	$wp        = isset( $GLOBALS['wp_version'] ) ? (string) $GLOBALS['wp_version'] : '';
-	if ( '' !== $needs_wp && '' !== $wp && version_compare( $wp, $needs_wp, '<' ) ) {
-		return new WP_Error( 'bt_mcp_incompatible', '"' . $slug . '" needs WordPress ' . $needs_wp . '; this site runs ' . $wp . '. Nothing was installed.', array( 'status' => 409 ) );
-	}
-	if ( '' !== $needs_php && version_compare( PHP_VERSION, $needs_php, '<' ) ) {
-		return new WP_Error( 'bt_mcp_incompatible', '"' . $slug . '" needs PHP ' . $needs_php . '; this site runs ' . PHP_VERSION . '. Nothing was installed.', array( 'status' => 409 ) );
+	$versions  = bt_mcp_plugins_versions_ok( $slug, $needs_wp, $needs_php );
+	if ( is_wp_error( $versions ) ) {
+		return $versions;
 	}
 	$about = array(
 		'slug'             => $slug,
@@ -4941,16 +5240,15 @@ function bt_mcp_handle_wp_install_plugin( $args ) {
 		);
 	}
 
-	$skin     = new WP_Ajax_Upgrader_Skin();
-	$upgrader = new Plugin_Upgrader( $skin );
-	$result   = $upgrader->install( $package );
-	$skin_err = method_exists( $skin, 'get_errors' ) ? $skin->get_errors() : null;
+	$ran      = bt_mcp_plugins_run_installer( 'Plugin_Upgrader', $package );
+	$result   = $ran['result'];
+	$skin_err = $ran['skin_err'];
 	if ( function_exists( 'wp_clean_plugins_cache' ) ) {
 		wp_clean_plugins_cache();
 	}
 	$file = bt_mcp_plugins_file_for_slug( $slug );
 	if ( true !== $result || '' === $file ) {
-		$why = is_wp_error( $result ) ? $result->get_error_message() : ( is_wp_error( $skin_err ) && $skin_err->get_error_code() ? $skin_err->get_error_message() : 'WordPress did not report a reason.' );
+		$why = bt_mcp_plugins_upgrader_why( $result, $skin_err );
 		return new WP_Error( 'bt_mcp_install_failed', 'Installing "' . $slug . '" failed: ' . bt_mcp_plugins_safe_text( $why ), array( 'status' => 500, 'plugin' => '' === $file ? null : $file ) );
 	}
 	$header = bt_mcp_plugins_header( $file );
@@ -9102,7 +9400,9 @@ function bt_mcp_handle_wp_update_litespeed_config( $args ) {
  * allowlisted, dry-run by default): 174 tools; author social profile
  * read/update (users domain, source hand, Rank Math Person sameAs):
  * 176 tools; plugin install and delete (plugins domain, source hand,
- * WordPress.org only, dry-run by default): 178 tools.
+ * WordPress.org only, dry-run by default): 178 tools; theme install
+ * wp_install_theme (appearance domain, source hand, WordPress.org only,
+ * dry-run by default): 179 tools.
  * Every row carries 'writes' and, for writes with a before-state, 'capture'
  * (tools-list.json, 2026-10-20). Lightweight by design: names,
  * one-line descriptions, gate-1 capabilities, danger flags, and
@@ -9215,6 +9515,7 @@ function bt_mcp_get_tool_catalog() {
         'wp_history_get' => array( 'description' => 'Read one history entry: a revision with the body it replaced (content_before), or a stored pre-change snapshot. Args: revision_id (or id) with optional post_id, OR token plus the post_id it belongs to. Requires edit_post on the parent; snapshots are owner-scoped and expire after 72 hours.', 'domain' => 'revisions', 'cap' => 'read', 'dangerous' => false, 'writes' => false, 'source' => 'easy' ),
         'wp_history_list' => array( 'description' => 'List the history of one post, newest first: its revisions plus your own pre-change snapshots. Args: post_id, limit (1-200, default 50), offset, include_snapshots. Returns kind, revision id or snapshot token, date, title and content_length per entry plus totals; bodies are never included. Requires edit_post.', 'domain' => 'revisions', 'cap' => 'read', 'dangerous' => false, 'writes' => false, 'source' => 'easy' ),
         'wp_install_plugin' => array( 'description' => 'Install one plugin from WordPress.org and confirm it is there. Args: slug (e.g. contact-form-7), activate (default false), dry_run (default true: shows the name, version, installs and last update; send false to act). Dangerous: pinned to the designated admin user; Safe and Smart ask the owner first. Only WordPress.org slugs are accepted, never a URL or zip. Refuses a plugin that is already installed or needs a newer WordPress or PHP.', 'domain' => 'plugins', 'cap' => 'install_plugins', 'dangerous' => true, 'writes' => true, 'source' => 'hand', 'dry_run_default' => true ),
+        'wp_install_theme' => array( 'description' => 'Install one theme from WordPress.org and confirm it is there. Args: slug (e.g. hello-elementor), activate (default false), dry_run (default true: shows the name, version, installs, last update, required WordPress/PHP versions and any parent theme; send false to act). Dangerous: pinned to the designated admin user; Safe and Smart ask the owner first. Only WordPress.org slugs are accepted, never a URL or zip. A child theme installs its parent too. Refuses a theme that is already installed or needs a newer WordPress or PHP.', 'domain' => 'appearance', 'cap' => 'install_themes', 'dangerous' => true, 'writes' => true, 'capture' => 'bt_mcp_capture_theme_install', 'source' => 'hand', 'dry_run_default' => true ),
         'wp_list_block_types' => array( 'description' => 'List registered block types. Args: search (or q), category, limit (max 500). Each row has name, title, category, description and is_dynamic.', 'domain' => 'blocks', 'cap' => 'read', 'dangerous' => false, 'writes' => false, 'source' => 'easy' ),
         'wp_list_blocks' => array( 'description' => 'List reusable blocks. Args: per_page (max 100), page, s or search, status. Returns blocks, total, total_pages, page and per_page.', 'domain' => 'blocks', 'cap' => 'edit_posts', 'dangerous' => false, 'writes' => false, 'source' => 'easy' ),
         'wp_list_categories' => array( 'description' => 'List categories. Args: search, parent, hide_empty (default false), orderby, order, include, exclude, slug, child_of, childless, name__like, pad_counts, per_page (max 100), page. Returns categories, total, total_pages, page, per_page.', 'domain' => 'taxonomy', 'cap' => 'edit_posts', 'dangerous' => false, 'writes' => false, 'source' => 'easy' ),
@@ -9299,7 +9600,7 @@ function bt_mcp_get_tool_catalog() {
         'wp_list_snippets' => array( 'description' => 'List Code Snippets snippets (site-wide table). Args: status (all = not trashed, active, inactive, trashed), type (php, css, js, html, cond), search (name, description, tags), tag (exact), page, per_page (1-100, default 50). Each row: id, name, type, scope, active, trashed, locked, priority, tags, modified, code_bytes, code_sha256; never code. Also recently_deactivated (newest first, max 20) and the plugin version. Needs the Code Snippets plugin; without it every snippet tool returns bt_mcp_snippets_unavailable with the reason.', 'domain' => 'snippets', 'cap' => 'manage_options', 'dangerous' => false, 'writes' => false, 'source' => 'royal' ),
         'wp_get_snippet' => array( 'description' => 'Get one Code Snippets snippet with its code. Args: id, include_code (default true). Credential-shaped string literals are masked as [REDACTED] (code_redacted true); code_sha256 is always the stored code, pass it as expected_code_sha256 when saving. PHP snippets carry static_check (parse plus the plugin Validator; the code is never run). Over 256 KB the code is withheld. Unknown id: bt_mcp_snippet_not_found.', 'domain' => 'snippets', 'cap' => 'manage_options', 'dangerous' => false, 'writes' => false, 'source' => 'royal' ),
         'wp_save_snippet' => array( 'description' => 'Create (no id) or update (id) a Code Snippets snippet. Args: id, name, description, code (max 256 KB), tags (list), scope (global, admin, front-end, single-use, content, head-content, body-content, footer-content, admin-css, site-css, site-head-js, site-footer-js), priority (0-10000), expected_code_sha256 (required with code on update), restore_backup (backup_id from an earlier save; alone), dry_run (default true, send false to act). New snippets are always saved inactive. On an active snippet code and scope cannot change (deactivate, save, activate). Locked, trashed and condition snippets are refused; PHP must parse; code still holding [REDACTED] is refused. Updates store a backup first; returns sha256, verified, backup_id. Snippet code is never run.', 'domain' => 'snippets', 'cap' => 'manage_options', 'dangerous' => false, 'writes' => true, 'capture' => 'bt_mcp_capture_snippet', 'source' => 'royal', 'dry_run_default' => true ),
-        'wp_activate_snippet' => array( 'description' => 'Switch a Code Snippets snippet on. Args: id, dry_run (default true, send false to act), health_check (default true). PHP is checked statically first (parse plus the plugin Validator; never run here). With health_check the site is fetched before (a site that already fails is refused) and after; a 5xx or critical-error page switches the snippet off again and returns bt_mcp_snippet_health_failed with rolled_back. Loopback failure reports health unknown. Locked, trashed and condition snippets are refused. Dangerous: pinned to the designated admin user; Safe mode asks for approval first. Activating a PHP snippet always needs the owner\'s approval, in every mode including YOLO.', 'domain' => 'snippets', 'cap' => 'manage_options', 'dangerous' => true, 'writes' => true, 'requires_interaction' => true, 'capture' => 'bt_mcp_capture_snippet', 'source' => 'royal', 'dry_run_default' => true ),
+        'wp_activate_snippet' => array( 'description' => 'Switch a Code Snippets snippet on. Args: id, dry_run (default true, send false to act), health_check (default true). PHP is checked statically first (parse plus the plugin Validator; never run here). With health_check the site is fetched before (a site that already fails is refused) and after; a 5xx or critical-error page switches the snippet off again and returns bt_mcp_snippet_health_failed with rolled_back. Loopback failure reports health unknown. Locked, trashed and condition snippets are refused. Dangerous: pinned to the designated admin user; Safe mode asks for approval first. In Smart a PHP snippet the scan reads clean runs without asking; in YOLO a snippet the scan stops (or one using a switch that is off) waits for approval. health_check false is refused in YOLO.', 'domain' => 'snippets', 'cap' => 'manage_options', 'dangerous' => true, 'writes' => true, 'capture' => 'bt_mcp_capture_snippet', 'source' => 'royal', 'dry_run_default' => true ),
         'wp_deactivate_snippet' => array( 'description' => 'Switch a Code Snippets snippet off, for example one that breaks the site. Args: id, dry_run (default true, send false to act). Read back and verified. Locked and condition snippets are refused. Dangerous: pinned to the designated admin user; Safe mode asks for approval first.', 'domain' => 'snippets', 'cap' => 'manage_options', 'dangerous' => true, 'writes' => true, 'capture' => 'bt_mcp_capture_snippet', 'source' => 'royal', 'dry_run_default' => true ),
         'wp_get_approval' => array( 'description' => 'Status of one of your own parked calls. Args: approval_id (16 hex, from bt_mcp_approval_pending). Returns status (pending, stale, approved, executed, failed, rejected, expired), rule, reason, expires_at, decided_at, result summary, result_audit_id and undo_id. Read-only: it cannot approve, reject or list anyone else\'s calls.', 'domain' => 'audit', 'cap' => 'read', 'dangerous' => false, 'writes' => false, 'source' => 'bt-mcp' ),
         'wp_get_undo' => array( 'description' => 'One of your own undo ledger rows: the before-state captured right before a write ran, plus restore_hint (the gated tool and args that put it back). Args: id (the undo_id a write returned). Secrets are never stored. Read-only: replay the hint through the normal tools.', 'domain' => 'audit', 'cap' => 'read', 'dangerous' => false, 'writes' => false, 'source' => 'bt-mcp' ),
@@ -10299,7 +10600,7 @@ class BT_MCP_Audit {
 	 * Only these keys are ever read, and every value is bound with prepare();
 	 * a filter name outside this list is ignored, not interpolated.
 	 *
-	 * @param array $filters user_id, tool_name, result, since, until, before_id.
+	 * @param array $filters user_id, tool_name, result, detail, since, until, before_id.
 	 * @return array Keys: sql, values.
 	 */
 	private static function where( $filters ) {
@@ -10314,6 +10615,9 @@ class BT_MCP_Audit {
 				$values[]  = (string) $value;
 			} elseif ( 'result' === $key ) {
 				$clauses[] = 'result = %s';
+				$values[]  = (string) $value;
+			} elseif ( 'detail' === $key ) {
+				$clauses[] = 'detail = %s';
 				$values[]  = (string) $value;
 			} elseif ( 'since' === $key ) {
 				$clauses[] = 'logged_at >= %s';
@@ -10335,7 +10639,7 @@ class BT_MCP_Audit {
 	/**
 	 * One page of audit rows, newest first, with allowlisted filters.
 	 *
-	 * @param array $filters user_id, tool_name, result, since, until, before_id.
+	 * @param array $filters user_id, tool_name, result, detail, since, until, before_id.
 	 * @param int   $limit   Rows.
 	 * @param int   $offset  Rows to skip.
 	 * @return array
@@ -10450,6 +10754,7 @@ class BT_MCP_Risk {
 			'wp_update_rankmath_globals' => array( array( 'A5', 'A', 'every acting call' ) ),
 			'wp_install_plugin'       => array( array( 'I1', 'A', 'every acting call' ) ),
 			'wp_delete_plugin'        => array( array( 'I2', 'A', 'every acting call' ) ),
+			'wp_install_theme'        => array( array( 'I3', 'A', 'every acting call' ) ),
 			'wp_update_user'          => array( array( 'B1', 'B', 'password, email, or a role change touching a privileged role' ) ),
 			'wp_create_user'          => array( array( 'B2', 'B', 'the resolved role is privileged' ) ),
 			'wp_update_site_settings' => array( array( 'B3', 'B', 'admin_email in the payload' ) ),
@@ -10597,11 +10902,7 @@ class BT_MCP_Risk {
 	/**
 	 * Requires-interaction tools: these park in every mode, YOLO included,
 	 * with no standing approval and no do-not-ask-again. Each call needs a
-	 * fresh single-use owner approval.
-	 *
-	 * - wp_delete_user: every acting call (user deletion has no undo).
-	 * - wp_activate_snippet: PHP scope only; other scopes keep their verdict.
-	 *   It stays on this list until the snippet scan decides it in YOLO.
+	 * fresh single-use owner approval. User deletion is the only tool here.
 	 *
 	 * @param string $tool Tool name.
 	 * @param array  $args Validated arguments.
@@ -10609,33 +10910,7 @@ class BT_MCP_Risk {
 	 */
 	public static function requires_interaction( $tool, $args ) {
 		$catalog = function_exists( 'bt_mcp_get_tool_catalog' ) ? bt_mcp_get_tool_catalog() : array();
-		if ( empty( $catalog[ $tool ]['requires_interaction'] ) ) {
-			return false;
-		}
-		$args = is_array( $args ) ? $args : array();
-		if ( 'wp_activate_snippet' === $tool ) {
-			return self::snippet_is_php( $args );
-		}
-		return true;
-	}
-
-	/**
-	 * Whether activating a snippet runs PHP. Mirrors the scope lookup in
-	 * rule_b6: a missing snippet or an unavailable provider is not PHP (the
-	 * handler refuses those without acting).
-	 *
-	 * @param array $args Validated arguments.
-	 * @return bool
-	 */
-	private static function snippet_is_php( $args ) {
-		if ( ! class_exists( 'BT_MCP_Snippets_Adapter' ) || '' !== BT_MCP_Snippets_Adapter::unavailable_reason() ) {
-			return false;
-		}
-		$snippet = BT_MCP_Snippets_Adapter::find( isset( $args['id'] ) ? (int) $args['id'] : 0 );
-		if ( ! is_object( $snippet ) || ! isset( $snippet->scope ) ) {
-			return false;
-		}
-		return 'php' === BT_MCP_Snippets_Adapter::type_for_scope( (string) $snippet->scope );
+		return ! empty( $catalog[ $tool ]['requires_interaction'] );
 	}
 
 	/**
@@ -10671,6 +10946,8 @@ class BT_MCP_Risk {
 				return self::park( 'I1', 'Installing a plugin adds new code to the site.' );
 			case 'wp_delete_plugin':
 				return self::park( 'I2', 'Deleting a plugin removes its files and can erase its data.' );
+			case 'wp_install_theme':
+				return self::park( 'I3', 'Installing a theme adds new code to the site.' );
 			case 'wp_restore_snapshot':
 				return self::park( 'A2', 'A snapshot restore rewrites the whole site.' );
 			case 'wp_update_author_social':
@@ -10931,7 +11208,7 @@ class BT_MCP_Risk {
 		if ( 'H3' === $stop ) {
 			return self::park( 'H3', 'A scheduled job whose name looks like it moves money waits for the owner in every mode.', true );
 		}
-		if ( 'H4' === $stop ) {
+		if ( 'H4' === $stop && ! ( class_exists( 'BT_MCP_Mail_File_Switches' ) && BT_MCP_Mail_File_Switches::is_on( 'customer_email' ) ) ) {
 			return self::park( 'H4', 'A scheduled job whose name looks like it sends email waits for the owner in every mode.', true );
 		}
 		if ( in_array( $hook, self::CRON_ALLOWLIST, true ) ) {
@@ -10952,7 +11229,7 @@ class BT_MCP_Risk {
 	 * @param string $hook Hook name.
 	 * @return string 'H3', 'H4' or ''.
 	 */
-	private static function hook_stop( $hook ) {
+	public static function hook_stop( $hook ) {
 		$words = self::hook_words( $hook );
 		if ( self::words_match( $words, self::MONEY_KEYWORDS ) ) {
 			return 'H3';
@@ -11038,13 +11315,14 @@ class BT_MCP_Risk {
 	 */
 	public static function snippet_functions() {
 		$groups = array(
-			'shell command'       => array( 'exec', 'system', 'shell_exec', 'passthru', 'proc_open', 'popen', 'pcntl_exec', 'pcntl_fork', 'proc_nice', 'proc_terminate', 'dl', 'putenv', 'mail', 'ini_set', 'ini_alter', 'set_include_path' ),
+			'shell command'       => array( 'exec', 'system', 'shell_exec', 'passthru', 'proc_open', 'popen', 'pcntl_exec', 'pcntl_fork', 'proc_nice', 'proc_terminate', 'dl', 'putenv', 'ini_set', 'ini_alter', 'set_include_path' ),
+			'sending email'       => array( 'mail', 'wp_mail' ),
 			'code execution'      => array( 'eval', 'assert', 'create_function', 'call_user_func', 'call_user_func_array', 'forward_static_call', 'forward_static_call_array', 'register_tick_function', 'extract', 'parse_str', 'unserialize', 'maybe_unserialize', 'constant', 'get_defined_vars', 'mb_ereg_replace', 'mb_eregi_replace', 'rest_do_request', 'rest_get_server' ),
 			'obfuscation'         => array( 'base64_decode', 'gzinflate', 'gzuncompress', 'gzdecode', 'str_rot13', 'convert_uudecode' ),
 			'file write'          => array( 'file_put_contents', 'fopen', 'fwrite', 'fputs', 'fputcsv', 'ftruncate', 'flock', 'tmpfile', 'tempnam', 'rename', 'copy', 'move_uploaded_file', 'mkdir', 'rmdir', 'chmod', 'chown', 'chgrp', 'touch', 'symlink', 'link', 'unlink', 'wp_delete_file', 'wp_upload_bits', 'insert_with_markers', 'save_mod_rewrite_rules', 'request_filesystem_credentials', 'wp_filesystem', 'wp_handle_upload', 'wp_handle_sideload', 'media_handle_sideload', 'download_url', 'unzip_file', 'copy_dir' ),
 			'file read'           => array( 'file_get_contents', 'file', 'readfile', 'fpassthru', 'fread', 'fgets', 'fgetc', 'fscanf', 'highlight_file', 'show_source', 'php_strip_whitespace', 'parse_ini_file', 'phpinfo', 'getenv', 'scandir', 'glob', 'opendir', 'readdir', 'dir' ),
 			'network'             => array( 'fsockopen', 'pfsockopen', 'stream_socket_client', 'stream_context_create', 'socket_create', 'socket_connect', 'get_headers', 'curl_exec', 'curl_multi_exec' ),
-			'option write'        => array( 'update_option', 'add_option', 'delete_option', 'update_site_option', 'add_site_option', 'delete_site_option', 'update_network_option', 'add_network_option', 'delete_network_option', 'wp_load_alloptions', 'wp_cache_set', 'wp_cache_replace', 'wp_cache_delete', 'wp_cache_flush', 'set_site_transient' ),
+			'option write'        => array( 'update_option', 'add_option', 'delete_option', 'update_site_option', 'add_site_option', 'delete_site_option', 'update_network_option', 'add_network_option', 'delete_network_option', 'wp_load_alloptions', 'wp_cache_set', 'wp_cache_replace', 'wp_cache_delete', 'wp_cache_flush', 'set_site_transient', 'set_transient', 'delete_transient', 'delete_site_transient' ),
 			'user or role write'  => array( 'wp_insert_user', 'wp_update_user', 'wp_create_user', 'wp_set_password', 'wp_set_auth_cookie', 'wp_set_current_user', 'wp_signon', 'grant_super_admin', 'revoke_super_admin', 'update_user_meta', 'add_user_meta', 'delete_user_meta', 'update_user_option', 'update_metadata', 'add_metadata', 'add_role', 'remove_role', 'set_role', 'add_cap', 'remove_cap', 'wp_generate_auth_cookie', 'wp_set_auth_cookie' ),
 			'plugin or theme'     => array( 'activate_plugin', 'activate_plugins', 'deactivate_plugins', 'delete_plugins', 'delete_theme', 'switch_theme', 'wp_update_plugins', 'wp_update_themes' ),
 		);
@@ -11067,7 +11345,7 @@ class BT_MCP_Risk {
 	 * @return string Regex.
 	 */
 	private static function snippet_hook_regex() {
-		return '/^(pre_)?(site_)?option_|^default_(site_)?option_|^pre_(site_)?option|^(pre_)?update_(site_)?option|^(add|delete|added|deleted|updated)_(site_)?option|alloptions|^pre_cache_alloptions|user_has_cap|map_meta_cap|role_has_cap|determine_current_user|authenticate|auth_cookie|^set_(logged_in_)?auth_cookie|rest_authentication_errors|rest_pre_dispatch|^wp_login|bt_?mcp|bt-mcp|yolo/i';
+		return '/^(pre_)?(site_)?option_|^default_(site_)?option_|^pre_(site_)?option|^(pre_)?update_(site_)?option|^(add|delete|added|deleted|updated)_(site_)?option|alloptions|^pre_cache_alloptions|user_has_cap|map_meta_cap|role_has_cap|determine_current_user|authenticate|auth_cookie|^set_(logged_in_)?auth_cookie|rest_authentication_errors|rest_pre_dispatch|^wp_login|^pre_wp_mail$|^wp_mail|^phpmailer_|bt_?mcp|bt-mcp|yolo/i';
 	}
 
 	/**
@@ -11110,7 +11388,7 @@ class BT_MCP_Risk {
 			++$k;
 		}
 		if ( $k >= $n || ! in_array( $t[ $k ][1], array( '(', '[' ), true ) ) {
-			return array( 'computed callback' );
+			return array( array( 'label' => 'computed callback', 'detail' => '' ) );
 		}
 		$depth = 1;
 		$arrow = false;
@@ -11154,16 +11432,16 @@ class BT_MCP_Risk {
 				}
 				$cbn = strtolower( ltrim( trim( $joined ), '\\' ) );
 				if ( isset( $fns[ $cbn ] ) ) {
-					$hits[] = $fns[ $cbn ] . ' (as a callback)';
+					$hits[] = array( 'label' => $fns[ $cbn ] . ' (as a callback)', 'detail' => $cbn );
 				}
 				continue;
 			}
 			if ( T_STRING === $id && in_array( strtolower( $c ), array( 'null', 'true', 'false' ), true ) ) {
 				continue;
 			}
-			$hits[] = 'computed callback';
+			$hits[] = array( 'label' => 'computed callback', 'detail' => '' );
 		}
-		return array_values( array_unique( $hits ) );
+		return $hits;
 	}
 
 	/**
@@ -11267,10 +11545,11 @@ class BT_MCP_Risk {
 	 * variable variables, include/require, eval, backticks, dynamic or
 	 * dangerous hooks, dynamic define(), and string literals (joined across
 	 * '.' concatenation) that name a listed function or Second Shift's own
-	 * settings.
+	 * settings. Each finding carries the group label and, where the scan can
+	 * read it, the option name, class, hook or path that triggered it.
 	 *
 	 * @param array $raw token_get_all() output.
-	 * @return string[] Labels.
+	 * @return array<int,array{label:string,detail:string}>
 	 */
 	private static function scan_tokens( $raw ) {
 		$skip = array( T_WHITESPACE, T_COMMENT, T_DOC_COMMENT, T_OPEN_TAG, T_INLINE_HTML );
@@ -11304,27 +11583,28 @@ class BT_MCP_Risk {
 			$prev = $i > 0 ? $t[ $i - 1 ] : array( 0, '' );
 			$next = $i + 1 < $n ? $t[ $i + 1 ][1] : '';
 			if ( isset( $code_ops[ $id ] ) ) {
-				$hits[] = $code_ops[ $id ];
+				$inc    = in_array( $id, array( T_INCLUDE, T_INCLUDE_ONCE, T_REQUIRE, T_REQUIRE_ONCE ), true );
+				$hits[] = array( 'label' => $code_ops[ $id ], 'detail' => $inc ? (string) self::include_path_text( $t, $i + 1 ) : '' );
 				continue;
 			}
 			if ( '`' === $text && 0 === $id ) {
-				$hits[] = 'shell command';
+				$hits[] = array( 'label' => 'shell command', 'detail' => '' );
 				continue;
 			}
 			if ( '$' === $text && 0 === $id ) {
-				$hits[] = 'variable variable';
+				$hits[] = array( 'label' => 'variable variable', 'detail' => '' );
 				continue;
 			}
 			if ( T_NEW === $id && $i + 1 < $n && in_array( $t[ $i + 1 ][0], $names, true ) ) {
 				$chunks = explode( '\\', (string) $t[ $i + 1 ][1] );
 				$short  = strtolower( (string) end( $chunks ) );
 				if ( in_array( $short, self::snippet_dangerous_classes(), true ) ) {
-					$hits[] = 'dangerous class';
+					$hits[] = array( 'label' => 'dangerous class', 'detail' => $short );
 					continue;
 				}
 			}
 			if ( T_NEW === $id && $i + 1 < $n && ( T_VARIABLE === $t[ $i + 1 ][0] || '(' === $t[ $i + 1 ][1] ) ) {
-				$hits[] = 'dynamic class';
+				$hits[] = array( 'label' => 'dynamic class', 'detail' => '' );
 				continue;
 			}
 			if ( T_CONSTANT_ENCAPSED_STRING === $id ) {
@@ -11336,13 +11616,13 @@ class BT_MCP_Risk {
 				}
 				$name = strtolower( ltrim( trim( $joined ), '\\' ) );
 				if ( isset( $fns[ $name ] ) && ! in_array( $name, self::SNIPPET_PLAIN_WORDS, true ) ) {
-					$hits[] = $fns[ $name ] . ' (named as a string)';
+					$hits[] = array( 'label' => $fns[ $name ] . ' (named as a string)', 'detail' => $name );
 				}
 				if ( preg_match( '/bt_?mcp|bt-mcp|yolo_ack/i', $joined ) ) {
-					$hits[] = 'second shift settings';
+					$hits[] = array( 'label' => 'second shift settings', 'detail' => '' );
 				}
 				if ( $i + 1 < $n && '(' === $t[ $i + 1 ][1] ) {
-					$hits[] = 'dynamic call';
+					$hits[] = array( 'label' => 'dynamic call', 'detail' => '' );
 				}
 				continue;
 			}
@@ -11350,11 +11630,11 @@ class BT_MCP_Risk {
 				continue;
 			}
 			if ( T_VARIABLE === $id ) {
-				$hits[] = in_array( $prev[0], $members, true ) ? 'dynamic method call' : 'variable function call';
+				$hits[] = array( 'label' => in_array( $prev[0], $members, true ) ? 'dynamic method call' : 'variable function call', 'detail' => '' );
 				continue;
 			}
 			if ( 0 === $id && ( ')' === $text || ']' === $text || '}' === $text ) ) {
-				$hits[] = 'dynamic call';
+				$hits[] = array( 'label' => 'dynamic call', 'detail' => '' );
 				continue;
 			}
 			if ( ! in_array( $id, $names, true ) || in_array( $prev[0], $members, true ) ) {
@@ -11363,19 +11643,27 @@ class BT_MCP_Risk {
 			$parts = explode( '\\', strtolower( $text ) );
 			$name  = (string) end( $parts );
 			if ( isset( $fns[ $name ] ) ) {
-				$hits[] = $fns[ $name ];
+				$detail = '';
+				if ( 'option write' === $fns[ $name ] ) {
+					$detail = self::option_call_detail( $name, $t, $i );
+				} elseif ( 'sending email' === $fns[ $name ] ) {
+					$detail = $name;
+				}
+				$hits[] = array( 'label' => $fns[ $name ], 'detail' => $detail );
+			} elseif ( preg_match( '/^wp_delete_[a-z_]+$/', $name ) ) {
+				$hits[] = array( 'label' => 'wp_delete_*', 'detail' => $name );
 			}
 			$arg = $i + 2 < $n ? $t[ $i + 2 ] : array( 0, '' );
 			$lit = T_CONSTANT_ENCAPSED_STRING === $arg[0] && $i + 3 < $n && in_array( $t[ $i + 3 ][1], array( ',', ')' ), true );
 			if ( in_array( $name, array( 'add_filter', 'add_action', 'remove_filter', 'remove_action', 'remove_all_filters', 'remove_all_actions', 'apply_filters', 'do_action' ), true ) ) {
 				if ( ! $lit ) {
-					$hits[] = 'dynamic hook name';
+					$hits[] = array( 'label' => 'dynamic hook name', 'detail' => '' );
 				} elseif ( preg_match( self::snippet_hook_regex(), self::literal_text( $arg[1] ) ) ) {
-					$hits[] = 'option, login or capability hook';
+					$hits[] = array( 'label' => 'option, login or capability hook', 'detail' => self::literal_text( $arg[1] ) );
 				}
 			}
 			if ( 'define' === $name && ! $lit ) {
-				$hits[] = 'dynamic define';
+				$hits[] = array( 'label' => 'dynamic define', 'detail' => '' );
 			}
 			$cbs = self::snippet_callback_args();
 			if ( isset( $cbs[ $name ] ) ) {
@@ -11388,12 +11676,12 @@ class BT_MCP_Risk {
 					$str   = T_CONSTANT_ENCAPSED_STRING === $cb[0] && in_array( $after, array( ',', ')' ), true );
 					$named = T_STRING === $cb[0] && ( in_array( strtolower( $cb[1] ), array( 'null', 'true', 'false' ), true ) || '(' === $after );
 					if ( ! $fn && ! $arr && ! $str && ! $named ) {
-						$hits[] = 'computed callback';
+						$hits[] = array( 'label' => 'computed callback', 'detail' => '' );
 					}
 					if ( $str ) {
 						$cbn = strtolower( ltrim( self::literal_text( $cb[1] ), '\\' ) );
 						if ( isset( $fns[ $cbn ] ) ) {
-							$hits[] = $fns[ $cbn ] . ' (as a callback)';
+							$hits[] = array( 'label' => $fns[ $cbn ] . ' (as a callback)', 'detail' => $cbn );
 						}
 					}
 					if ( 'preg_replace_callback_array' === $name && $arr ) {
@@ -11405,6 +11693,109 @@ class BT_MCP_Risk {
 			}
 		}
 		return $hits;
+	}
+
+	/**
+	 * Literal argument text of a call, or null when it is not fixed text
+	 * (variables, function calls, concatenation of non-literals).
+	 *
+	 * @param array $t   Tokens.
+	 * @param int   $i   Function name index.
+	 * @param int   $pos Argument position.
+	 * @return string|null
+	 */
+	private static function call_literal_arg( $t, $i, $pos ) {
+		$start = self::arg_start( $t, $i, $pos );
+		if ( $start < 0 ) {
+			return null;
+		}
+		$out = '';
+		$val = false;
+		$n   = count( $t );
+		for ( $k = $start; $k < $n; $k++ ) {
+			list( $id, $text ) = $t[ $k ];
+			if ( T_CONSTANT_ENCAPSED_STRING === $id ) {
+				$out .= self::literal_text( $text );
+				$val  = true;
+				continue;
+			}
+			if ( '.' === $text && 0 === $id ) {
+				continue;
+			}
+			if ( ',' === $text || ')' === $text ) {
+				break;
+			}
+			return null;
+		}
+		return $val ? $out : null;
+	}
+
+	/**
+	 * Option name detail for an option write, '*' for caches and transients,
+	 * or '' when the name cannot be read.
+	 *
+	 * @param string $name Function name.
+	 * @param array  $t    Tokens.
+	 * @param int    $i    Name index.
+	 * @return string
+	 */
+	private static function option_call_detail( $name, $t, $i ) {
+		$any = array( 'wp_load_alloptions', 'wp_cache_set', 'wp_cache_replace', 'wp_cache_delete', 'wp_cache_flush', 'set_site_transient', 'set_transient', 'delete_transient', 'delete_site_transient' );
+		if ( in_array( $name, $any, true ) ) {
+			return '*';
+		}
+		$pos = in_array( $name, array( 'update_network_option', 'add_network_option', 'delete_network_option' ), true ) ? 1 : 0;
+		$arg = self::call_literal_arg( $t, $i, $pos );
+		return null === $arg ? '' : $arg;
+	}
+
+	/**
+	 * Fixed path of an include/require expression, or null when the path
+	 * depends on a variable or other expression.
+	 *
+	 * @param array $t     Tokens.
+	 * @param int   $start First token after include/require.
+	 * @return string|null
+	 */
+	private static function include_path_text( $t, $start ) {
+		$out  = '';
+		$val  = false;
+		$n    = count( $t );
+		$open = true;
+		for ( $k = $start; $k < $n; $k++ ) {
+			list( $id, $text ) = $t[ $k ];
+			if ( ';' === $text || T_CLOSE_TAG === $id ) {
+				break;
+			}
+			if ( $open && '(' === $text ) {
+				continue;
+			}
+			$open = false;
+			if ( T_CONSTANT_ENCAPSED_STRING === $id ) {
+				$out .= self::literal_text( $text );
+				$val  = true;
+				continue;
+			}
+			if ( T_STRING === $id ) {
+				$up = strtoupper( $text );
+				if ( 'ABSPATH' === $up ) {
+					$out .= defined( 'ABSPATH' ) ? ABSPATH : '';
+					$val  = true;
+					continue;
+				}
+				if ( 'WPINC' === $up ) {
+					$out .= defined( 'WPINC' ) ? WPINC : '';
+					$val  = true;
+					continue;
+				}
+				return null;
+			}
+			if ( '.' === $text || ( ')' === $text && 0 === $id ) ) {
+				continue;
+			}
+			return null;
+		}
+		return $val ? $out : null;
 	}
 
 	/**
@@ -11420,17 +11811,38 @@ class BT_MCP_Risk {
 	 * @return string[]|null
 	 */
 	public static function scan_snippet( $code, $type = 'php' ) {
-		$code = (string) $code;
-		$type = in_array( $type, array( 'php', 'html', 'js', 'css' ), true ) ? $type : 'php';
-		$hits = array();
-		$inline = '';
+		$findings = self::scan_snippet_findings( $code, $type );
+		if ( null === $findings ) {
+			return null;
+		}
+		$labels = array();
+		foreach ( $findings as $finding ) {
+			$labels[] = $finding['label'];
+		}
+		return array_values( array_unique( $labels ) );
+	}
+
+	/**
+	 * Static scan findings: one entry with label and readable detail per
+	 * hit. Labels match scan_snippet(); details name the option, table,
+	 * class, hook or path where the scan can read it.
+	 *
+	 * @param string $code Code.
+	 * @param string $type php, html, js or css.
+	 * @return array<int,array{label:string,detail:string}>|null
+	 */
+	public static function scan_snippet_findings( $code, $type = 'php' ) {
+		$code   = (string) $code;
+		$type   = in_array( $type, array( 'php', 'html', 'js', 'css' ), true ) ? $type : 'php';
+		$findings = array();
+		$inline   = '';
 		if ( 'php' === $type || 'html' === $type ) {
 			try {
 				$raw = token_get_all( ( 'php' === $type ? "<?php\n" : '' ) . $code, TOKEN_PARSE );
 			} catch ( Throwable $e ) {
 				return null;
 			}
-			$hits = self::scan_tokens( $raw );
+			$findings = self::scan_tokens( $raw );
 			if ( 'php' === $type ) {
 				foreach ( $raw as $tok ) {
 					if ( is_array( $tok ) && T_INLINE_HTML === $tok[0] ) {
@@ -11478,7 +11890,7 @@ class BT_MCP_Risk {
 					return null;
 				}
 				if ( $m ) {
-					$hits[] = $label;
+					$findings[] = self::pattern_finding( $label, $norm );
 				}
 			}
 		}
@@ -11500,7 +11912,7 @@ class BT_MCP_Risk {
 						return null;
 					}
 					if ( $m ) {
-						$hits[] = $label;
+						$findings[] = array( 'label' => $label, 'detail' => '' );
 					}
 				}
 			}
@@ -11516,7 +11928,7 @@ class BT_MCP_Risk {
 							$host = strtolower( $h[1] );
 						}
 						if ( '' === $host || $host !== $site ) {
-							$hits[] = 'remote call to a non-site host';
+							$findings[] = array( 'label' => 'remote call to a non-site host', 'detail' => $host );
 							break;
 						}
 					}
@@ -11544,14 +11956,220 @@ class BT_MCP_Risk {
 				if ( preg_match_all( $res[ $res_type ], $subject, $m ) ) {
 					foreach ( $m[1] as $host ) {
 						if ( strtolower( $host ) !== $site ) {
-							$hits[] = 'off-site resource';
+							$findings[] = array( 'label' => 'off-site resource', 'detail' => (string) $host );
 							break;
 						}
 					}
 				}
 			}
 		}
-		return array_values( array_unique( $hits ) );
+		$mail_host = self::mail_host_in_text( $norm );
+		if ( '' !== $mail_host && self::has_network_finding( $findings ) ) {
+			$findings[] = array( 'label' => 'sending email', 'detail' => $mail_host );
+		}
+		return $findings;
+	}
+
+	/**
+	 * Pattern finding with its detail where one can be read.
+	 *
+	 * @param string $label   Pattern label.
+	 * @param string $subject Normalised subject.
+	 * @return array{label:string,detail:string}
+	 */
+	private static function pattern_finding( $label, $subject ) {
+		$detail = '';
+		if ( 'wp_delete_*' === $label ) {
+			$names = array();
+			if ( preg_match_all( '/\b(wp_delete_[a-z_]+)\s*\(/i', $subject, $m ) ) {
+				$names = array_unique( array_map( 'strtolower', $m[1] ) );
+			}
+			$detail = implode( ',', $names );
+		} elseif ( 'dangerous class' === $label ) {
+			$names = array();
+			if ( preg_match_all( '/\bnew\s+([A-Za-z_\\\\][A-Za-z0-9_\\\\]*)\s*\(/i', $subject, $m ) ) {
+				foreach ( $m[1] as $name ) {
+					$chunks = explode( '\\', strtolower( $name ) );
+					$short  = (string) end( $chunks );
+					if ( in_array( $short, self::snippet_dangerous_classes(), true ) ) {
+						$names[] = $short;
+					}
+				}
+			}
+			$detail = implode( ',', array_unique( $names ) );
+		} elseif ( 'wpdb destructive query' === $label ) {
+			$tables = self::db_tables( $subject );
+			$detail = null === $tables ? '' : implode( ',', $tables );
+		}
+		return array( 'label' => $label, 'detail' => (string) $detail );
+	}
+
+	/**
+	 * Table names a snippet's database access names, or null when a table
+	 * cannot be read.
+	 *
+	 * @param string $subject Normalised subject.
+	 * @return string[]|null
+	 */
+	private static function db_tables( $subject ) {
+		$tables = array();
+		$w      = '(?:\$wpdb|\$GLOBALS\s*\[\s*[\'"]wpdb[\'"]\s*\])';
+		$table_calls = preg_match_all( '/' . $w . '\s*->\s*(?:delete|insert|update|replace)\s*\(/i', $subject );
+		$named_calls = 0;
+		if ( preg_match_all( '/' . $w . '\s*->\s*(?:delete|insert|update|replace)\s*\(\s*(' . $w . '\s*->\s*[A-Za-z_]+|\'[^\']*\')/i', $subject, $m ) ) {
+			foreach ( $m[1] as $token ) {
+				$name = self::table_name_from_token( $token );
+				if ( null === $name ) {
+					return null;
+				}
+				$tables[] = $name;
+				$named_calls++;
+			}
+		}
+		if ( $named_calls < (int) $table_calls ) {
+			return null;
+		}
+		$query_calls = preg_match_all( '/' . $w . '\s*->\s*query\s*\(/i', $subject );
+		$read_calls  = 0;
+		if ( preg_match_all( '/' . $w . '\s*->\s*query\s*\(\s*(?:\'((?:[^\'\\\\]|\\\\.)*)\'|"((?:[^"\\\\]|\\\\.)*)")/i', $subject, $m, PREG_SET_ORDER ) ) {
+			foreach ( $m as $hit ) {
+				$sql   = isset( $hit[1] ) && '' !== $hit[1] ? $hit[1] : ( isset( $hit[2] ) ? $hit[2] : '' );
+				$names = self::sql_tables( stripcslashes( $sql ) );
+				if ( null === $names ) {
+					return null;
+				}
+				$tables = array_merge( $tables, $names );
+				$read_calls++;
+			}
+		}
+		if ( $read_calls < (int) $query_calls ) {
+			return null;
+		}
+		$raw = self::sql_tables_from_text( $subject );
+		if ( null !== $raw ) {
+			$tables = array_merge( $tables, $raw );
+		}
+		return $tables ? array_values( array_unique( $tables ) ) : null;
+	}
+
+	/**
+	 * Table name from a wpdb property or quoted literal.
+	 *
+	 * @param string $token Token.
+	 * @return string|null
+	 */
+	private static function table_name_from_token( $token ) {
+		$token = trim( (string) $token );
+		if ( preg_match( '/^(?:\$wpdb|\$GLOBALS\s*\[\s*[\'"]wpdb[\'"]\s*\])\s*->\s*([A-Za-z_]+)$/i', $token, $m ) ) {
+			return strtolower( $m[1] );
+		}
+		$token = trim( $token, "'\"" );
+		if ( '' === $token || preg_match( '/[${}\s]/', $token ) ) {
+			return null;
+		}
+		return strtolower( str_replace( '`', '', $token ) );
+	}
+
+	/**
+	 * Tables named by SQL text, or null when the SQL names none.
+	 *
+	 * @param string $sql SQL.
+	 * @return string[]|null
+	 */
+	private static function sql_tables( $sql ) {
+		$sql = str_replace( array( '`', '"' ), '', (string) $sql );
+		if ( ! preg_match_all( '/\b(?:FROM|INTO|UPDATE|JOIN|TABLE)\s+(?:IF\s+EXISTS\s+)?([A-Za-z0-9_$.\-{}]+)/i', $sql, $m ) ) {
+			return null;
+		}
+		$out = array();
+		foreach ( $m[1] as $table ) {
+			if ( preg_match( '/\{\$wpdb->(?:base_)?prefix\}([A-Za-z0-9_]+)/i', $table, $pre ) ) {
+				$out[] = strtolower( $pre[1] );
+				continue;
+			}
+			if ( preg_match( '/\{\$wpdb->([a-z_]+)\}/i', $table, $pre ) ) {
+				if ( 'prefix' === strtolower( $pre[1] ) || 'base_prefix' === strtolower( $pre[1] ) ) {
+					return null;
+				}
+				$out[] = strtolower( $pre[1] );
+				continue;
+			}
+			if ( false !== strpos( $table, '$' ) || false !== strpos( $table, '{' ) ) {
+				return null;
+			}
+			$out[] = strtolower( trim( $table, '.' ) );
+		}
+		return $out ? array_values( array_unique( $out ) ) : null;
+	}
+
+	/**
+	 * Raw SQL table names found anywhere in a subject.
+	 *
+	 * @param string $subject Subject.
+	 * @return string[]|null
+	 */
+	private static function sql_tables_from_text( $subject ) {
+		if ( ! preg_match_all( '/\b(?:DROP|TRUNCATE|ALTER)\s+TABLE\s+(?:IF\s+EXISTS\s+)?([A-Za-z0-9_$.\-{}]+)/i', $subject, $m ) ) {
+			return null;
+		}
+		return self::sql_tables( 'TABLE ' . implode( ' TABLE ', $m[1] ) );
+	}
+
+	/**
+	 * Whether the findings include a call that reaches the network.
+	 *
+	 * @param array $findings Findings.
+	 * @return bool
+	 */
+	private static function has_network_finding( $findings ) {
+		$labels = array( 'network', 'remote call to a non-site host', 'network request', 'off-site resource' );
+		foreach ( $findings as $finding ) {
+			if ( in_array( $finding['label'], $labels, true ) ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Known mail service host found in text, or ''.
+	 *
+	 * @param string $text Text.
+	 * @return string
+	 */
+	private static function mail_host_in_text( $text ) {
+		if ( ! preg_match_all( '/[A-Za-z0-9][A-Za-z0-9.\-]*\.[A-Za-z]{2,}/', (string) $text, $m ) ) {
+			return '';
+		}
+		foreach ( $m[0] as $host ) {
+			if ( self::is_mail_host( $host ) ) {
+				return strtolower( $host );
+			}
+		}
+		return '';
+	}
+
+	/**
+	 * Whether a host is a known mail service.
+	 *
+	 * @param string $host Host.
+	 * @return bool
+	 */
+	public static function is_mail_host( $host ) {
+		$host = strtolower( trim( (string) $host ) );
+		if ( '' === $host ) {
+			return false;
+		}
+		$domains = array( 'sendgrid.net', 'sendgrid.com', 'mailgun.org', 'mailgun.net', 'postmarkapp.com', 'brevo.com', 'sendinblue.com', 'mailchimp.com', 'mandrillapp.com', 'sparkpost.com', 'sparkpostmail.com', 'resend.com' );
+		foreach ( $domains as $domain ) {
+			if ( $host === $domain || substr( $host, -strlen( '.' . $domain ) ) === '.' . $domain ) {
+				return true;
+			}
+		}
+		if ( preg_match( '/(^|\.)email(-smtp)?\.[a-z0-9-]+\.amazonaws\.com$/', $host ) || 'email.amazonaws.com' === $host ) {
+			return true;
+		}
+		return false;
 	}
 
 	/**
@@ -11566,7 +12184,7 @@ class BT_MCP_Risk {
 			'network request'         => '/\b(fetch|XMLHttpRequest|sendBeacon|WebSocket|EventSource|importScripts|RTCPeerConnection)\b|\$\s*\.\s*(ajax|post|get|getJSON|getScript|load)\s*\(|\bjQuery\s*\.\s*(ajax|post|get|getJSON|getScript)\s*\(|\.\s*load\s*\(\s*[\'"`]|\bwp\s*\.\s*(apiFetch|ajax)\b|\bimport\s*\(|\bnew\s+Image\b|\.\s*src\s*=|\blocation(\.href)?\s*=|\bwindow\s*\.\s*open\s*\(|\.\s*submit\s*\(/i',
 			'script execution'        => '/\beval\s*\(|(?-i:\bFunction\s*\()|\bnew\s+Function\b|\bset(Timeout|Interval)\s*\(\s*[\'"`]|\bdocument\s*\.\s*write|\binnerHTML\b|\bouterHTML\b|insertAdjacentHTML|createElement\s*\(\s*[\'"`](script|iframe|form|object|embed)|createContextualFragment|\bjavascript\s*:/i',
 			'cookie or storage'       => '/document\s*\.\s*cookie|localStorage|sessionStorage|indexedDB|navigator\s*\.\s*credentials|\bcookieStore\b/i',
-			'admin or REST endpoint'  => '/admin-ajax|admin-post|options(-general)?\.php|wp-admin|wp-json|rest_route|_wpnonce|wpApiSettings|X-WP-Nonce|wp-login/i',
+			'admin or REST endpoint'  => '/admin-ajax|admin-post|options(-general)?\.php|wp-admin|wp-json|rest_route|_wpnonce|wpApiSettings|X-WP-Nonce|wp-login|\bwp\s*\.\s*(apiFetch|ajax)\b/i',
 		);
 		$css = array(
 			'script-capable css'      => '/expression\s*\(|behavior\s*:|-moz-binding|javascript\s*:|vbscript\s*:/i',
@@ -11586,6 +12204,7 @@ class BT_MCP_Risk {
 		}
 		return $html + $css + array(
 			'script execution'       => $js['script execution'],
+			'network request'        => $js['network request'],
 			'admin or REST endpoint' => $js['admin or REST endpoint'],
 		);
 	}
@@ -11605,6 +12224,10 @@ class BT_MCP_Risk {
 			// The handler refuses with snippets_unavailable; nothing can run.
 			return self::run( 'B6', 'Code Snippets unavailable; the handler refuses.' );
 		}
+		$health = ! array_key_exists( 'health_check', $args ) || self::truthy( $args['health_check'] );
+		if ( ! $health ) {
+			return self::park( 'B6', 'health_check false is not allowed: a snippet activation keeps the site check on.', true );
+		}
 		$raw     = isset( $args['id'] ) ? $args['id'] : null;
 		$id      = is_int( $raw ) ? $raw : ( is_string( $raw ) && ctype_digit( trim( $raw ) ) ? (int) trim( $raw ) : 0 );
 		$snippet = $id > 0 ? BT_MCP_Snippets_Adapter::find( $id ) : null;
@@ -11618,12 +12241,26 @@ class BT_MCP_Risk {
 		$label = in_array( $type, array( 'php', 'html', 'js', 'css' ), true ) ? strtoupper( $type ) : 'PHP';
 		$hits  = self::scan_snippet( (string) $snippet->code, $type );
 		if ( null === $hits ) {
-			return self::park( 'B6', 'The ' . $label . ' snippet scan could not parse the code.' );
+			return self::park( 'B6', 'The ' . $label . ' snippet scan could not parse the code.', true );
+		}
+		$mode = BT_MCP_Capabilities::mode();
+		if ( 'yolo' === $mode ) {
+			if ( class_exists( 'BT_MCP_Snippet_Check' ) ) {
+				$decision = BT_MCP_Snippet_Check::yolo_decision( (string) $snippet->code, $type );
+				if ( ! $decision['allowed'] ) {
+					return self::park( 'B6', $decision['reason'], true );
+				}
+				return self::run( 'B6', 'The ' . $label . ' snippet is allowed in YOLO.' );
+			}
+			if ( $hits ) {
+				return self::park( 'B6', $label . ' snippet uses: ' . implode( ', ', $hits ) . '.', true );
+			}
+			return self::run( 'B6', 'Clean ' . $label . ' snippet in YOLO.' );
 		}
 		if ( $hits ) {
-			return self::park( 'B6', $label . ' snippet uses: ' . implode( ', ', $hits ) . '.' );
+			return self::park( 'B6', $label . ' snippet uses: ' . implode( ', ', $hits ) . '.', true );
 		}
-		return self::run( 'B6', 'Clean ' . $label . ' snippet (health check stays on).' );
+		return self::run( 'B6', 'Clean ' . $label . ' snippet.' );
 	}
 
 	/**
@@ -12866,6 +13503,19 @@ function bt_mcp_capture_template( $args ) {
 }
 
 /**
+ * Active theme state when an install also switches the theme, else null.
+ *
+ * @param array $args Args.
+ * @return array|null
+ */
+function bt_mcp_capture_theme_install( $args ) {
+	if ( empty( $args['activate'] ) || ! BT_MCP_Risk::truthy( $args['activate'] ) ) {
+		return null;
+	}
+	return bt_mcp_capture_theme_state( array(), 'wp_switch_theme' );
+}
+
+/**
  * Active theme pair, and the target theme's version for updates.
  *
  * @param array  $args Args.
@@ -13395,6 +14045,7 @@ class BT_MCP_Queue {
 		$charset = $wpdb->get_charset_collate();
 		$sql     = "CREATE TABLE {$table} (
 			id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+			type varchar(12) NOT NULL DEFAULT 'call',
 			approval_id char(16) NOT NULL DEFAULT '',
 			token_hash char(64) NOT NULL DEFAULT '',
 			user_id bigint(20) unsigned NOT NULL DEFAULT 0,
@@ -13437,6 +14088,19 @@ class BT_MCP_Queue {
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name is prefix plus a constant; the column name is a bound value.
 		$col = $wpdb->get_var( $wpdb->prepare( "SHOW COLUMNS FROM {$table} LIKE %s", 'scope' ) );
 		return 'scope' === $col;
+	}
+
+	/**
+	 * Whether the pending table has the held-email type column.
+	 *
+	 * @return bool
+	 */
+	public static function has_type_column() {
+		global $wpdb;
+		$table = self::table();
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name is prefix plus a constant; the column name is a bound value.
+		$col = $wpdb->get_var( $wpdb->prepare( "SHOW COLUMNS FROM {$table} LIKE %s", 'type' ) );
+		return 'type' === $col;
 	}
 
 	/**
@@ -13730,6 +14394,7 @@ class BT_MCP_Queue {
 		$scope       = ( class_exists( 'BT_MCP_Presets' ) && method_exists( 'BT_MCP_Presets', 'request_scope' ) ) ? BT_MCP_Presets::request_scope() : 'full';
 		$scope       = in_array( $scope, array( 'full', 'content', 'read' ), true ) ? $scope : 'read';
 		$row         = array(
+			'type'            => 'call',
 			'approval_id'     => $approval_id,
 			'token_hash'      => hash( 'sha256', bin2hex( random_bytes( 24 ) ) ),
 			'user_id'         => $user,
@@ -13787,6 +14452,7 @@ class BT_MCP_Queue {
 		$now  = gmdate( 'Y-m-d H:i:s' );
 		$user = (int) get_current_user_id();
 		$row  = array(
+			'type'            => 'call',
 			'approval_id'     => bin2hex( random_bytes( 8 ) ),
 			'token_hash'      => hash( 'sha256', bin2hex( random_bytes( 24 ) ) ),
 			'user_id'         => $user,
@@ -13811,6 +14477,119 @@ class BT_MCP_Queue {
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- our table.
 		$ok = $wpdb->insert( self::table(), $row );
 		return false === $ok ? false : (int) $wpdb->insert_id;
+	}
+
+	/**
+	 * Store one held email message, encrypted, as a pending queue row of
+	 * type email with rule H4. Returns false when the row cannot be saved.
+	 *
+	 * @param array  $atts wp_mail() attributes.
+	 * @param string $tool Tool that was running.
+	 * @return bool
+	 */
+	public static function hold_email( $atts, $tool = '' ) {
+		global $wpdb;
+		$atts    = is_array( $atts ) ? $atts : array();
+		$files   = isset( $atts['attachments'] ) ? $atts['attachments'] : array();
+		if ( is_string( $files ) ) {
+			// wp_mail() accepts a newline-delimited string; store it as a list.
+			$files = array_values( array_filter( array_map( 'trim', preg_split( '/\r\n|\r|\n/', $files ) ), 'strlen' ) );
+		} elseif ( ! is_array( $files ) ) {
+			$files = array();
+		}
+		$message = array(
+			'to'          => isset( $atts['to'] ) ? $atts['to'] : '',
+			'subject'     => isset( $atts['subject'] ) ? (string) $atts['subject'] : '',
+			'message'     => isset( $atts['message'] ) ? (string) $atts['message'] : '',
+			'headers'     => isset( $atts['headers'] ) ? $atts['headers'] : array(),
+			'attachments' => $files,
+			'embeds'      => isset( $atts['embeds'] ) ? $atts['embeds'] : array(),
+		);
+		$enc = self::encrypt( $message );
+		if ( false === $enc ) {
+			return false;
+		}
+		$approval_id = bin2hex( random_bytes( 8 ) );
+		$scope       = ( class_exists( 'BT_MCP_Presets' ) && method_exists( 'BT_MCP_Presets', 'request_scope' ) ) ? BT_MCP_Presets::request_scope() : 'full';
+		$scope       = in_array( $scope, array( 'full', 'content', 'read' ), true ) ? $scope : 'read';
+		$row         = array(
+			'type'            => 'email',
+			'approval_id'     => $approval_id,
+			'token_hash'      => hash( 'sha256', bin2hex( random_bytes( 24 ) ) ),
+			'user_id'         => (int) get_current_user_id(),
+			'tool_name'       => substr( (string) $tool, 0, 120 ),
+			'binding'         => hash( 'sha256', 'email|' . $approval_id ),
+			'args_enc'        => $enc,
+			'target'          => __( 'Held email', 'bt-mcp' ),
+			'rule'            => 'H4',
+			'reason'          => __( 'Outgoing email held for your approval.', 'bt-mcp' ),
+			'mode'            => (string) BT_MCP_Capabilities::mode(),
+			'scope'           => $scope,
+			'before_sha'      => '',
+			'created_at'      => gmdate( 'Y-m-d H:i:s' ),
+			'expires_at'      => gmdate( 'Y-m-d H:i:s', time() + self::expiry_hours() * HOUR_IN_SECONDS ),
+			'status'          => 'pending',
+			'decided_by'      => 0,
+			'attempts'        => 0,
+			'result_audit_id' => 0,
+			'undo_id'         => 0,
+			'result'          => '',
+		);
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- direct write to the plugin's own approval table; never cached.
+		if ( false === $wpdb->insert( self::table(), $row ) ) {
+			return false;
+		}
+		$back = self::get( $approval_id );
+		return $back && hash_equals( $enc, (string) $back['args_enc'] );
+	}
+
+	/**
+	 * Atomically claim a pending held email for sending, so two requests
+	 * cannot both dispatch it.
+	 *
+	 * @param int $id Row id.
+	 * @return bool
+	 */
+	public static function claim_held_email( $id ) {
+		global $wpdb;
+		$table = self::table();
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table is prefix plus constant; row id is bound; state is read live.
+		$n = $wpdb->query( $wpdb->prepare( "UPDATE {$table} SET status = 'executing' WHERE id = %d AND type = 'email' AND status IN ('pending','stale') AND expires_at > %s", (int) $id, gmdate( 'Y-m-d H:i:s' ) ) );
+		return 1 === (int) $n;
+	}
+
+	/**
+	 * Held emails that expired without sending in the last day.
+	 *
+	 * @return int
+	 */
+	public static function expired_emails_count() {
+		global $wpdb;
+		$table = self::table();
+		$since = gmdate( 'Y-m-d H:i:s', time() - DAY_IN_SECONDS );
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table is prefix plus constant; cutoff is bound; count is read live.
+		return (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$table} WHERE type = 'email' AND status = 'expired' AND expires_at >= %s", $since ) );
+	}
+
+	/**
+	 * Settle a held email row after Send: executed or failed, args wiped.
+	 *
+	 * @param int    $id     Row id.
+	 * @param bool   $sent   Whether wp_mail returned true.
+	 * @param string $result Short result label.
+	 * @return bool
+	 */
+	public static function settle_held_email( $id, $sent, $result ) {
+		return self::update(
+			(int) $id,
+			array(
+				'status'     => $sent ? 'executed' : 'failed',
+				'args_enc'   => '',
+				'decided_by' => (int) get_current_user_id(),
+				'decided_at' => gmdate( 'Y-m-d H:i:s' ),
+				'result'     => substr( (string) $result, 0, 1000 ),
+			)
+		);
 	}
 
 	/**
@@ -14006,6 +14785,18 @@ class BT_MCP_Queue {
 	/* ---------------------------------------------------------------- */
 
 	/**
+	 * Rule code of the pending row for this exact call, or ''.
+	 *
+	 * @param string $tool Tool.
+	 * @param array  $args Args.
+	 * @return string
+	 */
+	public static function pending_rule( $tool, $args ) {
+		$row = self::pending_row( $tool, $args );
+		return $row ? (string) $row['rule'] : '';
+	}
+
+	/**
 	 * Whether the current user may decide queue rows (D4: the designated
 	 * admin user, with manage_options).
 	 *
@@ -14014,7 +14805,7 @@ class BT_MCP_Queue {
 	public static function can_decide() {
 		$admin = BT_MCP_Capabilities::admin_user_id();
 		if ( ! is_user_logged_in() || 0 === $admin || (int) get_current_user_id() !== $admin || ! current_user_can( 'manage_options' ) ) {
-			return new WP_Error( 'bt_mcp_admin_only', 'Only the designated admin user can approve or reject parked calls.', array( 'status' => 403 ) );
+			return new WP_Error( 'bt_mcp_admin_only', __( 'Only the designated admin user can approve or reject parked calls.', 'bt-mcp' ), array( 'status' => 403 ) );
 		}
 		return true;
 	}
@@ -14026,6 +14817,7 @@ class BT_MCP_Queue {
 	 * @return true|WP_Error
 	 */
 	public static function reject( $approval_id ) {
+		global $wpdb;
 		$can = self::can_decide();
 		$row = self::get( $approval_id );
 		if ( is_wp_error( $can ) ) {
@@ -14034,19 +14826,15 @@ class BT_MCP_Queue {
 		}
 		if ( ! $row || ! in_array( $row['status'], array( 'pending', 'stale' ), true ) ) {
 			BT_MCP_Audit::log( 'bt-mcp/queue-reject', array( 'id' => (string) $approval_id ), 'error', 'bt_mcp_approval_not_pending' );
-			return new WP_Error( 'bt_mcp_approval_not_pending', 'That row is not pending.', array( 'status' => 409 ) );
+			return new WP_Error( 'bt_mcp_approval_not_pending', __( 'That row is not pending.', 'bt-mcp' ), array( 'status' => 409 ) );
 		}
-		$ok = self::update(
-			(int) $row['id'],
-			array(
-				'status'     => 'rejected',
-				'args_enc'   => '',
-				'decided_by' => (int) get_current_user_id(),
-				'decided_at' => gmdate( 'Y-m-d H:i:s' ),
-			)
-		);
+		// Conditional update so a row that Send already claimed cannot be rejected too.
+		$table = self::table();
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table is prefix plus constant; id and time are bound; state is read live.
+		$changed = $wpdb->query( $wpdb->prepare( "UPDATE {$table} SET status = 'rejected', args_enc = '', decided_by = %d, decided_at = %s WHERE id = %d AND status IN ('pending','stale')", (int) get_current_user_id(), gmdate( 'Y-m-d H:i:s' ), (int) $row['id'] ) );
+		$ok      = 1 === (int) $changed;
 		BT_MCP_Audit::log( 'bt-mcp/queue-reject', array( 'id' => (string) $approval_id, 'tool' => $row['tool_name'] ), $ok ? 'ok' : 'error', 'approval=' . $row['approval_id'] . ' rule=' . $row['rule'] . ( $ok ? '' : ' read-back mismatch' ) );
-		return $ok ? true : new WP_Error( 'bt_mcp_write_mismatch', 'The rejection did not read back.', array( 'status' => 500 ) );
+		return $ok ? true : new WP_Error( 'bt_mcp_write_mismatch', __( 'The rejection did not read back.', 'bt-mcp' ), array( 'status' => 500 ) );
 	}
 
 	/**
@@ -14204,9 +14992,10 @@ class BT_MCP_Queue {
 				wp_set_current_user( $approver );
 			}
 		}
-		$audit_id = BT_MCP_Audit::max_id();
-		$undo_id  = is_array( $result ) && isset( $result['undo_id'] ) ? (int) $result['undo_id'] : 0;
-		$final    = ! ( is_array( $result ) && isset( $result['approval_final'] ) && false === $result['approval_final'] );
+		$audit_id    = BT_MCP_Audit::max_id();
+		$undo_id     = is_array( $result ) && isset( $result['undo_id'] ) ? (int) $result['undo_id'] : 0;
+		$held_emails = is_array( $result ) && ! empty( $result['held_emails'] ) ? (int) $result['held_emails'] : 0;
+		$final       = ! ( is_array( $result ) && isset( $result['approval_final'] ) && false === $result['approval_final'] );
 		if ( is_wp_error( $result ) ) {
 			$status = 'failed';
 			$text   = $result->get_error_code() . ': ' . wp_strip_all_tags( (string) $result->get_error_message() );
@@ -14215,7 +15004,7 @@ class BT_MCP_Queue {
 			$text   = 'step done; repeat the same call to finish (this approval covers it)';
 		} else {
 			$status = 'executed';
-			$text   = 'ok';
+			$text   = $held_emails > 0 ? 'ok; ' . $held_emails . ' email(s) held for approval' : 'ok';
 		}
 		$data = array(
 			'status'          => $status,
@@ -14230,12 +15019,16 @@ class BT_MCP_Queue {
 			$data['args_enc'] = '';
 		}
 		self::update( (int) $row['id'], $data );
-		return array(
+		$summary = array(
 			'approval_id' => (string) $row['approval_id'],
 			'status'      => $status,
 			'result'      => $text,
 			'undo_id'     => $undo_id,
 		);
+		if ( $held_emails > 0 ) {
+			$summary['held_emails'] = $held_emails;
+		}
+		return $summary;
 	}
 
 	/**
@@ -14292,15 +15085,42 @@ class BT_MCP_Queue {
 	}
 
 	/**
+	 * Emails sent with the customer email switch on in the last day.
+	 *
+	 * @return int
+	 */
+	public static function sent_emails_count() {
+		$since = gmdate( 'Y-m-d H:i:s', (int) current_time( 'timestamp' ) - DAY_IN_SECONDS );
+		return BT_MCP_Audit::count(
+			array(
+				'tool_name' => 'bt-mcp/mail-hold',
+				'result'    => 'ok',
+				'detail'    => 'message sent',
+				'since'     => $since,
+			)
+		);
+	}
+
+	/**
 	 * Digest body: count, tools and rules. Never args, never approve links.
 	 *
-	 * @param array $rows Pending rows.
+	 * @param array $rows    Pending rows.
+	 * @param int   $expired Held emails that expired.
+	 * @param int   $sent    Emails sent with the switch on.
 	 * @return string
 	 */
-	public static function digest_body( $rows ) {
+	public static function digest_body( $rows, $expired = 0, $sent = 0 ) {
 		$lines = array( count( $rows ) . ' call(s) are waiting for your approval in Second Shift.', '' );
 		foreach ( $rows as $row ) {
 			$lines[] = '- ' . $row['tool_name'] . ' (rule ' . $row['rule'] . ', expires ' . $row['expires_at'] . ' UTC)';
+		}
+		if ( (int) $expired > 0 ) {
+			$lines[] = '';
+			$lines[] = (int) $expired . ' held email(s) expired without sending.';
+		}
+		if ( (int) $sent > 0 ) {
+			$lines[] = '';
+			$lines[] = (int) $sent . ' email(s) were sent with the customer email switch on in the last day.';
 		}
 		$lines[] = '';
 		$lines[] = 'Review them in wp-admin: ' . admin_url( 'options-general.php?page=bt-mcp-approvals' );
@@ -14313,20 +15133,29 @@ class BT_MCP_Queue {
 	 * @return bool Sent.
 	 */
 	public static function send_digest() {
-		$rows = self::pending();
-		if ( ! $rows ) {
+		$rows    = self::pending();
+		$expired = self::expired_emails_count();
+		$sent    = self::sent_emails_count();
+		if ( ! $rows && $expired < 1 && $sent < 1 ) {
 			return false;
 		}
 		$admin = get_userdata( BT_MCP_Capabilities::admin_user_id() );
 		if ( ! $admin || empty( $admin->user_email ) ) {
 			return false;
 		}
-		return (bool) wp_mail( $admin->user_email, '[Second Shift] ' . count( $rows ) . ' call(s) waiting for approval', self::digest_body( $rows ) );
+		if ( $rows ) {
+			$subject = '[Second Shift] ' . count( $rows ) . ' call(s) waiting for approval';
+		} elseif ( $expired > 0 ) {
+			$subject = '[Second Shift] ' . $expired . ' held email(s) expired without sending';
+		} else {
+			$subject = '[Second Shift] ' . $sent . ' email(s) sent with the customer email switch on';
+		}
+		return (bool) wp_mail( $admin->user_email, $subject, self::digest_body( $rows, $expired, $sent ) );
 	}
 }
 
 /**
- * BT-MCP registry: on-demand exposure of the 178-tool catalog.
+ * BT-MCP registry: on-demand exposure of the 179-tool catalog.
  *
  * Only THREE abilities ever hit the wire:
  *   bt-mcp/search-tools  — keyword/domain search over the catalog (read cap)
@@ -14678,6 +15507,7 @@ class BT_MCP_Registry {
 			'wp_list_themes'      => 'class-bt-mcp-handlers-appearance-themes.php',
 			'wp_switch_theme'     => 'class-bt-mcp-handlers-appearance-themes.php',
 			'wp_update_theme'     => 'class-bt-mcp-handlers-appearance-themes.php',
+			'wp_install_theme'    => 'class-bt-mcp-handlers-appearance-themes.php',
 			// Templates + global styles (5, 2 dangerous).
 			'wp_get_template'     => 'class-bt-mcp-handlers-appearance-templates.php',
 			'wp_list_templates'   => 'class-bt-mcp-handlers-appearance-templates.php',
@@ -14923,6 +15753,10 @@ public static function search_tools( $args ) {
 	 * @return array
 	 */
 	private static function gating_decision( $name, $call_args, $verdict ) {
+		$health_refusal = self::health_check_refusal( $name, $call_args );
+		if ( is_wp_error( $health_refusal ) ) {
+			return self::refused_report( $health_refusal );
+		}
 		if ( 'wp_run_ability' === $name && function_exists( 'bt_mcp_abilities_blocked_error' ) ) {
 			$blocked = bt_mcp_abilities_blocked_error( $call_args );
 			if ( is_wp_error( $blocked ) ) {
@@ -14980,6 +15814,27 @@ public static function search_tools( $args ) {
 			$report['would_need_approval'] = $permitted && ! $approved && bt_mcp_abilities_preview_needs_approval( $call_args );
 		}
 		return $report;
+	}
+
+	/**
+	 * YOLO refuses a snippet activation that skips the site check.
+	 *
+	 * @param string $name Tool.
+	 * @param array  $args Call arguments.
+	 * @return true|WP_Error
+	 */
+	private static function health_check_refusal( $name, $args ) {
+		if ( 'yolo' !== BT_MCP_Capabilities::mode() || 'wp_activate_snippet' !== $name ) {
+			return true;
+		}
+		if ( ! is_array( $args ) || ! array_key_exists( 'health_check', $args ) || BT_MCP_Risk::truthy( $args['health_check'] ) ) {
+			return true;
+		}
+		return new WP_Error(
+			'bt_mcp_health_check_required',
+			'health_check false is not allowed in YOLO: a snippet activation keeps the site check on. Nothing was changed.',
+			array( 'status' => 409 )
+		);
 	}
 
 	/**
@@ -15311,6 +16166,12 @@ public static function search_tools( $args ) {
 		$mode   = BT_MCP_Capabilities::mode();
 		$writes = ! empty( $catalog[ $name ]['writes'] );
 
+		$health_refusal = self::health_check_refusal( $name, $handler_args );
+		if ( is_wp_error( $health_refusal ) ) {
+			BT_MCP_Audit::log( $name, $tool_args, 'denied', $health_refusal->get_error_code() );
+			return self::with_mode( $health_refusal );
+		}
+
 		// Step 1 of the decision order: a blocked action is refused before
 		// the admin pin, preview, approval row or token can let it run.
 		if ( 'wp_run_ability' === $name && function_exists( 'bt_mcp_abilities_blocked_error' ) ) {
@@ -15355,10 +16216,11 @@ public static function search_tools( $args ) {
 			BT_MCP_Audit::log( $name, $tool_args, 'denied', 'bt_mcp_owner_blocked' );
 			return self::with_mode( $blocked );
 		}
-		$approval  = '';
-		$open_row  = null;
-		$accept_l1 = false;
-		$exec      = BT_MCP_Queue::executing();
+		$approval      = '';
+		$open_row      = null;
+		$accept_l1     = false;
+		$approved_rule = '';
+		$exec          = BT_MCP_Queue::executing();
 		if ( $exec && hash_equals( (string) $exec['binding'], BT_MCP_Queue::binding( $name, $handler_args ) ) ) {
 			// An approved queue row is re-running: only its own rule passes.
 			if ( false !== $park && ! self::rule_matches( $name, $park['rule'], $exec['rule'] ) ) {
@@ -15382,6 +16244,7 @@ public static function search_tools( $args ) {
 			if ( ! is_wp_error( $token_check ) ) {
 				$approval = $token_check;
 				if ( BT_MCP_Queue::available() ) {
+					$approved_rule = BT_MCP_Queue::pending_rule( $name, null !== $token_matched ? $token_matched : $handler_args );
 					$closed = BT_MCP_Queue::close_by_binding( $name, null !== $token_matched ? $token_matched : $handler_args );
 					if ( is_wp_error( $closed ) ) {
 						BT_MCP_Audit::log( $name, $tool_args, 'denied', $closed->get_error_code() );
@@ -15408,6 +16271,7 @@ public static function search_tools( $args ) {
 				return self::with_mode( $approval );
 			}
 			if ( BT_MCP_Queue::available() ) {
+				$approved_rule = BT_MCP_Queue::pending_rule( $name, null !== $token_matched ? $token_matched : $handler_args );
 				$closed = BT_MCP_Queue::close_by_binding( $name, null !== $token_matched ? $token_matched : $handler_args );
 				if ( is_wp_error( $closed ) ) {
 					// The target changed since parking: the token path gets
@@ -15450,6 +16314,14 @@ public static function search_tools( $args ) {
 
 		if ( false !== $park ) {
 			return self::park_call( $name, $handler_args, $park );
+		}
+
+		$accept_hc = ( $exec && 'HC' === $exec['rule'] ) || ( $open_row && 'HC' === $open_row['rule'] ) || 'HC' === $approved_rule;
+		if ( 'smart' === $mode && 'wp_activate_snippet' === $name && ! $accept_hc && ! BT_MCP_Risk::is_preview( $name, $handler_args ) ) {
+			$site_check = self::smart_site_check( $handler_args );
+			if ( false !== $site_check ) {
+				return self::park_call( $name, $handler_args, $site_check );
+			}
 		}
 
 		$fn = 'bt_mcp_handle_' . str_replace( '-', '_', sanitize_key( $name ) );
@@ -15507,8 +16379,16 @@ public static function search_tools( $args ) {
 			}
 		}
 
+		$hold_started = false;
+		if ( class_exists( 'BT_MCP_Mail_Hold' ) && ! BT_MCP_Risk::is_preview( $name, $handler_args ) ) {
+			BT_MCP_Mail_Hold::start( $name, $handler_args, self::mail_context( $name, $handler_args, $verdict, $exec, $open_row, $approval ) );
+			$hold_started = true;
+		}
 		try {
 			$call_args = $handler_args;
+			if ( $accept_hc && 'wp_activate_snippet' === $name ) {
+				$call_args['health_check'] = false;
+			}
 			if ( 'wp_run_ability' === $name ) {
 				// The bridge reports how the acting call would gate, so it sees the envelope flags the registry keeps out of bindings and allowlists.
 				foreach ( array( 'approval_token', 'untrusted_ack' ) as $key ) {
@@ -15519,9 +16399,33 @@ public static function search_tools( $args ) {
 			}
 			$result = call_user_func( $fn, $call_args );
 		} catch ( Throwable $e ) {
+			if ( $hold_started ) {
+				BT_MCP_Mail_Hold::finish();
+			}
 			self::release( $approval, $open_row );
 			self::close( $attempt_id, $name, $tool_args, 'error', 'exception:' . get_class( $e ) );
 			return self::with_mode( new WP_Error( 'bt_mcp_handler_exception', 'The tool failed unexpectedly; see the audit log.', array( 'status' => 500 ) ) );
+		}
+		$held_emails = $hold_started ? BT_MCP_Mail_Hold::finish() : 0;
+		if ( $held_emails > 0 && is_array( $result ) ) {
+			$result['held_emails'] = $held_emails;
+		}
+		// In Smart, a change-time site check that cannot run waits under HC
+		// instead of refusing with no approval row.
+		if (
+			'smart' === $mode && 'wp_activate_snippet' === $name && ! $accept_hc && ! $human
+			&& is_wp_error( $result ) && 'bt_mcp_snippet_site_unknown' === $result->get_error_code()
+		) {
+			return self::park_call(
+				$name,
+				$handler_args,
+				array(
+					'verdict' => 'park',
+					'rule'    => 'HC',
+					'reason'  => 'The site check could not run (the site could not be fetched from itself), so Smart waits before switching on a snippet.',
+				),
+				$attempt_id
+			);
 		}
 		$not_final = is_array( $result ) && isset( $result['approval_final'] ) && false === $result['approval_final'];
 		// A consumed token stays consumed, even when the call failed or was
@@ -15556,6 +16460,99 @@ public static function search_tools( $args ) {
 			$result = self::tag_untrusted( $result, $name, $sources );
 		}
 		return $result;
+	}
+
+	/**
+	 * Whether the Smart site check already ran and was not unknown for the
+	 * current call, so the handler need not probe again before activating.
+	 *
+	 * @var bool
+	 */
+	private static $site_check_passed = false;
+
+	/**
+	 * Whether this call's Smart site check already ran successfully.
+	 *
+	 * @return bool
+	 */
+	public static function site_check_passed() {
+		return self::$site_check_passed;
+	}
+
+	/**
+	 * Smart waits under rule HC when the site check cannot run before a
+	 * snippet activation. Returns the park verdict, or false to go on.
+	 *
+	 * @param array $args Handler arguments.
+	 * @return array|false
+	 */
+	private static function smart_site_check( $args ) {
+		self::$site_check_passed = false;
+		if ( ! class_exists( 'BT_MCP_Snippets_Adapter' ) || '' !== BT_MCP_Snippets_Adapter::unavailable_reason() ) {
+			return false;
+		}
+		if ( ! function_exists( 'bt_mcp_snippets_probe' ) ) {
+			return false;
+		}
+		if ( array_key_exists( 'health_check', $args ) && ! BT_MCP_Risk::truthy( $args['health_check'] ) ) {
+			return false;
+		}
+		$raw  = isset( $args['id'] ) ? $args['id'] : null;
+		$id   = is_int( $raw ) ? $raw : ( is_string( $raw ) && ctype_digit( trim( $raw ) ) ? (int) trim( $raw ) : 0 );
+		$snippet = $id > 0 ? BT_MCP_Snippets_Adapter::find( $id ) : null;
+		if ( ! $snippet || ! isset( $snippet->scope ) ) {
+			return false;
+		}
+		$scope = (string) $snippet->scope;
+		if ( ! in_array( BT_MCP_Snippets_Adapter::type_for_scope( $scope ), array( 'php', 'html', 'js', 'css' ), true ) ) {
+			return false;
+		}
+		$probe = bt_mcp_snippets_probe( $scope );
+		if ( 'ok' === $probe['state'] ) {
+			self::$site_check_passed = true;
+			return false;
+		}
+		if ( 'unknown' !== $probe['state'] ) {
+			// The site already fails; let the handler's pre-check refuse it.
+			return false;
+		}
+		return array(
+			'verdict' => 'park',
+			'rule'    => 'HC',
+			'reason'  => 'The site check could not run (the site could not be fetched from itself), so Smart waits before switching on a snippet.',
+		);
+	}
+
+	/**
+	 * Email hold context for one handler call: whether the call itself is
+	 * an email action and whether the owner's approval or Run covers it.
+	 *
+	 * @param string     $name      Tool.
+	 * @param array      $args      Handler arguments.
+	 * @param array      $verdict   Classifier verdict.
+	 * @param array|null $exec      Approved queue row being re-run.
+	 * @param array|null $open_row  Claimed approved row.
+	 * @param string     $approval  Approval token hash.
+	 * @return array
+	 */
+	private static function mail_context( $name, $args, $verdict, $exec, $open_row, $approval ) {
+		$category = isset( $verdict['action_category'] ) ? (string) $verdict['action_category'] : '';
+		if ( '' === $category && 'wp_run_ability' === $name && function_exists( 'bt_mcp_abilities_call_category' ) ) {
+			$category = (string) bt_mcp_abilities_call_category( $args );
+		}
+		$email_action = ( 'email' === $category );
+		if ( 'wp_run_cron_event' === $name ) {
+			$hook = isset( $args['hook'] ) && is_string( $args['hook'] ) ? $args['hook'] : '';
+			if ( 'H4' === BT_MCP_Risk::hook_stop( $hook ) ) {
+				$email_action = true;
+			}
+		}
+		$human     = null !== $exec || null !== $open_row || '' !== $approval;
+		$owner_run = isset( $verdict['owner_choice'] ) && 'run' === $verdict['owner_choice'];
+		return array(
+			'email_action' => $email_action,
+			'covered'      => $human || ( $email_action && $owner_run ),
+		);
 	}
 
 	/**
