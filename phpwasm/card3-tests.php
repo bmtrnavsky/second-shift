@@ -169,7 +169,9 @@ function test_nightly_backup() {
 	eq( isset( $r4['backup'] ) ? $r4['backup'] : null, $nonce, 'second call records the same backup' );
 	eq( count( c3_ledger() ), 1, 'second risky call starts no new backup' );
 	eq( count( BT_MCP_Queue::noted_since( 0 ) ), 2, 'second risky call noted too' );
+}
 
+function test_nightly_backup_entities() {
 	// A backup over 24 hours old does not count.
 	c3_reset( true );
 	c3_mode( 'yolo', 'provider' );
@@ -196,7 +198,9 @@ function test_nightly_backup() {
 	bt_mcp_snap_add_set( $ledger[0]['nonce'], time(), array( 'db', 'plugins', 'themes', 'uploads' ) );
 	$need = BT_MCP_Yolo_Night::ensure_backup( 'wp_delete_media', array( 'id' => 5 ) );
 	ok( is_array( $need ) && $ledger[0]['nonce'] === $need['backup'], 'backup with uploads satisfies media delete' );
+}
 
+function test_yolo_bk_and_approval() {
 	// owner_confirmed skips the nightly backup entirely.
 	c3_reset( true );
 	c3_mode( 'yolo', 'owner_confirmed' );
@@ -274,7 +278,9 @@ function test_backup_failures_and_bk() {
 	// Safe calls keep running under BK.
 	$safe = run( 'wp_get_site_settings', array() );
 	noerr( $safe, 'safe call still runs when backups failed twice' );
+}
 
+function test_backup_reset_and_lock() {
 	// The count starts over 24 hours after the last failure.
 	c3_reset( true );
 	c3_mode( 'yolo', 'provider' );
@@ -322,6 +328,65 @@ function test_backup_failures_and_bk() {
 }
 
 /* ------------------------------------------------------------------ */
+
+function test_yolo_busy_retry() {
+	c3_reset( true );
+	c3_mode( 'yolo', 'provider' );
+	$GLOBALS['backup_running'] = true;
+	$args = array( 'id' => 2, 'password' => 'Busy-pass' );
+	code( run( 'wp_update_user', $args ), 'bt_mcp_backup_running', 'busy provider: first call waits' );
+	eq( get_option( 'bt_mcp_yolo_backup' )['attempts'], 0, 'busy provider is not a failed attempt yet' );
+	code( run( 'wp_update_user', $args ), 'bt_mcp_backup_running', 'fresh busy provider still waits' );
+	eq( get_option( 'bt_mcp_yolo_backup' )['attempts'], 0, 'fresh busy minute still not counted' );
+	$state                = get_option( 'bt_mcp_yolo_backup' );
+	$state['busy_since']  = time() - 4000;
+	update_option( 'bt_mcp_yolo_backup', $state );
+	code( run( 'wp_update_user', $args ), 'bt_mcp_backup_running', 'busy past an hour records one failure' );
+	eq( get_option( 'bt_mcp_yolo_backup' )['attempts'], 1, 'busy past an hour counted once' );
+	$r = run( 'wp_update_user', $args );
+	code( $r, 'bt_mcp_approval_pending', 'second busy failure parks the call' );
+	eq( edata( $r, 'rule' ), 'BK', 'second busy failure parks under BK' );
+	$GLOBALS['backup_running'] = false;
+}
+
+function test_yolo_l1_risk() {
+	c3_reset( true );
+	c3_mode( 'yolo', 'provider' );
+	$GLOBALS['user_meta'][2]['description'] = array( str_repeat( 'd', BT_MCP_Undo::ROW_MAX_BYTES + 5 ) );
+	$r = run( 'wp_update_user', array( 'id' => 2, 'first_name' => 'Big' ) );
+	code( $r, 'bt_mcp_backup_running', 'YOLO L1 capture failure starts the nightly backup' );
+	ok( 'Big' !== $GLOBALS['users'][2]->first_name, 'L1 risky call did not run before the backup' );
+	$ledger = c3_ledger();
+	bt_mcp_snap_add_set( $ledger[0]['nonce'], time(), array( 'db', 'plugins', 'themes' ) );
+	noerr( run( 'wp_update_user', array( 'id' => 2, 'first_name' => 'Big' ) ), 'L1 capture failure runs on a fresh backup' );
+	eq( BT_MCP_Queue::noted_since( 0 )[0]['rule'], 'L1', 'L1 capture failure is noted as risky' );
+}
+
+function test_approved_gate_bypass() {
+	c3_reset( true );
+	c3_mode( 'yolo', 'provider' );
+	update_option( 'bt_mcp_snapshot_before_update', 30 );
+	code( bt_mcp_snapshot_before_update_gate( 'plugin', 'hello-dolly/hello.php' ), 'bt_mcp_snapshot_required', 'provider ack without a fresh backup still hits the update gate' );
+	$prop = new ReflectionProperty( 'BT_MCP_Registry', 'approved_call' );
+	$prop->setAccessible( true );
+	$prop->setValue( null, true );
+	eq( bt_mcp_snapshot_before_update_gate( 'plugin', 'hello-dolly/hello.php' ), true, 'approved call skips the update gate' );
+	$prop->setValue( null, false );
+	update_option( 'bt_mcp_snapshot_before_update', 0 );
+}
+
+function test_provider_revocation() {
+	c3_reset( true );
+	c3_mode( 'yolo', 'provider' );
+	BT_MCP_Yolo_Night::revoke_provider_ack();
+	eq( BT_MCP_Yolo_Night::backup_ack(), '', 'deactivating the provider revokes the acknowledgment' );
+	eq( BT_MCP_Capabilities::mode(), 'yolo', 'mode stays yolo after revocation' );
+	$r = run( 'wp_update_user', array( 'id' => 2, 'password' => 'After-revoke' ) );
+	code( $r, 'bt_mcp_approval_pending', 'risky call waits after revocation' );
+	eq( edata( $r, 'rule' ), 'BK', 'revoked ack parks under BK' );
+	$src = (string) $GLOBALS['plugin_sources']['bt-mcp.php'];
+	ok( false !== strpos( $src, "add_action( 'deactivated_plugin', 'bt_mcp_yolo_provider_deactivated' )" ), 'provider deactivation hook is wired' );
+}
 
 function test_lock() {
 	c3_reset( true );
@@ -377,16 +442,22 @@ function test_mcp_adapter_refusal() {
 
 /* ------------------------------------------------------------------ */
 
-function test_morning_report() {
+/**
+ * Activity fixture covering every morning-report section.
+ *
+ * @return array|null Report.
+ */
+function c3_report_fixture() {
 	c3_reset( true );
 	update_option( BT_MCP_Morning_Report::LAST_OPTION, time() - 3600 );
 	c3_mode( 'yolo', 'provider' );
 	BT_MCP_Yolo_Night::record_used( 'abc123000001', time() - 120 );
 
-	// 1. Rolled back or failed.
+	// Rolled back or failed, including an asynchronous restore rollback.
 	BT_MCP_Audit::log( 'wp_create_post', array( 'content' => 'SECRET-CONTENT' ), 'error', 'bt_mcp_update_rolled_back: front page failed' );
+	BT_MCP_Audit::log( 'bt-mcp/restore-run', array(), 'error', 'rolled_back: restore failed' );
 
-	// 2. Waiting: one parked call and one expired held email.
+	// Waiting: one parked call and one expired held email.
 	c3_mode( 'smart' );
 	$parked = run( 'wp_update_user', array( 'id' => 2, 'password' => 'SECRET-PW' ) );
 	code( $parked, 'bt_mcp_approval_pending', 'smart parks one call for the report' );
@@ -399,8 +470,8 @@ function test_morning_report() {
 	}
 	BT_MCP_Queue::sweep();
 
-	// 3. Ran, but Smart would have asked: one noted call with an undo id and
-	//    one noted row with no undo.
+	// Ran, but Smart would have asked: one noted call with an undo id and
+	// one noted row with no undo.
 	c3_mode( 'yolo', 'provider' );
 	$ran = run( 'wp_update_user', array( 'id' => 2, 'password' => 'Another-SECRET-PW' ) );
 	code( $ran, 'bt_mcp_backup_running', 'no fresh backup for the risky run in this report' );
@@ -408,12 +479,17 @@ function test_morning_report() {
 	$ran = run( 'wp_update_user', array( 'id' => 2, 'password' => 'Another-SECRET-PW' ) );
 	noerr( $ran, 'risky call runs on the recorded fresh backup' );
 	BT_MCP_Queue::note( 'wp_restore_snapshot', array( 'nonce' => 'abcdef' ), array( 'rule' => 'A2', 'reason' => 'restore' ), 'yolo', 0, 0 );
+	BT_MCP_Queue::note( 'wp_rest_write', array( 'url' => 'https://secret.example/path' ), array( 'rule' => 'A1', 'reason' => 'rest' ), 'yolo', 0, 0 );
 
-	// 5. Emails sent without asking; 6. everything else.
+	// Emails sent without asking and everything else.
 	BT_MCP_Audit::log( 'bt-mcp/mail-hold', array(), 'ok', 'message sent' );
 	BT_MCP_Audit::log( 'wp_update_post', array( 'post_id' => 9 ), 'ok', 'undo=4' );
+	BT_MCP_Audit::log( 'wp_rest_write', array( 'url' => 'https://secret.example/other' ), 'ok', 'undo=6' );
+	return c3_morning();
+}
 
-	$report = c3_morning();
+function test_morning_report() {
+	$report = c3_report_fixture();
 	ok( is_array( $report ) && isset( $report['body'] ), 'report builds' );
 	$body = $report['body'];
 	$p1 = strpos( $body, 'Rolled back or failed' );
@@ -428,6 +504,7 @@ function test_morning_report() {
 	ok( false !== $p5 && $p4 < $p5, 'backup comes before emails sent' );
 	ok( false !== $p6 && $p5 < $p6, 'emails sent comes before everything else' );
 	ok( false !== strpos( $body, 'wp_create_post' ) && false !== strpos( $body, 'bt_mcp_update_rolled_back' ), 'failed section lists the failed tool and code' );
+	ok( false !== strpos( $body, 'bt-mcp/restore-run' ), 'failed section lists an asynchronous restore rollback' );
 	ok( false !== strpos( $body, 'wp_update_user (rule B1' ), 'waiting section lists the parked call' );
 	ok( false !== strpos( $body, 'expired without sending' ), 'waiting section counts the expired held email' );
 	ok( false !== strpos( $body, 'wp_update_user on id=2 at ' ), 'risky section lists tool, target and time' );
@@ -436,10 +513,17 @@ function test_morning_report() {
 	ok( false !== strpos( $body, 'Backup: abc123000001 finished at ' ), 'backup section shows id and time' );
 	ok( false !== strpos( $body, 'email(s) were sent without asking' ), 'sent section counts emails sent without asking' );
 	ok( false !== strpos( $body, 'other call(s) ran' ), 'everything else is a count' );
+}
+
+function test_morning_report_privacy() {
+	$report = c3_report_fixture();
+	$body   = (string) $report['body'];
 	ok( false === strpos( $body, 'SECRET-PW' ) && false === strpos( $body, 'SECRET-CONTENT' ) && false === strpos( $body, 'SECRET-MAIL' ), 'report never shows arguments or content' );
 	ok( false === stripos( $body, 'approval_token' ) && false === strpos( $body, 'customer@example.test' ), 'report never shows a token or a held recipient' );
-	ok( false !== strpos( $body, 'bp-mcp-approvals' ) || false !== strpos( $body, 'page=bt-mcp-approvals' ), 'report links the approvals screen' );
+	ok( false === stripos( $body, 'http' ) && false === strpos( $body, 'secret.example' ) && false === strpos( $body, 'page=bt-mcp-approvals' ), 'report contains no links' );
+}
 
+function test_morning_report_delivery() {
 	// owner_confirmed reports the host-backup confirmation line.
 	c3_reset( true );
 	update_option( BT_MCP_Morning_Report::LAST_OPTION, time() - 3600 );

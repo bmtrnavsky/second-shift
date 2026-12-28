@@ -1153,34 +1153,7 @@ class BT_MCP_Queue {
 	}
 
 	/**
-	 * Digest body: count, tools and rules. Never args, never approve links.
-	 *
-	 * @param array $rows    Pending rows.
-	 * @param int   $expired Held emails that expired.
-	 * @param int   $sent    Emails sent with the switch on.
-	 * @return string
-	 */
-	public static function digest_body( $rows, $expired = 0, $sent = 0 ) {
-		$lines = array( count( $rows ) . ' call(s) are waiting for your approval in Second Shift.', '' );
-		foreach ( $rows as $row ) {
-			$lines[] = '- ' . $row['tool_name'] . ' (rule ' . $row['rule'] . ', expires ' . $row['expires_at'] . ' UTC)';
-		}
-		if ( (int) $expired > 0 ) {
-			$lines[] = '';
-			$lines[] = (int) $expired . ' held email(s) expired without sending.';
-		}
-		if ( (int) $sent > 0 ) {
-			$lines[] = '';
-			$lines[] = (int) $sent . ' email(s) were sent with the customer email switch on in the last day.';
-		}
-		$lines[] = '';
-		$lines[] = 'Review them in wp-admin: ' . admin_url( 'options-general.php?page=bt-mcp-approvals' );
-		return implode( "\n", $lines );
-	}
-
-	/**
-	 * Cron callback: email the admin user the morning report (or the old
-	 * waiting-call digest when the report class is unavailable).
+	 * Cron callback: email the admin user the morning report.
 	 *
 	 * @return bool Sent.
 	 */

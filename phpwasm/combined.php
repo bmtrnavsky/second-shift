@@ -11497,6 +11497,38 @@ class BT_MCP_Morning_Report {
 	}
 
 	/**
+	 * A UTC timestamp as site-time text.
+	 *
+	 * @param int $time UTC timestamp.
+	 * @return string
+	 */
+	private static function site_ts( $time ) {
+		$offset = (float) get_option( 'gmt_offset', 0 ) * HOUR_IN_SECONDS;
+		return gmdate( 'Y-m-d H:i:s', (int) $time + (int) $offset );
+	}
+
+	/**
+	 * A queue UTC datetime string as site-time text.
+	 *
+	 * @param string $sql UTC datetime.
+	 * @return string
+	 */
+	private static function site_mysql( $sql ) {
+		$ts = strtotime( $sql . ' UTC' );
+		return false === $ts ? (string) $sql : self::site_ts( $ts );
+	}
+
+	/**
+	 * Target text safe for an email: no URLs.
+	 *
+	 * @param string $target Target summary.
+	 * @return string
+	 */
+	private static function target_text( $target ) {
+		return (string) preg_replace( '#\S*://\S*#', 'url', (string) $target );
+	}
+
+	/**
 	 * Audit rows that failed or were rolled back.
 	 *
 	 * @param array $rows Audit rows in the window.
@@ -11516,7 +11548,7 @@ class BT_MCP_Morning_Report {
 				continue;
 			}
 			$code    = strtok( trim( $detail ), ' ' );
-			$lines[] = '- ' . $tool . ' on ' . (string) $row['target'] . ' at ' . (string) $row['logged_at'] . ' UTC' . ( '' !== $code && false !== $code ? ': ' . $code : '' );
+			$lines[] = '- ' . $tool . ' on ' . self::target_text( (string) $row['target'] ) . ' at ' . (string) $row['logged_at'] . ' site time' . ( '' !== $code && false !== $code ? ': ' . $code : '' );
 		}
 		return $lines;
 	}
@@ -11532,7 +11564,7 @@ class BT_MCP_Morning_Report {
 	private static function waiting_lines( $rows, $expired_mail, $expired_call ) {
 		$lines = array();
 		foreach ( $rows as $row ) {
-			$lines[] = '- ' . $row['tool_name'] . ' (rule ' . $row['rule'] . ', expires ' . $row['expires_at'] . ' UTC)';
+			$lines[] = '- ' . $row['tool_name'] . ' (rule ' . $row['rule'] . ', expires ' . self::site_mysql( (string) $row['expires_at'] ) . ' site time)';
 		}
 		if ( (int) $expired_mail > 0 ) {
 			$lines[] = (int) $expired_mail . ' held email(s) expired without sending.';
@@ -11555,7 +11587,7 @@ class BT_MCP_Morning_Report {
 		$lines = array();
 		foreach ( $noted as $row ) {
 			$undo    = (int) $row['undo_id'] > 0 ? 'undo ' . (int) $row['undo_id'] : __( "can't be undone", 'bt-mcp' );
-			$lines[] = '- ' . $row['tool_name'] . ' on ' . $row['target'] . ' at ' . $row['created_at'] . ' UTC; ' . $undo;
+			$lines[] = '- ' . $row['tool_name'] . ' on ' . self::target_text( (string) $row['target'] ) . ' at ' . self::site_mysql( (string) $row['created_at'] ) . ' site time; ' . $undo;
 		}
 		if ( (int) $missing > 0 ) {
 			$lines[] = sprintf( __( '%d risky call(s) ran, but their details are missing.', 'bt-mcp' ), (int) $missing );
@@ -11591,7 +11623,7 @@ class BT_MCP_Morning_Report {
 		$used = get_option( BT_MCP_Yolo_Night::USED_OPTION, array() );
 		$when_used = is_array( $used ) && ! empty( $used['nonce'] ) && ( (int) $used['time'] >= $since || ( isset( $used['used_at'] ) && (int) $used['used_at'] >= $since ) );
 		if ( $when_used ) {
-			return array( sprintf( __( 'Backup: %1$s finished at %2$s UTC.', 'bt-mcp' ), (string) $used['nonce'], gmdate( 'Y-m-d H:i:s', (int) $used['time'] ) ) );
+			return array( sprintf( __( 'Backup: %1$s finished at %2$s site time.', 'bt-mcp' ), (string) $used['nonce'], self::site_ts( (int) $used['time'] ) ) );
 		}
 		$provider = BT_MCP_Yolo_Night::provider();
 		if ( $provider && BT_MCP_Yolo_Night::provider_active( $provider ) && function_exists( 'bt_mcp_snapshot_state' ) ) {
@@ -11599,7 +11631,7 @@ class BT_MCP_Morning_Report {
 			$ledger = bt_mcp_snapshot_ledger();
 			foreach ( $sets as $nonce => $set ) {
 				if ( (int) $set['timestamp'] >= $since && bt_mcp_snapshot_covers( $set, array( 'db', 'plugins', 'themes' ) ) && 'finished' === bt_mcp_snapshot_state( $provider, $sets, $ledger, (string) $nonce ) ) {
-					return array( sprintf( __( 'Backup: %1$s finished at %2$s UTC.', 'bt-mcp' ), (string) $nonce, gmdate( 'Y-m-d H:i:s', (int) $set['timestamp'] ) ) );
+					return array( sprintf( __( 'Backup: %1$s finished at %2$s site time.', 'bt-mcp' ), (string) $nonce, self::site_ts( (int) $set['timestamp'] ) ) );
 				}
 			}
 		}
@@ -11607,8 +11639,8 @@ class BT_MCP_Morning_Report {
 	}
 
 	/**
-	 * Noted rows that point at an audit row (so the "everything else" count
-	 * subtracts exactly the calls that section 3 already lists).
+	 * Noted rows that point at an audit row, so the "everything else" count
+	 * subtracts exactly the calls the risky-calls list already prints.
 	 *
 	 * @param array $noted Queue rows.
 	 * @return int
@@ -11681,8 +11713,7 @@ class BT_MCP_Morning_Report {
 			}
 			$out[] = '';
 		}
-		$out[] = 'Review them in wp-admin: ' . admin_url( 'options-general.php?page=bt-mcp-approvals' );
-		return implode( "\n", $out );
+		return rtrim( implode( "\n", $out ) );
 	}
 }
 
@@ -16641,34 +16672,7 @@ class BT_MCP_Queue {
 	}
 
 	/**
-	 * Digest body: count, tools and rules. Never args, never approve links.
-	 *
-	 * @param array $rows    Pending rows.
-	 * @param int   $expired Held emails that expired.
-	 * @param int   $sent    Emails sent with the switch on.
-	 * @return string
-	 */
-	public static function digest_body( $rows, $expired = 0, $sent = 0 ) {
-		$lines = array( count( $rows ) . ' call(s) are waiting for your approval in Second Shift.', '' );
-		foreach ( $rows as $row ) {
-			$lines[] = '- ' . $row['tool_name'] . ' (rule ' . $row['rule'] . ', expires ' . $row['expires_at'] . ' UTC)';
-		}
-		if ( (int) $expired > 0 ) {
-			$lines[] = '';
-			$lines[] = (int) $expired . ' held email(s) expired without sending.';
-		}
-		if ( (int) $sent > 0 ) {
-			$lines[] = '';
-			$lines[] = (int) $sent . ' email(s) were sent with the customer email switch on in the last day.';
-		}
-		$lines[] = '';
-		$lines[] = 'Review them in wp-admin: ' . admin_url( 'options-general.php?page=bt-mcp-approvals' );
-		return implode( "\n", $lines );
-	}
-
-	/**
-	 * Cron callback: email the admin user the morning report (or the old
-	 * waiting-call digest when the report class is unavailable).
+	 * Cron callback: email the admin user the morning report.
 	 *
 	 * @return bool Sent.
 	 */

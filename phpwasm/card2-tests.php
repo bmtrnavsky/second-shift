@@ -574,8 +574,6 @@ function test_email_hold() {
 	noerr( BT_MCP_Queue::send_digest(), 'digest sends when expired held email exists' );
 	eq( count( $GLOBALS['mail'] ), 1, 'digest sent one email' );
 	ok( false !== strpos( $GLOBALS['mail'][0]['body'], 'expired without sending' ), 'digest body counts expired held email' );
-	ok( false !== strpos( BT_MCP_Queue::digest_body( array(), 0, 2 ), '2 email(s) were sent' ), 'digest body counts sent emails' );
-	ok( false === strpos( BT_MCP_Queue::digest_body( array(), 1, 0 ), 'were sent' ), 'digest body omits sent line when none sent' );
 
 	// Malformed recipient token containing an admin address is held.
 	c2_reset( 'yolo' );

@@ -581,20 +581,65 @@ class BT_MCP_Admin {
 		}
 		if ( 'provider' === $backup ) {
 			if ( ! $has_provider ) {
-				return new WP_Error( 'bt_mcp_yolo_backup_unavailable', 'UpdraftPlus is not active, so YOLO cannot use it for the nightly backup. Install UpdraftPlus, or confirm you have a full backup from your web host.' );
+				return new WP_Error( 'bt_mcp_yolo_backup_unavailable', __( 'UpdraftPlus is not active, so YOLO cannot use it for the nightly backup. Install UpdraftPlus, or confirm you have a full backup from your web host.', 'bt-mcp' ) );
 			}
 			if ( true !== $provider_ok ) {
-				return new WP_Error( 'bt_mcp_yolo_confirm', 'YOLO needs the confirm box: destructive calls run without approval. Before-state and audit stay on.' );
+				return new WP_Error( 'bt_mcp_yolo_confirm', __( 'YOLO needs the confirm box: destructive calls run without approval. Before-state and audit stay on.', 'bt-mcp' ) );
 			}
 			return 'provider';
 		}
 		if ( 'owner_confirmed' === $backup ) {
 			if ( true !== $owner_confirm ) {
-				return new WP_Error( 'bt_mcp_yolo_backup_confirm', 'Tick "I have a backup, and I understand some changes can\'t be undone." WordPress\'s own export is not a full backup.' );
+				return new WP_Error( 'bt_mcp_yolo_backup_confirm', __( 'Tick "I have a backup, and I understand some changes can\'t be undone." WordPress\'s own export is not a full backup.', 'bt-mcp' ) );
 			}
 			return 'owner_confirmed';
 		}
-		return new WP_Error( 'bt_mcp_yolo_backup_choice', 'YOLO needs a backup choice: install UpdraftPlus, or confirm you have a full backup from your web host.' );
+		return new WP_Error( 'bt_mcp_yolo_backup_choice', __( 'YOLO needs a backup choice: install UpdraftPlus, or confirm you have a full backup from your web host.', 'bt-mcp' ) );
+	}
+
+	/**
+	 * Print the YOLO backup choice fields, shared by the mode form and the
+	 * locked-mode confirm form.
+	 *
+	 * @param bool $has_backup  A full-snapshot backup provider is active.
+	 * @param bool $locked      The mode form is pinned by BT_MCP_MODE.
+	 * @param bool $confirm_form True inside the separate confirm-backup form.
+	 */
+	private static function yolo_backup_fields( $has_backup, $locked, $confirm_form = false ) {
+		if ( $has_backup ) {
+			echo '<input type="hidden" name="bt_mcp_yolo_backup" value="provider" />';
+			$label = $confirm_form
+				? __( 'Use UpdraftPlus for the nightly backup before risky changes.', 'bt-mcp' )
+				: __( 'Destructive calls run without approval. Before-state and audit stay on.', 'bt-mcp' );
+			printf(
+				'<p><label><input type="checkbox" name="bt_mcp_yolo_confirm" value="1" %s /> %s</label></p>',
+				$locked ? 'disabled="disabled"' : '',
+				esc_html( $label )
+			);
+			return;
+		}
+		printf(
+			'<p><a class="button button-primary" href="%s">%s</a></p>',
+			esc_url( admin_url( 'plugin-install.php?s=updraftplus&tab=search&type=term' ) ),
+			esc_html__( 'Install UpdraftPlus', 'bt-mcp' )
+		);
+		if ( ! $confirm_form ) {
+			echo '<p>' . esc_html__( 'No backup plugin is active. Install UpdraftPlus, or below, continue without it.', 'bt-mcp' ) . '</p>';
+		}
+		echo '<p>' . esc_html__( "Before continuing without a backup plugin: make a full backup of your site's files and database from your web host. WordPress's own export is not a full backup.", 'bt-mcp' ) . '</p>';
+		if ( ! $confirm_form ) {
+			printf(
+				'<p><label><input type="checkbox" name="bt_mcp_yolo_confirm" value="1" %s /> %s</label></p>',
+				$locked ? 'disabled="disabled"' : '',
+				esc_html__( 'Destructive calls run without approval. Before-state and audit stay on.', 'bt-mcp' )
+			);
+		}
+		echo '<input type="hidden" name="bt_mcp_yolo_backup" value="owner_confirmed" />';
+		printf(
+			'<p><label><input type="checkbox" name="bt_mcp_yolo_owner_confirm" value="1" %s /> %s</label></p>',
+			$locked ? 'disabled="disabled"' : '',
+			esc_html__( "Continue without it: I have a backup, and I understand some changes can't be undone.", 'bt-mcp' )
+		);
 	}
 
 	/**
@@ -682,11 +727,11 @@ class BT_MCP_Admin {
 		$args = array( 'key' => 'bt_mcp_yolo_ack' );
 		if ( ! current_user_can( 'manage_options' ) ) {
 			BT_MCP_Audit::log( 'bt-mcp/admin-yolo-ack', $args, 'denied', 'bt_mcp_forbidden' );
-			return new WP_Error( 'bt_mcp_forbidden', 'Confirming a backup for YOLO needs manage_options.' );
+			return new WP_Error( 'bt_mcp_forbidden', __( 'Confirming a backup for YOLO needs manage_options.', 'bt-mcp' ) );
 		}
 		if ( 'yolo' !== BT_MCP_Capabilities::mode() ) {
 			BT_MCP_Audit::log( 'bt-mcp/admin-yolo-ack', $args, 'denied', 'bt_mcp_not_yolo' );
-			return new WP_Error( 'bt_mcp_not_yolo', 'Backup confirmation is for YOLO mode only.' );
+			return new WP_Error( 'bt_mcp_not_yolo', __( 'Backup confirmation is for YOLO mode only.', 'bt-mcp' ) );
 		}
 		$choice = self::validate_yolo_backup( $backup, true === $owner_confirm, true === $provider_confirm );
 		if ( is_wp_error( $choice ) ) {
@@ -702,7 +747,7 @@ class BT_MCP_Admin {
 		update_option( 'bt_mcp_yolo_ack', $ack, false );
 		$ok = get_option( 'bt_mcp_yolo_ack', null ) === $ack;
 		BT_MCP_Audit::log( 'bt-mcp/admin-yolo-ack', $args, $ok ? 'ok' : 'error', sprintf( 'backup %s->%s%s', '' === $old ? 'none' : $old, $choice, $ok ? '' : ' read-back mismatch' ) );
-		return $ok ? true : new WP_Error( 'bt_mcp_write_mismatch', 'The backup confirmation did not read back as written.' );
+		return $ok ? true : new WP_Error( 'bt_mcp_write_mismatch', __( 'The backup confirmation did not read back as written.', 'bt-mcp' ) );
 	}
 
 	/**
@@ -865,17 +910,7 @@ class BT_MCP_Admin {
 				<p><label><input type="radio" name="bt_mcp_mode" value="smart" <?php checked( 'smart', $bt_mcp_mode ); ?> <?php disabled( $bt_mcp_locked ); ?> /> Smart (default): everything runs except truly destructive calls, which park for your morning approval.</label><br />
 				<label><input type="radio" name="bt_mcp_mode" value="safe" <?php checked( 'safe', $bt_mcp_mode ); ?> <?php disabled( $bt_mcp_locked ); ?> /> Safe: every dangerous call, and every call Smart would park, asks for approval first.</label><br />
 				<label><input type="radio" name="bt_mcp_mode" value="yolo" <?php checked( 'yolo', $bt_mcp_mode ); ?> <?php disabled( $bt_mcp_locked ); ?> /> YOLO (opt-in): runs nearly everything; the stop list still asks for your approval.</label></p>
-				<?php if ( $bt_mcp_has_backup ) : ?>
-					<input type="hidden" name="bt_mcp_yolo_backup" value="provider" />
-					<p><label><input type="checkbox" name="bt_mcp_yolo_confirm" value="1" <?php disabled( $bt_mcp_locked ); ?> /> <?php esc_html_e( 'Destructive calls run without approval. Before-state and audit stay on.', 'bt-mcp' ); ?></label></p>
-				<?php else : ?>
-					<p><a class="button button-primary" href="<?php echo esc_url( admin_url( 'plugin-install.php?s=updraftplus&tab=search&type=term' ) ); ?>"><?php esc_html_e( 'Install UpdraftPlus', 'bt-mcp' ); ?></a></p>
-					<p><?php esc_html_e( 'No backup plugin is active. Install UpdraftPlus, or below, continue without it.', 'bt-mcp' ); ?></p>
-					<p><?php esc_html_e( "Before continuing without a backup plugin: make a full backup of your site's files and database from your web host. WordPress's own export is not a full backup.", 'bt-mcp' ); ?></p>
-					<p><label><input type="checkbox" name="bt_mcp_yolo_confirm" value="1" <?php disabled( $bt_mcp_locked ); ?> /> <?php esc_html_e( 'Destructive calls run without approval. Before-state and audit stay on.', 'bt-mcp' ); ?></label></p>
-					<input type="hidden" name="bt_mcp_yolo_backup" value="owner_confirmed" />
-					<p><label><input type="checkbox" name="bt_mcp_yolo_owner_confirm" value="1" <?php disabled( $bt_mcp_locked ); ?> /> <?php esc_html_e( "Continue without it: I have a backup, and I understand some changes can't be undone.", 'bt-mcp' ); ?></label></p>
-				<?php endif; ?>
+				<?php self::yolo_backup_fields( $bt_mcp_has_backup, $bt_mcp_locked ); ?>
 				<p>YOLO replaces the old full-autonomy checkbox: it runs nearly everything, and the stop list still waits.<?php echo $mail_replaced ? ' ' . esc_html__( 'Warning: a plugin has replaced wp_mail(), so Second Shift cannot hold outgoing email on this site.', 'bt-mcp' ) : ''; ?></p>
 				<p>The audit log and the before-state ledger record every write in every mode.</p>
 				<p><?php esc_html_e( 'The 7 a.m. email runs on WordPress cron, so a quiet site may get it late.', 'bt-mcp' ); ?></p>
@@ -890,15 +925,7 @@ class BT_MCP_Admin {
 				<p><?php esc_html_e( 'The mode is locked on YOLO. Risky changes wait until you confirm a backup here.', 'bt-mcp' ); ?></p>
 				<form method="post">
 					<?php wp_nonce_field( 'bt_mcp_confirm_yolo_backup' ); ?>
-					<?php if ( $bt_mcp_has_backup ) : ?>
-						<input type="hidden" name="bt_mcp_yolo_backup" value="provider" />
-						<p><label><input type="checkbox" name="bt_mcp_yolo_confirm" value="1" /> <?php esc_html_e( 'Use UpdraftPlus for the nightly backup before risky changes.', 'bt-mcp' ); ?></label></p>
-					<?php else : ?>
-						<p><a class="button button-primary" href="<?php echo esc_url( admin_url( 'plugin-install.php?s=updraftplus&tab=search&type=term' ) ); ?>"><?php esc_html_e( 'Install UpdraftPlus', 'bt-mcp' ); ?></a></p>
-						<p><?php esc_html_e( "Before continuing without a backup plugin: make a full backup of your site's files and database from your web host. WordPress's own export is not a full backup.", 'bt-mcp' ); ?></p>
-						<input type="hidden" name="bt_mcp_yolo_backup" value="owner_confirmed" />
-						<p><label><input type="checkbox" name="bt_mcp_yolo_owner_confirm" value="1" /> <?php esc_html_e( "Continue without it: I have a backup, and I understand some changes can't be undone.", 'bt-mcp' ); ?></label></p>
-					<?php endif; ?>
+					<?php self::yolo_backup_fields( $bt_mcp_has_backup, false, true ); ?>
 					<p><input type="submit" name="bt_mcp_confirm_yolo_backup" class="button" value="<?php esc_attr_e( 'Confirm backup for YOLO', 'bt-mcp' ); ?>" /></p>
 				</form>
 			<?php endif; ?>

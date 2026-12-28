@@ -1377,7 +1377,7 @@ function test_queue() {
 	eq( $mail['to'], 'brad@example.test', 'digest to the designated admin' );
 	ok( false !== strpos( $mail['subject'], '2 call(s)' ), 'subject has the count' );
 	ok( false !== strpos( $mail['body'], 'wp_update_user (rule B1' ) && false !== strpos( $mail['body'], 'wp_delete_user (rule A1' ), 'body lists tools and rules' );
-	ok( false !== strpos( $mail['body'], 'page=bt-mcp-approvals' ), 'body links the screen' );
+	ok( false === stripos( $mail['body'], 'http' ) && false === strpos( $mail['body'], 'page=bt-mcp-approvals' ), 'body has no links' );
 	ok( false === strpos( $mail['body'], 'digest-pw' ) && false === strpos( $mail['body'], 'reassign' ) && false === stripos( $mail['body'], 'approve' . '=' ), 'digest has no args and no approve link (D12)' );
 	$next = BT_MCP_Queue::next_digest_time();
 	ok( $next > time() && $next <= time() + 86400, 'next digest within 24 h' );
