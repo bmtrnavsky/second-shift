@@ -148,6 +148,11 @@ if ( ! function_exists( 'admin_url' ) ) {
 		return 'https://example.test/wp-admin/' . ltrim( (string) $path, '/' );
 	}
 }
+if ( ! function_exists( 'rest_get_authenticated_app_password' ) ) {
+	function rest_get_authenticated_app_password() {
+		return isset( $GLOBALS['authenticated_app_password'] ) ? $GLOBALS['authenticated_app_password'] : null;
+	}
+}
 
 /**
  * Reset per-test state, keeping the abilities registry (a per-request
@@ -159,6 +164,8 @@ function abilities_reset() {
 	$GLOBALS['doing_it_wrong'] = array();
 	$GLOBALS['mail']           = array();
 	$GLOBALS['wp_version']     = '7.1.3';
+	$GLOBALS['authenticated_app_password'] = null;
+	$GLOBALS['app_passwords']  = array();
 	unset( $GLOBALS['options']['bt_mcp_abilities_bridge'] );
 	if ( class_exists( 'BT_MCP_Server' ) && method_exists( 'BT_MCP_Server', 'reset_request_state' ) ) {
 		BT_MCP_Server::reset_request_state();

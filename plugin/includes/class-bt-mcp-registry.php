@@ -478,6 +478,16 @@ public static function search_tools( $args ) {
 				++$hidden;
 				continue;
 			}
+			// The bridge row is a write; a read-only credential's scope is only known per ability, so search does not advertise it.
+			if ( 'wp_run_ability' === $name && class_exists( 'BT_MCP_Presets' ) && 'read' === BT_MCP_Presets::request_scope() ) {
+				++$hidden;
+				continue;
+			}
+			// The bridge row is a write; a read-only credential's scope is only known per ability, so search does not advertise it.
+			if ( 'wp_run_ability' === $name && class_exists( 'BT_MCP_Presets' ) && 'read' === BT_MCP_Presets::request_scope() ) {
+				++$hidden;
+				continue;
+			}
 			$out[] = array(
 				'name'        => $name,
 				'description' => $def['description'],
@@ -855,7 +865,7 @@ public static function search_tools( $args ) {
 		// owner already approved: that human decision covers the exact bound
 		// call, and re-gating it would burn a single-use token.
 		$taint = self::untrusted_taint();
-		$risky = ! empty( $catalog[ $name ]['writes'] ) || ! empty( $catalog[ $name ]['dangerous'] );
+		$risky = BT_MCP_Capabilities::needs_untrusted_ack( $name, $handler_args );
 		$human = $exec || null !== $open_row || '' !== $approval;
 		if ( $taint && $risky && false === $park && ! $human && ! BT_MCP_Risk::is_preview( $name, $handler_args ) ) {
 			$ack = isset( $tool_args['untrusted_ack'] ) ? $tool_args['untrusted_ack'] : null;

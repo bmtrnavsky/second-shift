@@ -167,11 +167,62 @@ class BT_MCP_Queue {
 	 * @return string
 	 */
 	public static function target_sha( $tool, $args ) {
+		$sha = self::fresh_target_sha( $tool, $args );
+		return is_wp_error( $sha ) ? 'capture_failed' : $sha;
+	}
+
+	/**
+	 * Fresh before-state hash, or the plain reason it cannot be read (a
+	 * missing tool file or plugin is not a changed target).
+	 *
+	 * @param string $tool Tool.
+	 * @param array  $args Args.
+	 * @return string|WP_Error
+	 */
+	public static function fresh_target_sha( $tool, $args ) {
+		$hashes = self::fresh_target_shas( $tool, $args );
+		return is_wp_error( $hashes ) ? $hashes : (string) $hashes[0];
+	}
+
+	/**
+	 * Hashes a stamped row may carry: the real target hash first, plus the
+	 * older redacted-state hash so rows parked before the fix still match.
+	 *
+	 * @param string $tool Tool.
+	 * @param array  $args Args.
+	 * @return string[]|WP_Error
+	 */
+	public static function fresh_target_shas( $tool, $args ) {
 		$cap = BT_MCP_Undo::capture( $tool, $args );
-		if ( is_array( $cap ) ) {
-			return BT_MCP_Undo::state_sha( $cap['state'] );
+		if ( is_wp_error( $cap ) ) {
+			return $cap;
 		}
-		return is_wp_error( $cap ) ? 'capture_failed' : 'none';
+		if ( is_array( $cap ) ) {
+			$redacted = isset( $cap['redacted_sha'] ) ? (string) $cap['redacted_sha'] : BT_MCP_Undo::state_sha( $cap['state'] );
+			$raw      = isset( $cap['state_sha'] ) ? (string) $cap['state_sha'] : $redacted;
+			return array_values( array_unique( array( $raw, $redacted ) ) );
+		}
+		$why = BT_MCP_Undo::capture_unavailable( $tool );
+		if ( '' !== $why ) {
+			return new WP_Error( 'bt_mcp_capture_missing', 'The plugin behind ' . $tool . ' is missing or inactive (' . $why . '), so the target state could not be read.' );
+		}
+		return array( 'none' );
+	}
+
+	/**
+	 * Fresh hashes for a parked row; an approved L1 row may still run when
+	 * its capture fails, as it did before the fix.
+	 *
+	 * @param array $row  Queue row.
+	 * @param array $args Args.
+	 * @return string[]|WP_Error
+	 */
+	public static function row_target_shas( $row, $args ) {
+		$hashes = self::fresh_target_shas( (string) $row['tool_name'], $args );
+		if ( is_wp_error( $hashes ) && 'L1' === (string) $row['rule'] && 'bt_mcp_capture_missing' !== $hashes->get_error_code() ) {
+			return array( 'capture_failed' );
+		}
+		return $hashes;
 	}
 
 	/* ---------------------------------------------------------------- */
@@ -452,8 +503,12 @@ class BT_MCP_Queue {
 			return true;
 		}
 		$table = self::table();
-		$fresh = self::target_sha( $tool, $args );
-		if ( ! hash_equals( (string) $row['before_sha'], $fresh ) ) {
+		$fresh = self::row_target_shas( $row, $args );
+		if ( is_wp_error( $fresh ) ) {
+			BT_MCP_Audit::log( 'bt-mcp/queue-token', array( 'id' => (string) $row['approval_id'], 'tool' => $tool ), 'error', $fresh->get_error_code() );
+			return new WP_Error( $fresh->get_error_code(), $fresh->get_error_message() . ' Nothing was changed.', array( 'status' => 409 ) );
+		}
+		if ( ! in_array( (string) $row['before_sha'], $fresh, true ) ) {
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $table is $wpdb->prefix plus a constant; values are bound by prepare(); a write is never cached.
 			$n = $wpdb->query( $wpdb->prepare( "UPDATE {$table} SET status = 'stale' WHERE id = %d AND status IN ('pending','stale')", (int) $row['id'] ) );
 			if ( 1 !== (int) $n ) {
@@ -627,8 +682,12 @@ class BT_MCP_Queue {
 			BT_MCP_Audit::log( 'bt-mcp/queue-approve', array( 'id' => (string) $approval_id ), 'error', 'key_rotated' );
 			return new WP_Error( 'bt_mcp_key_rotated', 'The stored arguments can no longer be decrypted (the auth salt changed). The call has to be parked again.', array( 'status' => 409 ) );
 		}
-		$fresh = self::target_sha( $row['tool_name'], $args );
-		if ( ! hash_equals( (string) $row['before_sha'], $fresh ) && ! $confirm_stale ) {
+		$fresh = self::row_target_shas( $row, $args );
+		if ( is_wp_error( $fresh ) ) {
+			BT_MCP_Audit::log( 'bt-mcp/queue-approve', array( 'id' => (string) $approval_id, 'tool' => $row['tool_name'] ), 'error', $fresh->get_error_code() );
+			return new WP_Error( $fresh->get_error_code(), $fresh->get_error_message() . ' Nothing was run.', array( 'status' => 409 ) );
+		}
+		if ( ! in_array( (string) $row['before_sha'], $fresh, true ) && ! $confirm_stale ) {
 			self::update( (int) $row['id'], array( 'status' => 'stale' ) );
 			BT_MCP_Audit::log( 'bt-mcp/queue-approve', array( 'id' => (string) $approval_id ), 'denied', 'bt_mcp_approval_stale' );
 			return new WP_Error( 'bt_mcp_approval_stale', 'The target changed since the call was parked. Review the fresh before-state and confirm again to run it anyway.', array( 'status' => 409 ) );

@@ -136,6 +136,10 @@ class BT_MCP_Capabilities {
 		$data      = array( 'status' => 403, 'scope' => $scope, 'tool' => $tool_name, 'domain' => $domain );
 
 		if ( 'read' === $scope && ( $writes || $dangerous ) ) {
+			if ( 'wp_run_ability' === $tool_name ) {
+				// Per-ability scope is decided in check_call_risk() with the call args.
+				return true;
+			}
 			return new WP_Error(
 				'bt_mcp_scope_denied',
 				'This credential is scoped read-only, so ' . $tool_name . ' is refused before it runs. Nothing was changed. Use a credential scoped for content or full access if the change is intended.',
@@ -186,20 +190,50 @@ class BT_MCP_Capabilities {
 	 * Per-call admin pin (spec gate 2): a destructive or unknown ability
 	 * needs the designated admin user in every mode. True for every tool
 	 * without per-call risk, so the static tools behave exactly as before.
+	 * For a bridged call the read-only credential limit is also decided
+	 * here, from the ability being run.
 	 *
 	 * @param string $tool_name Tool name.
 	 * @param array  $args      Call arguments.
 	 * @return true|WP_Error
 	 */
 	public static function check_call_risk( $tool_name, $args ) {
-		if ( ! BT_MCP_Risk::ability_bridged( $tool_name ) || ! self::is_dangerous_call( $tool_name, $args ) ) {
+		if ( ! BT_MCP_Risk::ability_bridged( $tool_name ) ) {
+			return true;
+		}
+		$risk = self::call_risk( $tool_name, $args );
+		if ( class_exists( 'BT_MCP_Presets' ) && 'read' === BT_MCP_Presets::request_scope() && 'read' !== $risk ) {
+			return new WP_Error(
+				'bt_mcp_scope_denied',
+				'This credential is scoped read-only, so ' . $tool_name . ' is refused before it runs: only an ability labeled read-only may run. Nothing was changed. Use a credential scoped for content or full access if the change is intended.',
+				array( 'status' => 403, 'scope' => 'read', 'tool' => $tool_name, 'domain' => 'abilities' )
+			);
+		}
+		if ( ! self::is_dangerous_call( $tool_name, $args ) ) {
 			return true;
 		}
 		$admin_id = self::admin_user_id();
 		if ( 0 === $admin_id || (int) get_current_user_id() !== $admin_id ) {
-			return new WP_Error( 'bt_mcp_admin_only', 'This ability is destructive or unannotated (treated as destructive), so it is restricted to the designated admin user. Nothing was run.', array( 'status' => 403, 'executed' => false, 'risk' => self::call_risk( $tool_name, $args ) ) );
+			return new WP_Error( 'bt_mcp_admin_only', 'This ability is destructive or unannotated (treated as destructive), so it is restricted to the designated admin user. Nothing was run.', array( 'status' => 403, 'executed' => false, 'risk' => $risk ) );
 		}
 		return true;
+	}
+
+	/**
+	 * Whether the prompt-injection check applies to a call: a write or
+	 * dangerous call. For a bridged ability the answer comes from the
+	 * ability being run, so a read-only lookup is not treated as a write.
+	 *
+	 * @param string $tool_name Tool name.
+	 * @param array  $args      Call arguments.
+	 * @return bool
+	 */
+	public static function needs_untrusted_ack( $tool_name, $args ) {
+		if ( BT_MCP_Risk::ability_bridged( $tool_name ) ) {
+			return 'read' !== self::call_risk( $tool_name, $args );
+		}
+		$catalog = bt_mcp_get_tool_catalog();
+		return ! empty( $catalog[ $tool_name ]['writes'] ) || ! empty( $catalog[ $tool_name ]['dangerous'] );
 	}
 
 	/**

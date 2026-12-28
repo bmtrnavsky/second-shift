@@ -56,6 +56,7 @@ const PLUGIN_SOURCES = [
   path.join(PLUGIN, 'includes', 'class-bt-mcp-capabilities.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-audit.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-risk-rules.php'),
+  path.join(PLUGIN, 'includes', 'class-bt-mcp-presets.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-undo.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-queue.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-registry.php'),
@@ -77,6 +78,8 @@ const MAIN_GROUPS = [
   'test_audit',
   'test_no_elevation',
   'test_zero_plugin_code',
+  'test_lookups_not_writes',
+  'test_read_scope_abilities',
 ];
 
 // Seeded faults (spec section 11 asks for the first four).
@@ -109,8 +112,8 @@ const FAULTS = [
   {
     label: 'drop the shared-gate admin pin',
     file: 'includes/class-bt-mcp-capabilities.php',
-    find: "\t\tif ( ! BT_MCP_Risk::ability_bridged( $tool_name ) || ! self::is_dangerous_call( $tool_name, $args ) ) {\n",
-    replace: "\t\tif ( true ) {\n",
+    find: "\tpublic static function check_call_risk( $tool_name, $args ) {\n\t\tif ( ! BT_MCP_Risk::ability_bridged( $tool_name ) ) {\n",
+    replace: "\tpublic static function check_call_risk( $tool_name, $args ) {\n\t\tif ( true ) {\n",
   },
   {
     label: 'skip result redaction',

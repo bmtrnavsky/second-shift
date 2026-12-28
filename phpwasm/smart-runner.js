@@ -32,6 +32,11 @@ const TOOL_SOURCES = [
   'class-bt-mcp-handlers-site.php',
   'class-bt-mcp-handlers-rest.php',
   'class-bt-mcp-handlers-taxonomy.php',
+  'class-bt-mcp-handlers-taxonomy-write.php',
+  'class-bt-mcp-handlers-taxonomy-meta.php',
+  'class-bt-mcp-handlers-posts.php',
+  'class-bt-mcp-handlers-posts-write.php',
+  'class-bt-mcp-precise-edit.php',
   'class-bt-mcp-handlers-smart.php',
   'class-bt-mcp-handlers-blocksy-spectra.php', // capture coverage needs bt_mcp_capture_blocksy_extension
 ];

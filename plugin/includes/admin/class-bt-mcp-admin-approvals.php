@@ -172,8 +172,12 @@ class BT_MCP_Admin_Approvals {
 		}
 		// The token path must not skip the stale-target confirmation the
 		// screen path requires: no token for a row whose target moved.
-		$fresh = BT_MCP_Queue::target_sha( (string) $row['tool_name'], $args );
-		if ( ! hash_equals( (string) $row['before_sha'], $fresh ) ) {
+		$fresh = BT_MCP_Queue::row_target_shas( $row, $args );
+		if ( is_wp_error( $fresh ) ) {
+			BT_MCP_Audit::log( 'bt-mcp/queue-token', array( 'id' => (string) $approval_id, 'tool' => $row['tool_name'] ), 'error', $fresh->get_error_code() );
+			return new WP_Error( $fresh->get_error_code(), $fresh->get_error_message() . ' No token was issued.', array( 'status' => 409 ) );
+		}
+		if ( ! in_array( (string) $row['before_sha'], $fresh, true ) ) {
 			BT_MCP_Queue::mark_stale( (string) $approval_id );
 			BT_MCP_Audit::log( 'bt-mcp/queue-token', array( 'id' => (string) $approval_id, 'tool' => $row['tool_name'] ), 'denied', 'bt_mcp_approval_stale' );
 			return new WP_Error( 'bt_mcp_approval_stale', 'The target changed since the call was parked. Review the fresh before-state and approve on screen (confirming the change) instead of issuing a token.', array( 'status' => 409 ) );
@@ -195,6 +199,10 @@ class BT_MCP_Admin_Approvals {
 		// phpcs:enable WordPress.Security.NonceVerification.Missing
 		$result = self::decide( $decision, $id, $confirm );
 		$msg    = is_wp_error( $result ) ? $result->get_error_code() : ( is_array( $result ) && isset( $result['status'] ) ? (string) $result['status'] : 'done' );
+		if ( is_wp_error( $result ) ) {
+			// Carry the plain explanation across the redirect so the screen can show it.
+			set_transient( 'bt_mcp_decision_error_' . (int) get_current_user_id(), $result->get_error_message(), 5 * MINUTE_IN_SECONDS );
+		}
 		if ( 'token' === $decision && is_array( $result ) && isset( $result['approval_token'] ) ) {
 			// Shown once on the next screen load; never in the URL.
 			set_transient( 'bt_mcp_issued_token_' . (int) get_current_user_id(), array( 'approval_id' => $id ) + $result, 5 * MINUTE_IN_SECONDS );
@@ -219,11 +227,16 @@ class BT_MCP_Admin_Approvals {
 		if ( false !== $issued ) {
 			delete_transient( 'bt_mcp_issued_token_' . (int) get_current_user_id() );
 		}
+		$decision_error = get_transient( 'bt_mcp_decision_error_' . (int) get_current_user_id() );
+		if ( false !== $decision_error ) {
+			delete_transient( 'bt_mcp_decision_error_' . (int) get_current_user_id() );
+		}
 		?>
 		<div class="wrap">
 			<h1>Second Shift: Approvals</h1>
 			<p>Mode: <strong><?php echo esc_html( BT_MCP_Capabilities::mode() ); ?></strong>. Parked calls expire after <?php echo esc_html( (string) BT_MCP_Queue::expiry_hours() ); ?> hours. Approving re-runs the original call as the original user with every gate on.</p>
 			<?php if ( '' !== $msg ) : ?><div class="notice notice-info"><p><?php echo esc_html( $msg ); ?></p></div><?php endif; ?>
+			<?php if ( is_string( $decision_error ) && '' !== $decision_error ) : ?><div class="notice notice-error"><p><?php echo esc_html( $decision_error ); ?></p></div><?php endif; ?>
 			<?php if ( is_array( $issued ) && isset( $issued['approval_token'] ) ) : ?><div class="notice notice-warning"><p>One-time approval_token for <code><?php echo esc_html( (string) $issued['approval_id'] ); ?></code> (valid until <?php echo esc_html( (string) $issued['expires_at'] ); ?>, once, only for that exact call). Give it to the agent yourself; it is shown only now: <code><?php echo esc_html( (string) $issued['approval_token'] ); ?></code></p></div><?php endif; ?>
 			<?php if ( is_wp_error( $can ) ) : ?><div class="notice notice-warning"><p><?php echo esc_html( $can->get_error_message() ); ?></p></div><?php endif; ?>
 			<?php if ( ! $rows ) : ?><p>Nothing is waiting.</p><?php endif; ?>
@@ -231,6 +244,16 @@ class BT_MCP_Admin_Approvals {
 				<?php
 				$args    = BT_MCP_Queue::decrypt( $row['args_enc'] );
 				$preview = null === $args ? null : BT_MCP_Undo::capture( $row['tool_name'], $args );
+				if ( is_array( $preview ) ) {
+					$preview_text = (string) wp_json_encode( $preview['state'], JSON_PRETTY_PRINT );
+				} elseif ( is_wp_error( $preview ) ) {
+					$preview_text = $preview->get_error_message();
+				} else {
+					$why          = BT_MCP_Undo::capture_unavailable( $row['tool_name'] );
+					$preview_text = '' !== $why
+						? 'The plugin behind ' . $row['tool_name'] . ' is missing or inactive (' . $why . '), so its state could not be read.'
+						: 'nothing to capture';
+				}
 				?>
 				<div class="card" style="max-width:none">
 					<h2><?php echo esc_html( $row['tool_name'] ); ?> <small>(rule <?php echo esc_html( $row['rule'] ); ?>, <?php echo esc_html( $row['status'] ); ?>)</small></h2>
@@ -240,7 +263,7 @@ class BT_MCP_Admin_Approvals {
 						<p><strong>The stored arguments cannot be decrypted (key_rotated). Reject this row.</strong></p>
 					<?php else : ?>
 						<details><summary>Arguments (secrets masked)</summary><pre><?php echo esc_html( (string) wp_json_encode( self::display_args( $args ), JSON_PRETTY_PRINT ) ); ?></pre></details>
-						<details><summary>Before-state now (fresh capture)</summary><pre><?php echo esc_html( is_array( $preview ) ? (string) wp_json_encode( $preview['state'], JSON_PRETTY_PRINT ) : ( is_wp_error( $preview ) ? $preview->get_error_code() : 'nothing to capture' ) ); ?></pre></details>
+						<details><summary>Before-state now (fresh capture)</summary><pre><?php echo esc_html( $preview_text ); ?></pre></details>
 					<?php endif; ?>
 					<?php if ( ! is_wp_error( $can ) ) : ?>
 					<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" style="display:inline">

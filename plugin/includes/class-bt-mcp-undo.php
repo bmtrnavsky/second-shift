@@ -182,6 +182,52 @@ class BT_MCP_Undo {
 	}
 
 	/**
+	 * Load the tool's own handler file before capturing its state.
+	 *
+	 * Approve, token and preview paths run with no tool file loaded, so a
+	 * capture function that relies on its tool's helpers must load that file
+	 * first. A concatenated test harness that already defined the handler
+	 * counts as loaded.
+	 *
+	 * @param string $tool Tool.
+	 * @return true|WP_Error
+	 */
+	private static function load_tool_file( $tool ) {
+		if ( ! class_exists( 'BT_MCP_Registry' ) ) {
+			return new WP_Error( 'bt_mcp_capture_missing', 'The tool registry is not loaded, so the target state could not be read.' );
+		}
+		$map  = BT_MCP_Registry::handler_map();
+		$file = isset( $map[ $tool ] ) ? (string) $map[ $tool ] : '';
+		if ( '' !== $file && defined( 'BT_MCP_DIR' ) && file_exists( BT_MCP_DIR . 'includes/tools/' . $file ) ) {
+			require_once BT_MCP_DIR . 'includes/tools/' . $file;
+			return true;
+		}
+		$fn = 'bt_mcp_handle_' . str_replace( '-', '_', sanitize_key( $tool ) );
+		if ( '' !== $file && function_exists( $fn ) ) {
+			return true;
+		}
+		return new WP_Error( 'bt_mcp_capture_missing', 'The tool file for ' . $tool . ' is missing, so the target state could not be read.' );
+	}
+
+	/**
+	 * Why a tool's backing plugin cannot supply a state right now ('' when
+	 * it can). Used to tell a missing plugin apart from a changed target.
+	 *
+	 * @param string $tool Tool.
+	 * @return string
+	 */
+	public static function capture_unavailable( $tool ) {
+		$catalog = bt_mcp_get_tool_catalog();
+		if ( ! isset( $catalog[ $tool ]['domain'] ) || 'snippets' !== $catalog[ $tool ]['domain'] ) {
+			return '';
+		}
+		if ( ! class_exists( 'BT_MCP_Snippets_Adapter' ) ) {
+			return 'the Code Snippets plugin files are missing';
+		}
+		return (string) BT_MCP_Snippets_Adapter::unavailable_reason();
+	}
+
+	/**
 	 * Run the catalog capture for one call.
 	 *
 	 * @param string $tool Tool.
@@ -191,6 +237,10 @@ class BT_MCP_Undo {
 	public static function capture( $tool, $args ) {
 		$catalog = bt_mcp_get_tool_catalog();
 		$fn      = isset( $catalog[ $tool ]['capture'] ) ? (string) $catalog[ $tool ]['capture'] : '';
+		$loaded  = self::load_tool_file( $tool );
+		if ( is_wp_error( $loaded ) ) {
+			return $loaded;
+		}
 		if ( '' === $fn ) {
 			return null;
 		}
@@ -208,7 +258,11 @@ class BT_MCP_Undo {
 		if ( ! is_array( $out ) || ! array_key_exists( 'state', $out ) ) {
 			return new WP_Error( 'bt_mcp_capture_failed', 'Capture returned no state.' );
 		}
-		$out['state'] = self::redact( $out['state'] );
+		// Hash the real target before secrets are masked, so editing only a masked literal still counts as a change.
+		$out['state_sha'] = isset( $out['raw_sha'] ) ? (string) $out['raw_sha'] : self::state_sha( $out['state'] );
+		unset( $out['raw_sha'] );
+		$out['state']     = self::redact( $out['state'] );
+		$out['redacted_sha'] = self::state_sha( $out['state'] );
 		if ( ! isset( $out['hint'] ) ) {
 			$out['hint'] = array();
 		}
@@ -1234,16 +1288,23 @@ function bt_mcp_capture_snippet( $args ) {
 	if ( ! $snippet ) {
 		return null;
 	}
-	$fields = bt_mcp_snippets_fields( $snippet );
+	$fields  = bt_mcp_snippets_fields( $snippet );
+	$raw_sha = BT_MCP_Undo::state_sha(
+		array(
+			'id'     => $id,
+			'fields' => $fields,
+		)
+	);
 	if ( function_exists( 'bt_mcp_snippets_redact' ) ) {
 		$fields['code'] = bt_mcp_snippets_redact( $fields['code'] );
 	}
 	return array(
-		'state' => array(
+		'state'   => array(
 			'id'     => $id,
 			'fields' => $fields,
 		),
-		'hint'  => array(
+		'raw_sha' => $raw_sha,
+		'hint'    => array(
 			'tool' => empty( $fields['active'] ) ? 'wp_deactivate_snippet' : 'wp_activate_snippet',
 			'args' => array(
 				'id'      => $id,

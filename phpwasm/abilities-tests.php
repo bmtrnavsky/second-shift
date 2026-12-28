@@ -1388,3 +1388,75 @@ function test_zero_plugin_code() {
 	zqfix_activate();
 	abilities_reset();
 }
+
+/* ------------------------------------------------------------------ */
+/* Lookups are not writes                                              */
+/* ------------------------------------------------------------------ */
+
+function test_lookups_not_writes() {
+	abilities_reset();
+	set_mode( 'smart' );
+	$taint = array(
+		'generation' => 1,
+		'sources'    => array( 'post_content' ),
+		'tools'      => array( 'wp_get_post' ),
+		'since'      => gmdate( 'c' ),
+		'at'         => gmdate( 'c' ),
+	);
+	update_user_meta( 1, BT_MCP_Registry::TAINT_META, $taint );
+
+	ok( ! BT_MCP_Capabilities::needs_untrusted_ack( 'wp_run_ability', array( 'ability' => 'zt/idem' ) ), 'read-only ability needs no untrusted_ack' );
+	ok( BT_MCP_Capabilities::needs_untrusted_ack( 'wp_run_ability', array( 'ability' => 'zt/additive' ) ), 'additive ability needs untrusted_ack' );
+	ok( BT_MCP_Capabilities::needs_untrusted_ack( 'wp_run_ability', array( 'ability' => 'zt/ann-default' ) ), 'unlabeled ability needs untrusted_ack' );
+	ok( BT_MCP_Capabilities::needs_untrusted_ack( 'wp_run_ability', array( 'ability' => 'zt/missing' ) ), 'missing ability still counts as risky' );
+	ok( BT_MCP_Capabilities::needs_untrusted_ack( 'wp_update_user', array( 'id' => 2 ) ), 'static write still needs untrusted_ack' );
+	ok( ! BT_MCP_Capabilities::needs_untrusted_ack( 'wp_list_posts', array() ), 'static read needs no untrusted_ack' );
+
+	// After a post read, a read-only ability runs and leaves the taint alone.
+	$before = zt_calls( 'zt/idem' );
+	$r = ab( 'zt/idem' );
+	noerr( $r, 'tainted: read-only ability runs without untrusted_ack' );
+	eq( zt_calls( 'zt/idem' ), $before + 1, 'tainted: read-only ability executed' );
+	ok( ! empty( BT_MCP_Registry::untrusted_taint() ), 'tainted: lookup did not clear the taint' );
+
+	// The next real write still needs the ack.
+	code( ab( 'zt/additive', array( 'dry_run' => false ) ), 'bt_mcp_untrusted_ack_required', 'tainted: acting ability still needs untrusted_ack' );
+	ok( ! empty( BT_MCP_Registry::untrusted_taint() ), 'tainted: refused write kept the taint' );
+
+	// The ack opens once and clears the record.
+	$r = ab( 'zt/additive', array( 'dry_run' => false, 'untrusted_ack' => true ) );
+	noerr( $r, 'tainted: acked acting ability runs' );
+	ok( empty( BT_MCP_Registry::untrusted_taint() ), 'tainted: ack cleared the taint' );
+}
+
+function test_read_scope_abilities() {
+	abilities_reset();
+	set_mode( 'smart' );
+	$reader_uuid = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+	$editor_uuid = '11111111-2222-3333-4444-555555555555';
+	$GLOBALS['app_passwords'] = array(
+		2 => array( array( 'uuid' => $editor_uuid, 'name' => 'Editor' ) ),
+		3 => array( array( 'uuid' => $reader_uuid, 'name' => 'Reader' ) ),
+	);
+	$reader = BT_MCP_Presets::mint( 3, 'subscriber', true );
+	ok( is_array( $reader ), 'read scope: subscriber seat minted' );
+	$bound = BT_MCP_Presets::bind_app_password( (int) $reader['id'], $reader_uuid, true );
+	ok( is_array( $bound ) && 'read' === $bound['scope'], 'read scope: password bound to the read seat' );
+	$GLOBALS['authenticated_app_password'] = $reader_uuid;
+	$GLOBALS['user_id'] = 1; // designated admin, so only scope can refuse.
+
+	ok( true === BT_MCP_Capabilities::check_call( 'wp_run_ability' ), 'read scope: check_call defers wp_run_ability to the per-ability check' );
+	noerr( ab( 'zt/idem' ), 'read scope: read-only ability runs' );
+	code( ab( 'zt/additive', array( 'dry_run' => false ) ), 'bt_mcp_scope_denied', 'read scope: additive ability refused' );
+	code( ab( 'zt/ann-default', array( 'dry_run' => false ) ), 'bt_mcp_scope_denied', 'read scope: unlabeled ability refused' );
+	code( ab( 'zt/missing' ), 'bt_mcp_scope_denied', 'read scope: missing ability refused' );
+
+	// A content-only password still cannot use other plugins' abilities.
+	$editor = BT_MCP_Presets::mint( 2, 'editor', true );
+	ok( is_array( $editor ), 'content scope: editor seat minted' );
+	$bound = BT_MCP_Presets::bind_app_password( (int) $editor['id'], $editor_uuid, true );
+	ok( is_array( $bound ) && 'content' === $bound['scope'], 'content scope: password bound to the editor seat' );
+	$GLOBALS['authenticated_app_password'] = $editor_uuid;
+	code( BT_MCP_Capabilities::check_call( 'wp_run_ability' ), 'bt_mcp_scope_denied', 'content scope: wp_run_ability refused' );
+	$GLOBALS['authenticated_app_password'] = null;
+}
