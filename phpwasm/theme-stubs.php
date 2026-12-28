@@ -116,6 +116,21 @@ function validate_theme_requirements( $stylesheet ) {
 	}
 	return true;
 }
+if ( ! function_exists( 'trailingslashit' ) ) {
+	function trailingslashit( $value ) {
+		return rtrim( (string) $value, '/\\' ) . '/';
+	}
+}
+if ( ! function_exists( 'get_file_data' ) ) {
+	function get_file_data( $file, $headers ) {
+		$data = isset( $GLOBALS['theme_source_headers'][ $file ] ) ? $GLOBALS['theme_source_headers'][ $file ] : array();
+		$out  = array();
+		foreach ( $headers as $key => $header ) {
+			$out[ $key ] = isset( $data[ $key ] ) ? (string) $data[ $key ] : '';
+		}
+		return $out;
+	}
+}
 function themes_api( $action, $args = array() ) {
 	$args   = (array) $args;
 	$slug   = isset( $args['slug'] ) ? (string) $args['slug'] : '';
@@ -184,6 +199,12 @@ class Theme_Upgrader {
 		}
 		$info = isset( $GLOBALS['wporg_themes'][ $slug ] ) ? $GLOBALS['wporg_themes'][ $slug ] : array();
 		$tpl  = isset( $GLOBALS['theme_archive_template'][ $slug ] ) ? (string) $GLOBALS['theme_archive_template'][ $slug ] : ( isset( $info['template'] ) ? (string) $info['template'] : $slug );
+		$source = '/tmp/theme-source-' . $slug;
+		$GLOBALS['theme_source_headers'][ $source . '/style.css' ] = array( 'Template' => $tpl === $slug ? '' : $tpl );
+		$checked = apply_filters( 'upgrader_source_selection', $source, '/tmp/remote', $this, array( 'type' => 'theme', 'action' => 'install' ) );
+		if ( is_wp_error( $checked ) ) {
+			return $checked;
+		}
 		$GLOBALS['themes'][ $slug ] = array(
 			'exists'      => true,
 			'name'        => isset( $info['name'] ) ? $info['name'] : 'Installed ' . $slug,

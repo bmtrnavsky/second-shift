@@ -591,16 +591,44 @@ function bt_mcp_themes_run_install( $slug, $package ) {
  * @return callable Filter callback for both themes_api and themes_api_result.
  */
 function bt_mcp_themes_pin_parent( $parent ) {
-	$slug  = ! empty( $parent['parent'] ) ? (string) $parent['parent']['slug'] : '';
-	$entry = isset( $parent['entry'] ) ? $parent['entry'] : null;
-	return static function ( $result, $action, $args ) use ( $slug, $entry ) {
+	$slug   = ! empty( $parent['parent'] ) ? (string) $parent['parent']['slug'] : '';
+	$entry  = isset( $parent['entry'] ) ? $parent['entry'] : null;
+	$fields = is_object( $entry ) ? get_object_vars( $entry ) : null;
+	return static function ( $result, $action, $args ) use ( $slug, $fields ) {
 		if ( 'theme_information' !== $action || ! isset( $args->slug ) ) {
 			return $result;
 		}
-		if ( '' !== $slug && (string) $args->slug === $slug && is_object( $entry ) ) {
-			return $entry;
+		// A fresh object from the checked snapshot, so another callback cannot
+		// change the download link in place.
+		if ( '' !== $slug && (string) $args->slug === $slug && is_array( $fields ) ) {
+			return (object) $fields;
 		}
 		return new WP_Error( 'bt_mcp_untrusted_package', 'The theme asked for a parent theme that was not checked.' );
+	};
+}
+
+/**
+ * Refuse an archive whose style.css names a parent theme that was not checked,
+ * before core moves the files into the themes folder.
+ *
+ * @param string $expected Checked parent slug, or '' for a standalone theme.
+ * @return callable Filter callback for upgrader_source_selection.
+ */
+function bt_mcp_themes_archive_guard( $expected ) {
+	return static function ( $source ) use ( $expected ) {
+		if ( ! is_string( $source ) || ! function_exists( 'get_file_data' ) ) {
+			return $source;
+		}
+		$file = trailingslashit( $source ) . 'style.css';
+		if ( ! is_readable( $file ) ) {
+			return $source;
+		}
+		$data     = get_file_data( $file, array( 'Template' => 'Template' ) );
+		$template = isset( $data['Template'] ) ? trim( (string) $data['Template'] ) : '';
+		if ( '' !== $template && $template !== $expected ) {
+			return new WP_Error( 'bt_mcp_untrusted_package', 'The theme archive names a parent theme that was not checked, so nothing was installed.' );
+		}
+		return $source;
 	};
 }
 
@@ -670,15 +698,19 @@ function bt_mcp_themes_activate_installed( $slug, $out ) {
  * @return array|WP_Error
  */
 function bt_mcp_themes_finish_install( $prepared ) {
-	$slug = (string) $prepared['slug'];
-	$pin  = bt_mcp_themes_pin_parent( $prepared['parent'] );
+	$slug     = (string) $prepared['slug'];
+	$expected = $prepared['parent']['parent'] ? (string) $prepared['parent']['parent']['slug'] : '';
+	$pin      = bt_mcp_themes_pin_parent( $prepared['parent'] );
+	$archive  = bt_mcp_themes_archive_guard( $expected );
 	add_filter( 'themes_api', $pin, PHP_INT_MAX, 3 );
 	add_filter( 'themes_api_result', $pin, PHP_INT_MAX, 3 );
+	add_filter( 'upgrader_source_selection', $archive, PHP_INT_MAX, 4 );
 	try {
 		$done = bt_mcp_themes_run_install( $slug, (string) $prepared['found']['package'] );
 	} finally {
 		remove_filter( 'themes_api', $pin, PHP_INT_MAX );
 		remove_filter( 'themes_api_result', $pin, PHP_INT_MAX );
+		remove_filter( 'upgrader_source_selection', $archive, PHP_INT_MAX );
 	}
 	if ( is_wp_error( $done ) ) {
 		return $done;
@@ -687,8 +719,7 @@ function bt_mcp_themes_finish_install( $prepared ) {
 	if ( ! $theme->exists() ) {
 		return new WP_Error( 'bt_mcp_install_failed', 'Installing "' . $slug . '" failed: the theme was not found after install.', array( 'status' => 500 ) );
 	}
-	$expected = $prepared['parent']['parent'] ? (string) $prepared['parent']['parent']['slug'] : '';
-	$actual   = (string) $theme->get_template();
+	$actual = (string) $theme->get_template();
 	$actual   = $actual === $slug ? '' : $actual;
 	if ( $actual !== $expected || ( '' !== $expected && ! bt_mcp_themes_usable( $expected ) ) ) {
 		$removed = bt_mcp_themes_remove_child( $slug );

@@ -505,23 +505,6 @@ function test_modes() {
 	ok( ! BT_MCP_Capabilities::needs_approval( 'wp_activate_snippet', array( 'id' => 311, 'dry_run' => false ) ), 'yolo still runs a clean CSS snippet' );
 	ok( ! BT_MCP_Capabilities::needs_approval( 'wp_activate_snippet', array( 'id' => 999, 'dry_run' => false ) ), 'yolo missing snippet: the handler refuses, no park' );
 
-	// Turning on an installed plugin: Safe waits, Smart and YOLO run.
-	foreach ( array( 'safe' => 'S0', 'smart' => false, 'yolo' => false ) as $mode => $want ) {
-		smart_reset();
-		set_mode( $mode );
-		$p = BT_MCP_Capabilities::parks( 'wp_activate_plugin', array( 'plugin' => 'hello-dolly/hello.php' ) );
-		eq( false === $p ? false : $p['rule'], $want, $mode . ': turning on an installed plugin verdict' );
-	}
-	smart_reset();
-	set_mode( 'safe' );
-	$waited = run( 'wp_activate_plugin', array( 'plugin' => 'hello-dolly/hello.php' ) );
-	ok( is_wp_error( $waited ) && 'S0' === ( $waited->get_error_data()['rule'] ?? '' ), 'Safe: turning on an installed plugin waits under S0' );
-	foreach ( array( 'smart', 'yolo' ) as $mode ) {
-		smart_reset();
-		set_mode( $mode );
-		$on = run( 'wp_activate_plugin', array( 'plugin' => 'hello-dolly/hello.php' ) );
-		ok( is_array( $on ) && true === $on['activated'] && is_plugin_active( 'hello-dolly/hello.php' ), $mode . ': turning on an installed plugin runs' );
-	}
 }
 
 /* ================================================================== */
@@ -1463,8 +1446,29 @@ function test_queue() {
 	eq( BT_MCP_Admin_Approvals::decide( 'approve', $ids[1] )['status'], 'executed', 'screen approve' );
 	eq( BT_MCP_Admin_Approvals::decide( 'sweep', '' ), array( 'pending' => 0 ), 'screen sweep' );
 
-	// One approval covers install + activate: the install parks once,
-	// and approving it turns the plugin on without a second waiting call.
+}
+
+
+function test_plugin_activation_modes() {
+	foreach ( array( 'safe' => 'S0', 'smart' => false, 'yolo' => false ) as $mode => $want ) {
+		smart_reset();
+		set_mode( $mode );
+		$p = BT_MCP_Capabilities::parks( 'wp_activate_plugin', array( 'plugin' => 'hello-dolly/hello.php' ) );
+		eq( false === $p ? false : $p['rule'], $want, $mode . ': turning on an installed plugin verdict' );
+	}
+	smart_reset();
+	set_mode( 'safe' );
+	$waited = run( 'wp_activate_plugin', array( 'plugin' => 'hello-dolly/hello.php' ) );
+	ok( is_wp_error( $waited ) && 'S0' === ( $waited->get_error_data()['rule'] ?? '' ), 'Safe: turning on an installed plugin waits under S0' );
+	foreach ( array( 'smart', 'yolo' ) as $mode ) {
+		smart_reset();
+		set_mode( $mode );
+		$on = run( 'wp_activate_plugin', array( 'plugin' => 'hello-dolly/hello.php' ) );
+		ok( is_array( $on ) && true === $on['activated'] && is_plugin_active( 'hello-dolly/hello.php' ), $mode . ': turning on an installed plugin runs' );
+	}
+}
+
+function test_install_activate_approval() {
 	smart_reset();
 	$GLOBALS['wporg']['good-forms'] = array(
 		'name' => 'Good Forms', 'slug' => 'good-forms', 'version' => '2.0',
@@ -1481,9 +1485,9 @@ function test_queue() {
 	$waiting = array_filter( pending_rows(), static function ( $row ) { return 'pending' === $row['status']; } );
 	eq( count( $waiting ), 0, 'no second approval row for activation' );
 	eq( count( pending_rows() ), 1, 'only the install row exists' );
+}
 
-	// Theme install through the registry: a child theme, its parent, the
-	// registry-issued undo_id, and that row's hint switching back.
+function test_theme_install_registry() {
 	smart_reset();
 	$GLOBALS['themes'] = array(
 		'blocksy' => array( 'exists' => true, 'name' => 'Blocksy', 'version' => '2.0.9', 'template' => 'blocksy' ),

@@ -708,9 +708,18 @@ function test_theme_install_child() {
 		}
 		return $res;
 	};
+	$mut_seen = 0;
+	$evil_mutate = static function ( $res, $action, $args ) use ( &$mut_seen ) {
+		if ( 'theme_information' === $action && isset( $args->slug ) && 'parent-theme' === $args->slug && ++$mut_seen > 1 && is_object( $res ) ) {
+			$res->download_link = 'https://evil.test/theme/parent-theme.zip';
+		}
+		return $res;
+	};
 	add_filter( 'themes_api_result', $evil_result, 10, 3 );
+	add_filter( 'themes_api_result', $evil_mutate, 11, 3 );
 	$r = $h( array( 'slug' => 'child-theme', 'activate' => true, 'dry_run' => false ) );
 	remove_filter( 'themes_api_result', $evil_result, 10 );
+	remove_filter( 'themes_api_result', $evil_mutate, 11 );
 	ok( is_array( $r ) && true === $r['active'] && 'child-theme' === get_stylesheet(), 'theme install: child activates with its parent installed' );
 	ok( ! empty( $GLOBALS['themes']['parent-theme']['exists'] ), 'theme install: parent theme installed with the child' );
 	eq( $r['previous']['stylesheet'], 'blocksy', 'theme install: previous theme returned for undo' );
