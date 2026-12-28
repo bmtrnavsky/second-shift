@@ -182,25 +182,30 @@ class BT_MCP_Undo {
 	}
 
 	/**
-	 * Load the tool's own handler file before capturing its state.
+	 * Load the tool's own handler file before running or capturing it.
 	 *
-	 * Approve, token and preview paths run with no tool file loaded, so a
-	 * capture function that relies on its tool's helpers must load that file
-	 * first. A concatenated test harness that already defined the handler
-	 * counts as loaded.
+	 * Approve, token, preview and execute paths can run with no tool file
+	 * loaded, so a capture function or handler that relies on its tool's
+	 * helpers must load that file first. A concatenated test harness that
+	 * already defined the handler counts as loaded. A missing file, or a
+	 * helper the file requires, is reported as missing rather than thrown.
 	 *
 	 * @param string $tool Tool.
 	 * @return true|WP_Error
 	 */
-	private static function load_tool_file( $tool ) {
+	public static function load_tool_file( $tool ) {
 		if ( ! class_exists( 'BT_MCP_Registry' ) ) {
-			return new WP_Error( 'bt_mcp_capture_missing', 'The tool registry is not loaded, so the target state could not be read.' );
+			return new WP_Error( 'bt_mcp_capture_missing', 'The tool registry is not loaded, so ' . $tool . ' cannot run.' );
 		}
 		$map  = BT_MCP_Registry::handler_map();
 		$file = isset( $map[ $tool ] ) ? (string) $map[ $tool ] : '';
 		if ( '' !== $file && defined( 'BT_MCP_DIR' ) && file_exists( BT_MCP_DIR . 'includes/tools/' . $file ) ) {
-			require_once BT_MCP_DIR . 'includes/tools/' . $file;
-			return true;
+			try {
+				require_once BT_MCP_DIR . 'includes/tools/' . $file;
+				return true;
+			} catch ( Throwable $e ) {
+				return new WP_Error( 'bt_mcp_capture_missing', 'The tool file for ' . $tool . ' is missing a file it needs, so it cannot run.' );
+			}
 		}
 		$fn = 'bt_mcp_handle_' . str_replace( '-', '_', sanitize_key( $tool ) );
 		if ( '' !== $file && function_exists( $fn ) ) {
@@ -1392,6 +1397,9 @@ function bt_mcp_capture_seo( $args ) {
  * @return array
  */
 function bt_mcp_capture_rankmath_globals( $args, $tool = '' ) {
+	if ( ! defined( 'RANK_MATH_VERSION' ) && ! class_exists( 'RankMath' ) && ! function_exists( 'rank_math' ) ) {
+		return new WP_Error( 'bt_mcp_capture_missing', 'The Rank Math plugin is not active, so its settings cannot be read.' );
+	}
 	$option = get_option( 'rank-math-options-titles', null );
 	$option = is_array( $option ) ? $option : array();
 

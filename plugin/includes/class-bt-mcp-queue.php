@@ -187,6 +187,8 @@ class BT_MCP_Queue {
 	/**
 	 * Hashes a stamped row may carry: the real target hash first, plus the
 	 * older redacted-state hash so rows parked before the fix still match.
+	 * A snippet whose masked code changed cannot prove the hidden literal
+	 * is untouched, so snippets accept only the real-target hash.
 	 *
 	 * @param string $tool Tool.
 	 * @param array  $args Args.
@@ -200,6 +202,11 @@ class BT_MCP_Queue {
 		if ( is_array( $cap ) ) {
 			$redacted = isset( $cap['redacted_sha'] ) ? (string) $cap['redacted_sha'] : BT_MCP_Undo::state_sha( $cap['state'] );
 			$raw      = isset( $cap['state_sha'] ) ? (string) $cap['state_sha'] : $redacted;
+			$catalog  = bt_mcp_get_tool_catalog();
+			$snippets = isset( $catalog[ $tool ]['domain'] ) && 'snippets' === $catalog[ $tool ]['domain'];
+			if ( $snippets || $raw === $redacted ) {
+				return array( $raw );
+			}
 			return array_values( array_unique( array( $raw, $redacted ) ) );
 		}
 		$why = BT_MCP_Undo::capture_unavailable( $tool );
@@ -210,8 +217,9 @@ class BT_MCP_Queue {
 	}
 
 	/**
-	 * Fresh hashes for a parked row; an approved L1 row may still run when
-	 * its capture fails, as it did before the fix.
+	 * Fresh hashes for a parked row. Rows parked while capture failed carry
+	 * 'capture_failed', so a plain capture failure still matches them for any
+	 * rule; a missing file or plugin is reported as itself instead.
 	 *
 	 * @param array $row  Queue row.
 	 * @param array $args Args.
@@ -219,7 +227,7 @@ class BT_MCP_Queue {
 	 */
 	public static function row_target_shas( $row, $args ) {
 		$hashes = self::fresh_target_shas( (string) $row['tool_name'], $args );
-		if ( is_wp_error( $hashes ) && 'L1' === (string) $row['rule'] && 'bt_mcp_capture_missing' !== $hashes->get_error_code() ) {
+		if ( is_wp_error( $hashes ) && 'bt_mcp_capture_failed' === $hashes->get_error_code() ) {
 			return array( 'capture_failed' );
 		}
 		return $hashes;

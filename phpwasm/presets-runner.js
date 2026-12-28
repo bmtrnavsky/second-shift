@@ -51,7 +51,9 @@ const stripOpen = (src) => src.replace(/^<\?php\s*/, '');
 // The registry's single lazy-load require: no handler sources are needed
 // on the presets paths (search works off the catalog alone).
 const stripLazyLoad = (src) =>
-  src.replace(/\t\trequire_once BT_MCP_DIR \. 'includes\/tools\/' \. \$map\[ \$name \];\n/g, "\t\t// lazy load stubbed: presets paths never execute handlers.\n");
+  src
+    .replace(/\t\trequire_once BT_MCP_DIR \. 'includes\/tools\/' \. \$map\[ \$name \];\n/g, "\t\t// lazy load stubbed: presets paths never execute handlers.\n")
+    .replace(/BT_MCP_Undo::load_tool_file\( \$name \)/g, 'true');
 
 let procId = 511;
 const makePhp = async () => {

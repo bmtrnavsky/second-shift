@@ -98,6 +98,96 @@ function card1_missing_file_plain() {
 	ok( is_wp_error( $out ) && false !== strpos( $out->get_error_message(), 'missing' ), 'missing tool file: message says it is missing' );
 	ok( is_wp_error( $out ) && false === strpos( $out->get_error_message(), 'changed' ), 'missing tool file: not called changed' );
 	eq( BT_MCP_Queue::get( (string) $srow['approval_id'] )['status'], 'pending', 'missing tool file: row stays pending' );
+
+	// Using a previously issued token on a tool whose file is gone must not throw.
+	$token = BT_MCP_Registry::execute_tool(
+		array(
+			'name'      => 'wp_activate_snippet',
+			'arguments' => array( 'id' => 1, 'approval_token' => 'single-use-token' ),
+		)
+	);
+	card1_code( $token, 'bt_mcp_capture_missing', 'missing tool file: token use returns a plain error' );
+}
+
+function card1_missing_helper_plain() {
+	require_once '/fake/code-snippets.php';
+	card1_restore();
+	$srow = card1_pending_by_tool( 'wp_activate_snippet' );
+	$out  = BT_MCP_Queue::approve( (string) $srow['approval_id'] );
+	card1_code( $out, 'bt_mcp_capture_missing', 'missing helper file: plain error code' );
+	ok( is_wp_error( $out ) && false === strpos( $out->get_error_message(), 'changed' ), 'missing helper file: not called changed' );
+	eq( BT_MCP_Queue::get( (string) $srow['approval_id'] )['status'], 'pending', 'missing helper file: row stays pending' );
+}
+
+function card1_legacy_snippet_hash() {
+	require_once '/fake/code-snippets.php';
+	card1_restore();
+	$srow = card1_pending_by_tool( 'wp_activate_snippet' );
+	$cap  = BT_MCP_Undo::capture( 'wp_activate_snippet', array( 'id' => 1, 'dry_run' => false ) );
+	ok( is_array( $cap ) && ! empty( $cap['redacted_sha'] ), 'legacy snippet: capture has a redacted hash' );
+	foreach ( $GLOBALS['tables']['wp_bt_mcp_pending'] as $id => $row ) {
+		if ( isset( $row['approval_id'] ) && $row['approval_id'] === $srow['approval_id'] ) {
+			$GLOBALS['tables']['wp_bt_mcp_pending'][ $id ]['before_sha'] = (string) $cap['redacted_sha'];
+		}
+	}
+	// Edit only the masked secret literal, as a person could.
+	$GLOBALS['cs_table'][1]['code'] = str_replace( 'first-placeholder', 'second-placeholder', $GLOBALS['cs_table'][1]['code'] );
+	card1_code( BT_MCP_Queue::approve( (string) $srow['approval_id'] ), 'bt_mcp_approval_stale', 'legacy snippet: secret-only edit refused as stale' );
+	eq( $GLOBALS['cs_table'][1]['active'], '0', 'legacy snippet: not activated by the refused approve' );
+
+	// The owner can still confirm a stale row and run it.
+	$out = BT_MCP_Queue::approve( (string) $srow['approval_id'], true );
+	ok( ! is_wp_error( $out ), 'legacy snippet: confirmed approve runs' );
+	eq( is_array( $out ) ? $out['status'] : '', 'executed', 'legacy snippet: confirmed row executed' );
+}
+
+function card1_rankmath_missing_plain() {
+	card1_restore();
+	$out = BT_MCP_Undo::capture( 'wp_update_rankmath_globals', array( 'values' => array( 'website_name' => 'Test' ) ) );
+	card1_code( $out, 'bt_mcp_capture_missing', 'missing Rank Math: plain error code' );
+	ok( is_wp_error( $out ) && false !== strpos( $out->get_error_message(), 'Rank Math' ), 'missing Rank Math: message names the plugin' );
+	ok( is_wp_error( $out ) && false === strpos( $out->get_error_message(), 'changed' ), 'missing Rank Math: not called changed' );
+
+	// With Rank Math loaded, the same capture reads the option row.
+	if ( ! defined( 'RANK_MATH_VERSION' ) ) {
+		define( 'RANK_MATH_VERSION', 'test' );
+	}
+	$GLOBALS['options']['rank-math-options-titles'] = array( 'website_name' => 'Old' );
+	$ok = BT_MCP_Undo::capture( 'wp_update_rankmath_globals', array( 'values' => array( 'website_name' => 'Test' ) ) );
+	ok( is_array( $ok ) && isset( $ok['state']['values'] ), 'active Rank Math: capture reads the option row' );
+}
+
+function card1_legacy_capture_failed() {
+	card1_restore();
+	if ( ! defined( 'RANK_MATH_VERSION' ) ) {
+		define( 'RANK_MATH_VERSION', 'test' );
+	}
+	$GLOBALS['options']['rank-math-options-titles'] = array( 'website_name' => 'Old' );
+	$GLOBALS['user_id']                            = 1;
+	// The option read throws while parking (rule RI), so the row is stamped capture_failed.
+	$GLOBALS['throw_in_get_option'] = 'rank-math-options-titles';
+	$r = BT_MCP_Registry::execute_tool(
+		array(
+			'name'      => 'wp_update_rankmath_globals',
+			'arguments' => array( 'values' => array( 'website_name' => 'New' ), 'dry_run' => false ),
+		)
+	);
+	card1_code( $r, 'bt_mcp_approval_pending', 'capture-failed legacy: parked' );
+	$row = null;
+	$all = isset( $GLOBALS['tables']['wp_bt_mcp_pending'] ) ? array_values( $GLOBALS['tables']['wp_bt_mcp_pending'] ) : array();
+	foreach ( $all as $candidate ) {
+		if ( 'wp_update_rankmath_globals' === $candidate['tool_name'] ) {
+			$row = $candidate;
+		}
+	}
+	ok( is_array( $row ) && 'capture_failed' === $row['before_sha'], 'capture-failed legacy: row stamped capture_failed' );
+	ok( is_array( $row ) && 'RI' === $row['rule'], 'capture-failed legacy: rule is RI' );
+	// One more read failure during the approval precheck, then the read works.
+	$GLOBALS['throw_in_get_option'] = 'rank-math-options-titles';
+	$out                            = BT_MCP_Admin_Approvals::decide( 'approve', (string) $row['approval_id'] );
+	ok( ! is_wp_error( $out ), 'capture-failed legacy: approval succeeds' . ( is_wp_error( $out ) ? ' got ' . $out->get_error_code() : '' ) );
+	eq( is_array( $out ) ? $out['status'] : '', 'executed', 'capture-failed legacy: row executed' );
+	eq( $GLOBALS['options']['rank-math-options-titles']['website_name'], 'New', 'capture-failed legacy: value saved' );
 }
 
 function card1_missing_plugin_plain() {
@@ -120,6 +210,9 @@ function card1_missing_no_capture() {
 function card1_every_tool() {
 	require_once '/fake/code-snippets.php';
 	bt_mcp_snip_reset();
+	if ( ! defined( 'RANK_MATH_VERSION' ) ) {
+		define( 'RANK_MATH_VERSION', 'test' );
+	}
 	$catalog = bt_mcp_get_tool_catalog();
 	$checked = 0;
 	foreach ( $catalog as $tool => $def ) {

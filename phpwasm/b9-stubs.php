@@ -397,6 +397,10 @@ function get_locale() {
 }
 
 function get_option( $name, $default = false ) {
+	if ( ! empty( $GLOBALS['throw_in_get_option'] ) && $GLOBALS['throw_in_get_option'] === $name ) {
+		$GLOBALS['throw_in_get_option'] = '';
+		throw new RuntimeException( 'boom' );
+	}
 	return array_key_exists( $name, $GLOBALS['options'] ) ? $GLOBALS['options'][ $name ] : $default;
 }
 

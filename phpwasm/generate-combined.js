@@ -50,7 +50,9 @@ const CORE_SOURCES = runnerCore(runnerSrc);
 const stripOpen = (src) => src.replace(/^<\?php\s*/, '');
 const stripRequire = (src) => src.replace(/^\s*require_once __DIR__ \. '[^']+';\s*$/gm, '');
 const stripLazyLoad = (src) =>
-  src.replace(/\t\trequire_once BT_MCP_DIR \. 'includes\/tools\/' \. \$map\[ \$name \];\n/g, "\t\t// lazy load stubbed: every handler source is concatenated.\n");
+  src
+    .replace(/\t\trequire_once BT_MCP_DIR \. 'includes\/tools\/' \. \$map\[ \$name \];\n/g, "\t\t// lazy load stubbed: every handler source is concatenated.\n")
+    .replace(/BT_MCP_Undo::load_tool_file\( \$name \)/g, 'true');
 
 const stubs = stripOpen(fs.readFileSync(path.join(__dirname, 'b9-stubs.php'), 'utf8'));
 const handlers = TOOL_SOURCES.map((name) => {

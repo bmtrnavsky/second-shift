@@ -141,6 +141,10 @@ async function runPass(pass) {
     ['changed', ['card1_changed_refused'], [], {}],
     ['missing-file', ['card1_missing_file_plain'], ['includes/tools/class-bt-mcp-handlers-snippets.php'], {}],
     ['missing-plugin', ['card1_missing_plugin_plain'], [], {}],
+    ['missing-helper', ['card1_missing_helper_plain'], ['includes/tools/class-bt-mcp-handlers-system-base.php'], {}],
+    ['legacy-snippet', ['card1_legacy_snippet_hash'], [], {}],
+    ['legacy-capture-failed', ['card1_legacy_capture_failed'], [], {}],
+    ['rankmath-missing', ['card1_rankmath_missing_plain'], [], {}],
     ['missing-no-capture', ['card1_missing_no_capture'], ['includes/tools/class-bt-mcp-handlers-users.php'], {}],
     ['every-tool', ['card1_every_tool'], [], {}],
   ];

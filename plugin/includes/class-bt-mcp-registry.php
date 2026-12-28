@@ -790,10 +790,14 @@ public static function search_tools( $args ) {
 				)
 			);
 		}
-		// Lazy load: the ONLY require_once on this path. Loaded before the
-		// classifier and the queue's before-state hash, which read the
-		// domain's helpers; the entry function is checked after gating.
-		require_once BT_MCP_DIR . 'includes/tools/' . $map[ $name ];
+		// Lazy load: loaded before the classifier and the queue's before-state
+		// hash, which read the domain's helpers; the entry function is checked
+		// after gating. A missing file or helper is a plain error, never a throw.
+		$loaded = BT_MCP_Undo::load_tool_file( $name );
+		if ( is_wp_error( $loaded ) ) {
+			BT_MCP_Audit::log( $name, $tool_args, 'error', $loaded->get_error_code() );
+			return self::with_mode( new WP_Error( $loaded->get_error_code(), $loaded->get_error_message() . ' Nothing was changed.', array( 'status' => 409 ) ) );
+		}
 		$handler_args = $tool_args;
 		// The envelope keys are registry-only: handler argument allowlists
 		// would refuse them, and a queue binding must not hash them.

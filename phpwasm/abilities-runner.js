@@ -157,7 +157,9 @@ const stripOpen = (src) => src.replace(/^\uFEFF?<\?php\s*/, '');
 const stripDeclare = (src) => src.replace(/^declare\(\s*strict_types\s*=\s*1\s*\);\s*$/m, '');
 const stripRequire = (src) => src.replace(/^\s*require_once __DIR__ \. '[^']+';\s*$/gm, '');
 const stripLazyLoad = (src) =>
-  src.replace(/\t\trequire_once BT_MCP_DIR \. 'includes\/tools\/' \. \$map\[ \$name \];\r?\n/g, "\t\t// lazy load stubbed: every handler source is concatenated.\n");
+  src
+    .replace(/\t\trequire_once BT_MCP_DIR \. 'includes\/tools\/' \. \$map\[ \$name \];[^\n]*\n/g, "\t\t// lazy load stubbed: every handler source is concatenated.\n")
+    .replace(/BT_MCP_Undo::load_tool_file\( \$name \)/g, 'true');
 
 (async () => {
   let procId = 811;
