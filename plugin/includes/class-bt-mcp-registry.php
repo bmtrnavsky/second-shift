@@ -483,11 +483,6 @@ public static function search_tools( $args ) {
 				++$hidden;
 				continue;
 			}
-			// The bridge row is a write; a read-only credential's scope is only known per ability, so search does not advertise it.
-			if ( 'wp_run_ability' === $name && class_exists( 'BT_MCP_Presets' ) && 'read' === BT_MCP_Presets::request_scope() ) {
-				++$hidden;
-				continue;
-			}
 			$out[] = array(
 				'name'        => $name,
 				'description' => $def['description'],
