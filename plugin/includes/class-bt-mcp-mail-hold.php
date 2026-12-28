@@ -65,12 +65,13 @@ class BT_MCP_Mail_Hold {
 	private static $bypass = false;
 
 	/**
-	 * What the hold decided for the message now passing the filter:
+	 * What the hold decided for each message currently passing the filter
+	 * (a stack, so a nested wp_mail() call does not erase the outer one):
 	 * '', 'pass' or 'held'.
 	 *
-	 * @var string
+	 * @var string[]
 	 */
-	private static $message_state = '';
+	private static $message_state = array();
 
 	/**
 	 * Start listening and record the call context. Callbacks stay on the
@@ -152,7 +153,7 @@ class BT_MCP_Mail_Hold {
 		self::$removed       = array();
 		self::$early         = array();
 		self::$bypass        = false;
-		self::$message_state = '';
+		self::$message_state = array();
 	}
 
 	/**
@@ -182,19 +183,19 @@ class BT_MCP_Mail_Hold {
 	 */
 	public static function on_pre_wp_mail( $return, $atts ) {
 		if ( self::$bypass || ! self::$listening || empty( self::$context ) ) {
-			self::$message_state = '';
+			self::$message_state[] = '';
 			return self::run_early( $return, $atts );
 		}
 		$atts = is_array( $atts ) ? $atts : array();
 		if ( ! empty( self::$context['switch_on'] ) ) {
-			self::$message_state = 'pass';
+			self::$message_state[] = 'pass';
 			return self::run_early( $return, $atts );
 		}
 		if ( self::message_allowed( $atts ) ) {
-			self::$message_state = 'pass';
+			self::$message_state[] = 'pass';
 			return self::run_early( $return, $atts );
 		}
-		self::$message_state = 'held';
+		self::$message_state[] = 'held';
 		self::detach_other_callbacks();
 		$saved = BT_MCP_Queue::hold_email( $atts, (string) self::$context['tool'] );
 		if ( $saved ) {
@@ -215,8 +216,8 @@ class BT_MCP_Mail_Hold {
 	 * @return mixed
 	 */
 	public static function restore_pre_wp_mail( $return, $atts ) {
-		$state               = self::$message_state;
-		self::$message_state = '';
+		$state = array_pop( self::$message_state );
+		$state = null === $state ? '' : $state;
 		$removed             = self::$removed;
 		self::$removed       = array();
 		foreach ( $removed as $row ) {
@@ -239,13 +240,13 @@ class BT_MCP_Mail_Hold {
 	 * @return bool
 	 */
 	public static function message_allowed( $atts ) {
-		$context = self::$context;
-		if ( ! empty( $context['email_action'] ) && ! empty( $context['covered'] ) ) {
-			return true;
-		}
+		$context    = self::$context;
 		$recipients = self::recipients( $atts );
 		if ( null === $recipients || empty( $recipients ) ) {
 			return false;
+		}
+		if ( ! empty( $context['email_action'] ) && ! empty( $context['covered'] ) ) {
+			return true;
 		}
 		$admins = self::admin_emails();
 		if ( empty( $admins ) ) {
@@ -555,7 +556,8 @@ class BT_MCP_Mail_Hold {
 					isset( $message['subject'] ) ? (string) $message['subject'] : '',
 					isset( $message['message'] ) ? (string) $message['message'] : '',
 					isset( $message['headers'] ) ? $message['headers'] : '',
-					isset( $message['attachments'] ) ? (array) $message['attachments'] : array()
+					isset( $message['attachments'] ) ? (array) $message['attachments'] : array(),
+					isset( $message['embeds'] ) ? (array) $message['embeds'] : array()
 				);
 			}
 		);

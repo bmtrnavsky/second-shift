@@ -510,6 +510,7 @@ class BT_MCP_Queue {
 			'message'     => isset( $atts['message'] ) ? (string) $atts['message'] : '',
 			'headers'     => isset( $atts['headers'] ) ? $atts['headers'] : array(),
 			'attachments' => $files,
+			'embeds'      => isset( $atts['embeds'] ) ? $atts['embeds'] : array(),
 		);
 		$enc = self::encrypt( $message );
 		if ( false === $enc ) {
