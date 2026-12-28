@@ -193,6 +193,8 @@ function bt_mcp_test_reset() {
 	$GLOBALS['theme_install_fails'] = false;
 	$GLOBALS['theme_install_noop']  = false;
 	$GLOBALS['theme_install_fail_slug'] = '';
+	$GLOBALS['theme_delete_fails'] = false;
+	$GLOBALS['theme_archive_template'] = array();
 	$GLOBALS['themes_api_calls'] = array();
 	$GLOBALS['themes_api_second'] = array();
 	$GLOBALS['bt_mcp_filters'] = array();
@@ -1718,6 +1720,9 @@ function switch_theme( $stylesheet ) {
 }
 function wp_clean_themes_cache() {}
 function delete_theme( $stylesheet, $redirect = '' ) {
+	if ( ! empty( $GLOBALS['theme_delete_fails'] ) ) {
+		return new WP_Error( 'could_not_remove_theme', 'Could not remove the theme.' );
+	}
 	unset( $GLOBALS['themes'][ $stylesheet ] );
 	return true;
 }
@@ -1731,25 +1736,22 @@ function themes_api( $action, $args = array() ) {
 	$args   = (array) $args;
 	$slug   = isset( $args['slug'] ) ? (string) $args['slug'] : '';
 	$fields = isset( $args['fields'] ) && is_array( $args['fields'] ) ? $args['fields'] : array();
-	$pinned = apply_filters( 'themes_api', false, $action, (object) $args );
-	if ( $pinned ) {
-		if ( '' !== $slug ) {
-			$GLOBALS['themes_api_calls'][] = $slug;
-		}
-		return (object) $pinned;
-	}
 	if ( '' !== $slug ) {
 		$GLOBALS['themes_api_calls'][] = $slug;
 	}
+	$pinned = apply_filters( 'themes_api', false, $action, (object) $args );
+	if ( $pinned ) {
+		return apply_filters( 'themes_api_result', $pinned, $action, (object) $args );
+	}
 	if ( ! isset( $GLOBALS['wporg_themes'][ $slug ] ) ) {
-		return new WP_Error( 'themes_api_failed', 'Theme not found.' );
+		return apply_filters( 'themes_api_result', new WP_Error( 'themes_api_failed', 'Theme not found.' ), $action, (object) $args );
 	}
 	$seen = 0;
 	foreach ( $GLOBALS['themes_api_calls'] as $called ) {
 		$seen += ( $called === $slug ) ? 1 : 0;
 	}
 	if ( $seen > 1 && isset( $GLOBALS['themes_api_second'][ $slug ] ) ) {
-		return (object) $GLOBALS['themes_api_second'][ $slug ];
+		return apply_filters( 'themes_api_result', (object) $GLOBALS['themes_api_second'][ $slug ], $action, (object) $args );
 	}
 	$data = $GLOBALS['wporg_themes'][ $slug ];
 	$out  = array();
@@ -1763,7 +1765,7 @@ function themes_api( $action, $args = array() ) {
 			$out[ $key ] = $data[ $key ];
 		}
 	}
-	return (object) $out;
+	return apply_filters( 'themes_api_result', (object) $out, $action, (object) $args );
 }
 
 class Theme_Upgrader {
@@ -1797,7 +1799,7 @@ class Theme_Upgrader {
 			return true;
 		}
 		$info = isset( $GLOBALS['wporg_themes'][ $slug ] ) ? $GLOBALS['wporg_themes'][ $slug ] : array();
-		$tpl  = isset( $info['template'] ) ? (string) $info['template'] : $slug;
+		$tpl  = isset( $GLOBALS['theme_archive_template'][ $slug ] ) ? (string) $GLOBALS['theme_archive_template'][ $slug ] : ( isset( $info['template'] ) ? (string) $info['template'] : $slug );
 		$GLOBALS['themes'][ $slug ] = array(
 			'exists'      => true,
 			'name'        => isset( $info['name'] ) ? $info['name'] : 'Installed ' . $slug,

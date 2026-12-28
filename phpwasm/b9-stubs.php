@@ -189,6 +189,8 @@ function bt_mcp_test_reset() {
 	$GLOBALS['theme_install_fails'] = false;
 	$GLOBALS['theme_install_noop']  = false;
 	$GLOBALS['theme_install_fail_slug'] = '';
+	$GLOBALS['theme_delete_fails'] = false;
+	$GLOBALS['theme_archive_template'] = array();
 	$GLOBALS['themes_api_calls'] = array();
 	$GLOBALS['themes_api_second'] = array();
 	$GLOBALS['bt_mcp_filters'] = array();

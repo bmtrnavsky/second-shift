@@ -79,7 +79,7 @@ const stripRequire = (src) => src.replace(/^\s*require_once __DIR__ \. '[^']+';\
   ).join('\n');
 
   const footer =
-    "\n$groups = array('test_theme_mods','test_custom_css','test_themes','test_theme_install_preview','test_theme_install_refusals','test_theme_install_requirements','test_theme_install_gates','test_theme_install_install','test_theme_install_child','test_theme_install_parent_failures','test_templates_styles','test_menus','test_menu_items','test_menu_order','test_widgets');\n" +
+    "\n$groups = array('test_theme_mods','test_custom_css','test_themes','test_theme_install_preview','test_theme_install_refusals','test_theme_install_requirements','test_theme_install_gates','test_theme_install_install','test_theme_install_child','test_theme_install_parent_failures','test_theme_install_parent_mismatch','test_templates_styles','test_menus','test_menu_items','test_menu_order','test_widgets');\n" +
     "foreach ($groups as $t) {\n" +
     "  $p0 = $GLOBALS['passes']; $f0 = $GLOBALS['fails'];\n" +
     "  try { $t(); } catch (Throwable $e) { echo 'FAIL ' . $t . ' threw ' . $e->getMessage() . ' @' . $e->getFile() . ':' . $e->getLine() . \"\\n\"; $GLOBALS['fails']++; }\n" +

@@ -6,9 +6,8 @@
  * wp_install_theme installs one theme from WordPress.org by slug and shares
  * the plugin installer's slug, link, filesystem and version helpers. A child
  * theme's parent is named in the preview and its download link is checked
- * before anything is installed; the parent is installed first from that
- * checked link so core cannot fetch a different one. It previews by default
- * and waits for the owner in Safe and Smart.
+ * before anything is installed; core's parent lookup is pinned to that checked
+ * entry. It previews by default and waits for the owner in Safe and Smart.
  *
  * Borrow (GPLv2+, paths relative to upstream/):
  * easy-mcp-ai/includes/tools/themes/class-get-active-theme.php — the fields a
@@ -454,12 +453,12 @@ function bt_mcp_themes_directory_entry( $slug ) {
  *
  * @param object $info Theme directory entry.
  * @param string $slug Theme slug.
- * @return array|WP_Error { parent: array|null, package: string }
+ * @return array|WP_Error { parent: array|null, entry: object }
  */
 function bt_mcp_themes_parent_entry( $info, $slug ) {
 	$template = isset( $info->template ) && is_scalar( $info->template ) ? trim( (string) $info->template ) : '';
 	if ( '' === $template || $template === $slug ) {
-		return array( 'parent' => null, 'package' => '' );
+		return array( 'parent' => null );
 	}
 	$checked = bt_mcp_plugins_slug_arg( array( 'slug' => $template ), 'theme' );
 	if ( is_wp_error( $checked ) ) {
@@ -478,7 +477,6 @@ function bt_mcp_themes_parent_entry( $info, $slug ) {
 			'installed' => bt_mcp_themes_usable( $template ),
 		),
 		'entry'   => $pinfo,
-		'package' => $found['package'],
 	);
 }
 
@@ -587,23 +585,36 @@ function bt_mcp_themes_run_install( $slug, $package ) {
 
 /**
  * Pin core's parent-theme lookup to the directory entry and download link
- * already checked here, so a second lookup cannot swap the parent package.
+ * already checked here, and refuse any parent lookup that was not checked.
  *
  * @param array $parent Parent entry from bt_mcp_themes_parent_entry().
- * @return callable|null Filter callback, or null when there is no parent.
+ * @return callable Filter callback for both themes_api and themes_api_result.
  */
 function bt_mcp_themes_pin_parent( $parent ) {
-	if ( empty( $parent['parent'] ) ) {
-		return null;
-	}
-	$slug  = (string) $parent['parent']['slug'];
+	$slug  = ! empty( $parent['parent'] ) ? (string) $parent['parent']['slug'] : '';
 	$entry = isset( $parent['entry'] ) ? $parent['entry'] : null;
 	return static function ( $result, $action, $args ) use ( $slug, $entry ) {
-		if ( 'theme_information' !== $action || ! is_object( $entry ) || ! isset( $args->slug ) ) {
+		if ( 'theme_information' !== $action || ! isset( $args->slug ) ) {
 			return $result;
 		}
-		return (string) $args->slug === $slug ? $entry : $result;
+		if ( '' !== $slug && (string) $args->slug === $slug && is_object( $entry ) ) {
+			return $entry;
+		}
+		return new WP_Error( 'bt_mcp_untrusted_package', 'The theme asked for a parent theme that was not checked.' );
 	};
+}
+
+/**
+ * Remove a theme installed by this call after its parent check failed.
+ *
+ * @param string $slug Theme slug.
+ * @return bool True when WordPress removed the theme folder.
+ */
+function bt_mcp_themes_remove_child( $slug ) {
+	if ( ! function_exists( 'delete_theme' ) ) {
+		return false;
+	}
+	return true === delete_theme( $slug );
 }
 
 /**
@@ -653,7 +664,7 @@ function bt_mcp_themes_activate_installed( $slug, $out ) {
 }
 
 /**
- * Install the theme (and its parent first, when needed) and read it back.
+ * Install the theme through core and verify it and its checked parent.
  *
  * @param array $prepared Output of bt_mcp_themes_prepare_install().
  * @return array|WP_Error
@@ -661,15 +672,13 @@ function bt_mcp_themes_activate_installed( $slug, $out ) {
 function bt_mcp_themes_finish_install( $prepared ) {
 	$slug = (string) $prepared['slug'];
 	$pin  = bt_mcp_themes_pin_parent( $prepared['parent'] );
-	if ( $pin ) {
-		add_filter( 'themes_api', $pin, 10, 3 );
-	}
+	add_filter( 'themes_api', $pin, PHP_INT_MAX, 3 );
+	add_filter( 'themes_api_result', $pin, PHP_INT_MAX, 3 );
 	try {
 		$done = bt_mcp_themes_run_install( $slug, (string) $prepared['found']['package'] );
 	} finally {
-		if ( $pin ) {
-			remove_filter( 'themes_api', $pin, 10 );
-		}
+		remove_filter( 'themes_api', $pin, PHP_INT_MAX );
+		remove_filter( 'themes_api_result', $pin, PHP_INT_MAX );
 	}
 	if ( is_wp_error( $done ) ) {
 		return $done;
@@ -678,12 +687,16 @@ function bt_mcp_themes_finish_install( $prepared ) {
 	if ( ! $theme->exists() ) {
 		return new WP_Error( 'bt_mcp_install_failed', 'Installing "' . $slug . '" failed: the theme was not found after install.', array( 'status' => 500 ) );
 	}
-	$parent_slug = $prepared['parent']['parent'] ? (string) $prepared['parent']['parent']['slug'] : '';
-	if ( '' !== $parent_slug && ! bt_mcp_themes_usable( $parent_slug ) ) {
-		if ( function_exists( 'delete_theme' ) ) {
-			delete_theme( $slug );
-		}
-		return new WP_Error( 'bt_mcp_install_failed', 'Installing "' . $slug . '" failed: its parent theme "' . $parent_slug . '" could not be installed, so the child theme was removed.', array( 'status' => 500 ) );
+	$expected = $prepared['parent']['parent'] ? (string) $prepared['parent']['parent']['slug'] : '';
+	$actual   = (string) $theme->get_template();
+	$actual   = $actual === $slug ? '' : $actual;
+	if ( $actual !== $expected || ( '' !== $expected && ! bt_mcp_themes_usable( $expected ) ) ) {
+		$removed = bt_mcp_themes_remove_child( $slug );
+		$reason  = $actual !== $expected
+			? 'the theme names a different parent theme than the one checked'
+			: 'its parent theme "' . $expected . '" could not be installed';
+		$tail    = $removed ? 'so the theme was removed.' : 'and the theme could not be removed automatically; delete "' . $slug . '" in wp-admin.';
+		return new WP_Error( 'bt_mcp_install_failed', 'Installing "' . $slug . '" failed: ' . $reason . ', ' . $tail, array( 'status' => 500 ) );
 	}
 	$out = bt_mcp_themes_install_result( $slug, $prepared, $theme );
 	if ( ! empty( $prepared['activate'] ) ) {

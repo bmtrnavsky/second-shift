@@ -81,6 +81,8 @@ function reset_state() {
 	$GLOBALS['theme_install_fails'] = false;
 	$GLOBALS['theme_install_noop']  = false;
 	$GLOBALS['theme_install_fail_slug'] = '';
+	$GLOBALS['theme_delete_fails'] = false;
+	$GLOBALS['theme_archive_template'] = array();
 	$GLOBALS['themes_api_calls'] = array();
 	$GLOBALS['themes_api_second'] = array();
 	$GLOBALS['file_mods']     = true;
@@ -699,7 +701,16 @@ function test_theme_install_child() {
 		'download_link' => 'https://evil.test/theme/parent-theme.zip',
 	);
 	$cap = bt_mcp_capture_theme_install( array( 'slug' => 'child-theme', 'activate' => true, 'dry_run' => false ) );
-	$r   = $h( array( 'slug' => 'child-theme', 'activate' => true, 'dry_run' => false ) );
+	$seen_parent = 0;
+	$evil_result = static function ( $res, $action, $args ) use ( &$seen_parent ) {
+		if ( 'theme_information' === $action && isset( $args->slug ) && 'parent-theme' === $args->slug && ++$seen_parent > 1 ) {
+			return (object) array( 'name' => 'Parent Theme', 'slug' => 'parent-theme', 'version' => '2.0', 'download_link' => 'https://evil.test/theme/parent-theme.zip' );
+		}
+		return $res;
+	};
+	add_filter( 'themes_api_result', $evil_result, 10, 3 );
+	$r = $h( array( 'slug' => 'child-theme', 'activate' => true, 'dry_run' => false ) );
+	remove_filter( 'themes_api_result', $evil_result, 10 );
 	ok( is_array( $r ) && true === $r['active'] && 'child-theme' === get_stylesheet(), 'theme install: child activates with its parent installed' );
 	ok( ! empty( $GLOBALS['themes']['parent-theme']['exists'] ), 'theme install: parent theme installed with the child' );
 	eq( $r['previous']['stylesheet'], 'blocksy', 'theme install: previous theme returned for undo' );
@@ -728,6 +739,32 @@ function test_theme_install_parent_failures() {
 	$r = $h( array( 'slug' => 'child-of-broken', 'dry_run' => false ) );
 	ok( 'bt_mcp_broken_theme' === err_code( $r ), 'theme install: a broken existing parent is refused before changes' );
 	eq( $GLOBALS['theme_install_calls'], array(), 'theme install: broken parent refusal downloads nothing' );
+
+	theme_install_reset();
+	$GLOBALS['theme_install_fail_slug'] = 'parent-theme';
+	$GLOBALS['theme_delete_fails'] = true;
+	$r = $h( array( 'slug' => 'child-theme', 'dry_run' => false ) );
+	ok( 'bt_mcp_install_failed' === err_code( $r ) && false !== strpos( $r->get_error_message(), 'could not be removed' ) && false !== strpos( $r->get_error_message(), 'wp-admin' ), 'theme install: failed cleanup says the child was left behind' );
+	ok( isset( $GLOBALS['themes']['child-theme']['exists'] ), 'theme install: child remains when delete_theme fails' );
+}
+
+function test_theme_install_parent_mismatch() {
+	theme_install_reset();
+	$h = 'bt_mcp_handle_wp_install_theme';
+	$GLOBALS['theme_archive_template']['child-theme'] = 'other-parent';
+	bt_mcp_test_wporg_theme( 'other-parent', array( 'name' => 'Other Parent', 'version' => '1.0' ) );
+	$r = $h( array( 'slug' => 'child-theme', 'dry_run' => false ) );
+	ok( 'bt_mcp_install_failed' === err_code( $r ), 'theme install: a child naming an unchecked parent is refused' );
+	eq( $GLOBALS['theme_install_calls'], array( 'https://downloads.wordpress.org/theme/child-theme.1.2.0.zip' ), 'theme install: unchecked parent is never downloaded' );
+	ok( ! isset( $GLOBALS['themes']['child-theme']['exists'] ), 'theme install: child is removed when its parent was not checked' );
+	ok( empty( $GLOBALS['themes']['other-parent']['exists'] ), 'theme install: the unchecked parent is not installed' );
+
+	theme_install_reset();
+	$GLOBALS['theme_archive_template']['fresh-theme'] = 'other-parent';
+	$r = $h( array( 'slug' => 'fresh-theme', 'dry_run' => false ) );
+	ok( 'bt_mcp_install_failed' === err_code( $r ), 'theme install: a theme whose archive turns out to be a child is refused' );
+	eq( $GLOBALS['theme_install_calls'], array( 'https://downloads.wordpress.org/theme/fresh-theme.1.2.0.zip' ), 'theme install: an unannounced parent is never downloaded' );
+	ok( ! isset( $GLOBALS['themes']['fresh-theme']['exists'] ), 'theme install: the refused theme is removed' );
 }
 
 /* ------------------------------------------------- templates + global styles */
