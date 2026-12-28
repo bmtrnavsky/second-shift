@@ -676,50 +676,10 @@ function bt_mcp_snippets_probe_urls( $scope ) {
  * @return array {state ok|failed|unknown, checks[]}
  */
 function bt_mcp_snippets_probe( $scope ) {
-	$checks = array();
-	$state  = 'ok';
-	foreach ( bt_mcp_snippets_probe_urls( $scope ) as $url ) {
-		$target   = add_query_arg( 'bt_mcp_health', substr( md5( uniqid( '', true ) ), 0, 8 ), $url );
-		$response = wp_remote_get(
-			$target,
-			array(
-				'timeout'     => 10,
-				'redirection' => 3,
-				'sslverify'   => apply_filters( 'https_local_ssl_verify', false ), // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- core's own filter.
-				'headers'     => array( 'Cache-Control' => 'no-cache' ),
-			)
-		);
-		$path = (string) wp_parse_url( $url, PHP_URL_PATH );
-		$path = '' === $path ? '/' : $path;
-		if ( is_wp_error( $response ) ) {
-			$checks[] = array(
-				'path'   => $path,
-				'status' => null,
-				'state'  => 'unknown',
-				'detail' => 'loopback request failed: ' . bt_mcp_system_plain_text( $response->get_error_message(), 120 ),
-			);
-			if ( 'failed' !== $state ) {
-				$state = 'unknown';
-			}
-			continue;
-		}
-		$status = (int) wp_remote_retrieve_response_code( $response );
-		$body   = (string) wp_remote_retrieve_body( $response );
-		$broken = $status >= 500 || false !== stripos( $body, 'There has been a critical error on this website' );
-		$checks[] = array(
-			'path'   => $path,
-			'status' => $status,
-			'state'  => $broken ? 'failed' : 'ok',
-			'detail' => $broken ? ( $status >= 500 ? 'HTTP ' . $status : 'critical-error page' ) : '',
-		);
-		if ( $broken ) {
-			$state = 'failed';
-		}
+	if ( ! class_exists( 'BT_MCP_Site_Check' ) ) {
+		require_once BT_MCP_DIR . 'includes/class-bt-mcp-site-check.php';
 	}
-	return array(
-		'state'  => $state,
-		'checks' => $checks,
-	);
+	return BT_MCP_Site_Check::probe_urls( bt_mcp_snippets_probe_urls( $scope ) );
 }
 
 /**
@@ -1250,32 +1210,41 @@ function bt_mcp_handle_wp_activate_snippet( $args ) {
 		);
 	}
 
-	$pre = null;
-	$prechecked = 'smart' === BT_MCP_Capabilities::mode() && class_exists( 'BT_MCP_Registry' ) && BT_MCP_Registry::site_check_passed();
-	if ( $health && ! $prechecked ) {
-		$pre = bt_mcp_snippets_probe( $scope );
-		if ( 'failed' === $pre['state'] ) {
+	$targets = $health ? BT_MCP_Site_Check::targets_from_urls( bt_mcp_snippets_probe_urls( $scope ) ) : null;
+	$reuse   = ( $health && class_exists( 'BT_MCP_Registry' ) ) ? BT_MCP_Registry::site_check_snapshot() : null;
+	$guard   = BT_MCP_Change_Guard::begin_snippet( $id, $targets, $reuse );
+	if ( is_wp_error( $guard ) ) {
+		return $guard;
+	}
+	if ( $health && is_array( $guard['before'] ) ) {
+		$pre_state  = (string) $guard['before']['state'];
+		$pre_checks = BT_MCP_Site_Check::checks_from_snapshot( $guard['before'] );
+		if ( 'failed' === $pre_state ) {
+			BT_MCP_Change_Guard::cancel_change( $guard );
 			return new WP_Error(
 				'bt_mcp_snippet_site_unhealthy',
 				'The site already fails before this snippet is switched on, so a health check could not tell whether the snippet is safe. Fix the site first, or repeat with health_check false. Nothing was changed.',
-				array( 'status' => 409, 'checks' => $pre['checks'] )
+				array( 'status' => 409, 'checks' => $pre_checks )
 			);
 		}
-		if ( 'unknown' === $pre['state'] && 'smart' === BT_MCP_Capabilities::mode() ) {
+		if ( 'unknown' === $pre_state && 'smart' === BT_MCP_Capabilities::mode() ) {
+			BT_MCP_Change_Guard::cancel_change( $guard );
 			return new WP_Error(
 				'bt_mcp_snippet_site_unknown',
 				'The site check could not run before this snippet was switched on, so nothing was changed.',
-				array( 'status' => 409, 'checks' => $pre['checks'] )
+				array( 'status' => 409, 'checks' => $pre_checks )
 			);
 		}
 	}
 
 	$result = BT_MCP_Snippets_Adapter::activate( $id );
 	if ( true !== $result ) {
+		BT_MCP_Change_Guard::cancel_change( $guard );
 		return new WP_Error( 'bt_mcp_snippet_invalid', wp_strip_all_tags( (string) $result ) . ' Nothing was changed.', array( 'status' => 409 ) );
 	}
 	$read = BT_MCP_Snippets_Adapter::fresh( $id );
 	if ( ! $read || empty( $read->active ) ) {
+		BT_MCP_Change_Guard::cancel_change( $guard );
 		return new WP_Error( 'bt_mcp_write_mismatch', 'Code Snippets reported the snippet active but it reads back inactive.', array( 'status' => 500, 'id' => $id ) );
 	}
 	$fields = bt_mcp_snippets_fields( $read );
@@ -1293,14 +1262,17 @@ function bt_mcp_handle_wp_activate_snippet( $args ) {
 	);
 	if ( ! $health ) {
 		$out['health_note'] = 'The site check was not run for this activation.';
+		BT_MCP_Change_Guard::cancel_change( $guard );
 		return $out;
 	}
 
-	$probe = bt_mcp_snippets_probe( $scope );
-	if ( 'failed' === $probe['state'] ) {
+	$after = BT_MCP_Site_Check::after( $guard['before'], $guard['targets'] );
+	$cmp   = BT_MCP_Site_Check::compare( $guard['before'], $after );
+	if ( 'failed' === $cmp['state'] ) {
 		BT_MCP_Snippets_Adapter::deactivate( $id );
 		$back = BT_MCP_Snippets_Adapter::fresh( $id );
 		$off  = $back && empty( $back->active );
+		BT_MCP_Change_Guard::cancel_change( $guard );
 		return new WP_Error(
 			'bt_mcp_snippet_health_failed',
 			$off
@@ -1310,15 +1282,19 @@ function bt_mcp_handle_wp_activate_snippet( $args ) {
 				'status'      => 500,
 				'id'          => $id,
 				'rolled_back' => $off,
-				'checks'      => $probe['checks'],
+				'checks'      => BT_MCP_Site_Check::checks_from_snapshot( $after ),
 			)
 		);
 	}
-	$out['health']        = $probe['state'];
-	$out['health_checks'] = $probe['checks'];
-	if ( 'unknown' === $probe['state'] ) {
+	$out['health']        = $cmp['state'];
+	$out['health_checks'] = BT_MCP_Site_Check::checks_from_snapshot( $after );
+	if ( $cmp['notes'] ) {
+		$out['health_notes'] = $cmp['notes'];
+	}
+	if ( 'unknown' === $cmp['state'] ) {
 		$out['health_note'] = 'The site could not be fetched from itself (loopback), so the snippet is active but unverified. Check the site in a browser.';
 	}
+	BT_MCP_Change_Guard::cancel_change( $guard );
 	return $out;
 }
 

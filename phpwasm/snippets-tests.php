@@ -762,3 +762,60 @@ function test_comment_stripping() {
 	$live = BT_MCP_Risk::scan_snippet( "echo 'x'; ?>\n<script src=\"https://evil.test/y.js\"></script>", 'php' );
 	ok( in_array( 'off-site resource', (array) $live, true ), 'live script tag still flags off-site' );
 }
+
+/* ------------------------------------------------------------------ */
+/* Shared change guard on snippet activation                           */
+/* ------------------------------------------------------------------ */
+
+function test_change_guard() {
+	bt_mcp_snip_reset();
+	$GLOBALS['lock_busy']  = true;
+	$GLOBALS['lock_owner'] = 999;
+	$r = run( 'wp_activate_snippet', array( 'id' => 1, 'dry_run' => false ) );
+	code( $r, 'bt_mcp_change_in_progress', 'a held lock refuses snippet activation' );
+	eq( is_wp_error( $r ) ? $r->get_error_data()['retry_after'] : 0, 15, 'snippet lock refusal says retry after 15' );
+	eq( row( 1 )['active'], '0', 'nothing changed while the lock is held' );
+	$GLOBALS['lock_busy']  = false;
+	$GLOBALS['lock_owner'] = 0;
+
+	// Healthy baseline, then a dropped connection: retried, then rolled back.
+	bt_mcp_snip_reset();
+	$GLOBALS['probe_sequence'] = array( 'ok', 'ok', 'unknown', 'ok', 'unknown' );
+	$x = snip_apply( array( 'id' => 1, 'dry_run' => false ) );
+	code( $x, 'bt_mcp_snippet_health_failed', 'a dropped connection after a healthy baseline fails' );
+	eq( is_wp_error( $x ) ? $x->get_error_data()['rolled_back'] : null, true, 'dropped-connection activation is switched off again' );
+	eq( row( 1 )['active'], '0', 'snippet inactive after dropped connection' );
+	ok( 5 <= count( $GLOBALS['probes'] ), 'the dropped page was tried once more' );
+
+	// Empty home page after activation: rolled back.
+	bt_mcp_snip_reset();
+	$GLOBALS['probe_sequence'] = array( 'ok', 'ok', 'empty', 'ok' );
+	$e = snip_apply( array( 'id' => 1, 'dry_run' => false ) );
+	code( $e, 'bt_mcp_snippet_health_failed', 'an empty home page after activation fails' );
+	eq( row( 1 )['active'], '0', 'snippet inactive after empty home page' );
+
+	// Crash after activation: next request keeps snippets off, switches it off.
+	bt_mcp_snip_reset();
+	$GLOBALS['cs_table'][1]['active'] = '1';
+	update_option(
+		'bt_mcp_open_change',
+		array(
+			'id'                    => 'snipcrash42',
+			'type'                  => 'snippet',
+			'target'                => '1',
+			'started'               => time(),
+			'undo'                  => array( 'action' => 'snippet_off', 'id' => 1 ),
+			'before_active_plugins' => (array) get_option( 'active_plugins', array() ),
+			'before_stylesheet'     => (string) get_option( 'stylesheet', '' ),
+			'before_template'       => (string) get_option( 'template', '' ),
+			'needs_second'          => true,
+		),
+		false
+	);
+	eq( BT_MCP_Change_Guard::early_recovery(), true, 'snippet crash recovery starts at load' );
+	ok( defined( 'CODE_SNIPPETS_SAFE_MODE' ), 'snippet crash recovery keeps snippets off for this visit' );
+	BT_MCP_Change_Guard::after_load_recovery();
+	eq( row( 1 )['active'], '0', 'the interrupted snippet is switched off after load' );
+	eq( get_option( 'bt_mcp_open_change', false ), false, 'snippet recovery clears the marker' );
+	eq( BT_MCP_Change_Lock::held(), false, 'snippet recovery releases the lock' );
+}

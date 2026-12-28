@@ -202,6 +202,11 @@ function bt_mcp_test_reset() {
 	$GLOBALS['lock_owner']     = 0;
 	$GLOBALS['db_connection_id'] = 1;
 	$GLOBALS['no_named_lock']  = false;
+	unset( $GLOBALS['remote_get_handler'], $GLOBALS['upgrade_writer'] );
+	@mkdir( WP_PLUGIN_DIR . '/hello-dolly', 0777, true );
+	@file_put_contents( WP_PLUGIN_DIR . '/hello-dolly/hello.php', "<?php\n/* Plugin Name: Hello Dolly */\n// Version: 1.7.2\n" );
+	@mkdir( WP_PLUGIN_DIR . '/akismet', 0777, true );
+	@file_put_contents( WP_PLUGIN_DIR . '/akismet/akismet.php', "<?php\n/* Plugin Name: Akismet Anti-spam */\n// Version: 5.3\n" );
 
 	$GLOBALS['options']['permalink_structure'] = '/%postname%/';
 	$GLOBALS['options']['blogname']            = 'Test Site';
@@ -475,10 +480,14 @@ function get_option( $name, $default = false ) {
 		$GLOBALS['throw_in_get_option'] = '';
 		throw new RuntimeException( 'boom' );
 	}
+	if ( 'active_plugins' === $name && ! array_key_exists( $name, $GLOBALS['options'] ) ) {
+		return isset( $GLOBALS['active_plugins'] ) ? $GLOBALS['active_plugins'] : $default;
+	}
 	return array_key_exists( $name, $GLOBALS['options'] ) ? $GLOBALS['options'][ $name ] : $default;
 }
 
 function update_option( $name, $value, $autoload = null ) {
+	$value = apply_filters( 'pre_update_option_' . $name, $value );
 	if ( isset( $GLOBALS['mangle_option'][ $name ] ) ) {
 		// Single shot: the restore write that follows a mismatch must succeed.
 		$value = $GLOBALS['mangle_option'][ $name ];
@@ -488,6 +497,9 @@ function update_option( $name, $value, $autoload = null ) {
 		$value = htmlspecialchars( (string) $value, ENT_QUOTES, 'UTF-8' );
 	}
 	$GLOBALS['options'][ $name ] = $value;
+	if ( 'active_plugins' === $name ) {
+		$GLOBALS['active_plugins'] = array_values( (array) $value );
+	}
 	if ( ! isset( $GLOBALS['option_autoload'] ) ) {
 		$GLOBALS['option_autoload'] = array();
 	}
@@ -1468,12 +1480,18 @@ class Plugin_Upgrader {
 				continue;
 			}
 			if ( ! empty( $GLOBALS['upgrade_fails'][ $plugin ] ) ) {
+				if ( isset( $GLOBALS['upgrade_writer'] ) && is_callable( $GLOBALS['upgrade_writer'] ) ) {
+					call_user_func( $GLOBALS['upgrade_writer'], 'plugin', $plugin, $offer );
+				}
 				$out[ $plugin ] = new WP_Error( 'download_failed', 'Download failed.' );
 				continue;
 			}
 			$GLOBALS['plugins'][ $plugin ]['Version'] = (string) $offer['new_version'];
 			if ( isset( $GLOBALS['mangle_upgrade_version'] ) ) {
 				$GLOBALS['plugins'][ $plugin ]['Version'] = (string) $GLOBALS['mangle_upgrade_version'];
+			}
+			if ( isset( $GLOBALS['upgrade_writer'] ) && is_callable( $GLOBALS['upgrade_writer'] ) ) {
+				call_user_func( $GLOBALS['upgrade_writer'], 'plugin', $plugin, $offer );
 			}
 			// Real WP_Upgrader::run() result shape on success (not true).
 			$out[ $plugin ] = array( 'source' => '/tmp/x/', 'destination' => '/wp-content/plugins/' . dirname( $plugin ) . '/', 'destination_name' => dirname( $plugin ), 'clear_destination' => true );
@@ -1579,6 +1597,78 @@ function get_post_types( $args = array(), $output = 'names' ) {
 
 function home_url( $path = '' ) {
 	return 'https://example.test' . ( '' === $path ? '' : '/' . ltrim( (string) $path, '/' ) );
+}
+
+if ( ! function_exists( 'admin_url' ) ) {
+	function admin_url( $path = '' ) {
+		return 'https://example.test/wp-admin/' . ltrim( (string) $path, '/' );
+	}
+}
+
+if ( ! function_exists( 'site_url' ) ) {
+	function site_url( $path = '' ) {
+		return 'http://example.test/' . ltrim( (string) $path, '/' );
+	}
+}
+
+if ( ! function_exists( 'add_query_arg' ) ) {
+	function add_query_arg( $key, $value, $url ) {
+		return $url . ( false === strpos( $url, '?' ) ? '?' : '&' ) . $key . '=' . rawurlencode( (string) $value );
+	}
+}
+
+if ( ! function_exists( 'wp_remote_get' ) ) {
+	function wp_remote_get( $url, $args = array() ) {
+		if ( ! isset( $GLOBALS['probes'] ) ) {
+			$GLOBALS['probes'] = array();
+		}
+		$GLOBALS['probes'][] = array( 'url' => $url, 'args' => $args );
+		if ( isset( $GLOBALS['remote_get_handler'] ) && is_callable( $GLOBALS['remote_get_handler'] ) ) {
+			return call_user_func( $GLOBALS['remote_get_handler'], $url, $args );
+		}
+		if ( ! empty( $GLOBALS['probe_sequence'] ) ) {
+			$next = array_shift( $GLOBALS['probe_sequence'] );
+			if ( 'unknown' === $next ) {
+				return new WP_Error( 'http_request_failed', 'cURL error 7: Failed to connect' );
+			}
+			if ( 'failed' === $next ) {
+				return array( 'response' => array( 'code' => 503 ), 'body' => 'down' );
+			}
+			if ( 'empty' === $next ) {
+				return array( 'response' => array( 'code' => 200 ), 'body' => '<html><body></body></html>' );
+			}
+			return array( 'response' => array( 'code' => 200 ), 'body' => '<html>ok</html>' );
+		}
+		if ( ! empty( $GLOBALS['probe_transport_fail'] ) ) {
+			return new WP_Error( 'http_request_failed', 'cURL error 7: Failed to connect' );
+		}
+		if ( ! empty( $GLOBALS['probe_force_status'] ) ) {
+			return array( 'response' => array( 'code' => (int) $GLOBALS['probe_force_status'] ), 'body' => 'forced' );
+		}
+		if ( ! empty( $GLOBALS['cs_table'] ) ) {
+			foreach ( $GLOBALS['cs_table'] as $row ) {
+				if ( 1 === (int) $row['active'] && false !== strpos( (string) $row['code'], 'BREAKS_SITE' ) ) {
+					if ( false !== strpos( (string) $row['code'], 'CRITICAL_200' ) ) {
+						return array( 'response' => array( 'code' => 200 ), 'body' => '<p>There has been a critical error on this website.</p>' );
+					}
+					return array( 'response' => array( 'code' => 500 ), 'body' => 'There has been a critical error on this website.' );
+				}
+			}
+		}
+		return array( 'response' => array( 'code' => 200 ), 'body' => '<html>ok</html>' );
+	}
+}
+
+if ( ! function_exists( 'wp_remote_retrieve_response_code' ) ) {
+	function wp_remote_retrieve_response_code( $response ) {
+		return is_array( $response ) && isset( $response['response']['code'] ) ? $response['response']['code'] : '';
+	}
+}
+
+if ( ! function_exists( 'wp_remote_retrieve_body' ) ) {
+	function wp_remote_retrieve_body( $response ) {
+		return is_array( $response ) && isset( $response['body'] ) ? $response['body'] : '';
+	}
 }
 
 function get_permalink( $post = null ) {
@@ -1945,6 +2035,9 @@ class Theme_Upgrader {
 		}
 		if ( ! empty( $GLOBALS['themes'][ $slug ]['new_version'] ) ) {
 			$GLOBALS['themes'][ $slug ]['version'] = $GLOBALS['themes'][ $slug ]['new_version'];
+		}
+		if ( isset( $GLOBALS['upgrade_writer'] ) && is_callable( $GLOBALS['upgrade_writer'] ) ) {
+			call_user_func( $GLOBALS['upgrade_writer'], 'theme', $slug, array() );
 		}
 		$this->say( 'Downloading update from https://downloads.wordpress.org/theme/' . $slug . '.zip?license_key=SECRET' );
 		$this->say( 'Unpacking the update.' );
@@ -5025,6 +5118,9 @@ function bt_mcp_handle_wp_update_plugin( $args ) {
 	if ( $plugin === bt_mcp_plugins_own() || 'mcp-adapter' === strtok( $plugin, '/' ) ) {
 		return new WP_Error( 'bt_mcp_self_update', 'Second Shift MCP cannot update itself or the MCP Adapter over MCP: replacing files mid-request would cut off this connection. Update it in wp-admin.', array( 'status' => 400 ) );
 	}
+	if ( is_multisite() && function_exists( 'is_plugin_active_for_network' ) && is_plugin_active_for_network( $plugin ) ) {
+		return new WP_Error( 'bt_mcp_network_unsupported', 'This plugin is active across the network, and its files are shared by every site. Second Shift does not update network-wide plugins; update it in Network Admin -> Plugins.', array( 'status' => 403 ) );
+	}
 	if ( ! current_user_can( 'update_plugins' ) ) {
 		return new WP_Error( 'bt_mcp_forbidden', 'You cannot update plugins on this site.', array( 'status' => 403 ) );
 	}
@@ -5074,9 +5170,18 @@ function bt_mcp_handle_wp_update_plugin( $args ) {
 		return $snapshot_gate;
 	}
 
+	$guard = BT_MCP_Change_Guard::begin_update( 'plugin', $plugin );
+	if ( is_wp_error( $guard ) ) {
+		return $guard;
+	}
+	$lock_ok = BT_MCP_Change_Guard::ensure_lock();
+	if ( is_wp_error( $lock_ok ) ) {
+		return $lock_ok;
+	}
 	$skin     = new WP_Ajax_Upgrader_Skin();
 	$upgrader = new Plugin_Upgrader( $skin );
 	$result   = $upgrader->bulk_upgrade( array( $plugin ) );
+	BT_MCP_Change_Guard::maybe_kill( 'after_swap' );
 
 	$messages = method_exists( $skin, 'get_upgrade_messages' ) ? (array) $skin->get_upgrade_messages() : array();
 	$clean    = array();
@@ -5090,11 +5195,11 @@ function bt_mcp_handle_wp_update_plugin( $args ) {
 	$skin_err = method_exists( $skin, 'get_errors' ) ? $skin->get_errors() : false;
 
 	if ( is_wp_error( $result ) ) {
-		return new WP_Error( 'bt_mcp_update_failed', bt_mcp_plugins_safe_text( $result->get_error_message() ), array( 'status' => 500 ) );
+		return BT_MCP_Change_Guard::failed_update( $guard, new WP_Error( 'bt_mcp_update_failed', bt_mcp_plugins_safe_text( $result->get_error_message() ), array( 'status' => 500 ) ) );
 	}
 	$single = ( is_array( $result ) && array_key_exists( $plugin, $result ) ) ? $result[ $plugin ] : false;
 	if ( is_wp_error( $single ) ) {
-		return new WP_Error( 'bt_mcp_update_failed', bt_mcp_plugins_safe_text( $single->get_error_message() ), array( 'status' => 500 ) );
+		return BT_MCP_Change_Guard::failed_update( $guard, new WP_Error( 'bt_mcp_update_failed', bt_mcp_plugins_safe_text( $single->get_error_message() ), array( 'status' => 500 ) ) );
 	}
 	// Core's upgrader returns true only for "already up to date"; a real
 	// update returns run()'s result array (source, destination, ...).
@@ -5105,7 +5210,7 @@ function bt_mcp_handle_wp_update_plugin( $args ) {
 		} elseif ( $messages ) {
 			$why = ' ' . implode( ' ', array_slice( $messages, -3 ) );
 		}
-		return new WP_Error( 'bt_mcp_update_failed', 'Plugin update failed for "' . $plugin . '".' . $why, array( 'status' => 500 ) );
+		return BT_MCP_Change_Guard::failed_update( $guard, new WP_Error( 'bt_mcp_update_failed', 'Plugin update failed for "' . $plugin . '".' . $why, array( 'status' => 500 ) ) );
 	}
 
 	if ( function_exists( 'wp_clean_plugins_cache' ) ) {
@@ -5115,16 +5220,23 @@ function bt_mcp_handle_wp_update_plugin( $args ) {
 	$current = is_wp_error( $fresh ) ? '' : ( isset( $fresh['Version'] ) ? (string) $fresh['Version'] : '' );
 	$ok      = ( '' !== $current && version_compare( $current, $old, '>' ) );
 
-	return array(
-		'updated'     => $ok,
-		'verified'    => $ok,
-		'plugin'      => $plugin,
-		'name'        => $name,
-		'old_version' => $old,
-		'new_version' => $current,
-		'offered'     => $new,
-		'active'      => is_plugin_active( $plugin ),
-		'messages'    => $messages,
+	$health = BT_MCP_Change_Guard::finish_update( $guard );
+	if ( is_wp_error( $health ) ) {
+		return $health;
+	}
+	return array_merge(
+		array(
+			'updated'     => $ok,
+			'verified'    => $ok,
+			'plugin'      => $plugin,
+			'name'        => $name,
+			'old_version' => $old,
+			'new_version' => $current,
+			'offered'     => $new,
+			'active'      => is_plugin_active( $plugin ),
+			'messages'    => $messages,
+		),
+		$health
 	);
 }
 
@@ -9779,7 +9891,7 @@ function bt_mcp_get_tool_catalog() {
         'wp_update_menu_item' => array( 'description' => 'Change a menu item title, url (custom links only), parent, position, target, classes, xfn, attr_title, description or status, or move it to another menu with menu_id. Args: menu_item_id. Fields you omit keep their stored values.', 'domain' => 'appearance', 'cap' => 'edit_theme_options', 'dangerous' => false, 'writes' => true, 'capture' => 'bt_mcp_capture_menu_item', 'source' => 'easy' ),
         'wp_update_page' => array( 'description' => 'Update a page; only supplied fields change. Args: page_id or id, then title, content, excerpt, status (trash is refused, use wp_delete_page), date or date_gmt, parent, template, menu_order, slug, password (an empty string removes it), author, featured_media, comment_status, ping_status, tax_input, meta, clear (title, content or excerpt). Returns saved_fields read-back.', 'domain' => 'pages', 'cap' => 'edit_posts', 'dangerous' => false, 'writes' => true, 'capture' => 'bt_mcp_capture_post', 'source' => 'easy' ),
         'wp_update_permalink_structure' => array( 'description' => 'Change the permalink structure, flush rewrite rules and read the stored value back. Args: structure (e.g. /%postname%/, or an empty string for plain ?p=123 URLs), category_base, tag_base, dry_run. Dangerous: pinned to the designated admin user. Tokens are validated against the documented set, so a mangled token (the classic %ca eaten by a sanitizer) is refused before anything is written; only post URLs change. dry_run returns the current and proposed structure with sample current and projected URLs. The flush is soft: rewrite_rules is regenerated and .htaccess is never touched. Returns previous, current, bases, flushed and verified.', 'domain' => 'system', 'cap' => 'manage_options', 'dangerous' => true, 'writes' => true, 'capture' => 'bt_mcp_capture_options', 'source' => 'royal' ),
-        'wp_update_plugin' => array( 'description' => 'Run the plugin update WordPress already offers, then read the installed version back. Args: plugin only — a package URL, zip, third-party slug or version argument is refused by name. Dangerous: pinned to the designated admin user. Refuses Second Shift MCP itself, DISALLOW_FILE_MODS, a filesystem that needs FTP/SSH credentials, and a plugin with no stored update offer (open Dashboard -> Updates first; this tool does not contact wordpress.org). Returns old_version, new_version, offered, redacted upgrader messages and verified.', 'domain' => 'plugins', 'cap' => 'update_plugins', 'dangerous' => true, 'writes' => true, 'capture' => 'bt_mcp_capture_plugin_state', 'source' => 'easy' ),
+        'wp_update_plugin' => array( 'description' => 'Run the plugin update WordPress already offers, then read the installed version back. Args: plugin only — a package URL, zip, third-party slug or version argument is refused by name. Checks the site before and after, keeps a temporary copy of the old files, and puts them back if the site breaks (bt_mcp_update_rolled_back, 409). Dangerous: pinned to the designated admin user. Refuses Second Shift MCP itself, DISALLOW_FILE_MODS, a filesystem that needs FTP/SSH credentials, and a plugin with no stored update offer (open Dashboard -> Updates first; this tool does not contact wordpress.org). Returns old_version, new_version, offered, redacted upgrader messages, verified and health.', 'domain' => 'plugins', 'cap' => 'update_plugins', 'dangerous' => true, 'writes' => true, 'capture' => 'bt_mcp_capture_plugin_state', 'source' => 'easy' ),
         'wp_update_post' => array( 'description' => 'Update a post with PATCH semantics: only supplied fields change and an empty string keeps the current value (name the field in clear to blank it). Args: id or post_id, title, content, excerpt, status (trash not accepted), date/date_gmt, categories, tags, tag_names, tax_input, featured_media (0 removes), slug, format, author, template, menu_order, post_parent, comment_status, ping_status, sticky, password, meta. Returns saved_fields read-back.', 'domain' => 'posts', 'cap' => 'edit_posts', 'dangerous' => false, 'writes' => true, 'capture' => 'bt_mcp_capture_post', 'source' => 'easy' ),
         'wp_update_post_blocks' => array( 'description' => 'Edit the block tree of a post with ops under the precise-edit protocol: dry_run defaults to true, so send dry_run false to write. Args: id or post_id, ops (max 50 of set_attributes, replace, insert or remove), expected_block_count, dry_run, rollback_on_mismatch. Returns ops_applied, block_count, changes, warnings, sha256 before and after, backup_token and verified; a read-back mismatch restores the previous content.', 'domain' => 'blocks', 'cap' => 'edit_posts', 'dangerous' => false, 'writes' => true, 'capture' => 'bt_mcp_capture_post', 'source' => 'easy', 'dry_run_default' => true ),
         'wp_update_post_meta' => array( 'description' => 'Write meta keys registered with show_in_rest. Args: id or post_id, meta (object of key/value pairs), post_type. Unregistered, protected or unauthorized keys come back as ignored_keys; nothing saved is an error naming the accepted keys.', 'domain' => 'meta', 'cap' => 'edit_posts', 'dangerous' => false, 'writes' => true, 'capture' => 'bt_mcp_capture_post_meta', 'source' => 'easy' ),
@@ -9791,7 +9903,7 @@ function bt_mcp_get_tool_catalog() {
         'wp_update_template' => array( 'description' => 'Replace a customised block template or template part. Args: id (theme-slug//slug), type, content (the full block markup; it replaces everything), title (optional). Refused for a template that only exists in the theme files. Dangerous: every page that uses it changes.', 'domain' => 'appearance', 'cap' => 'edit_theme_options', 'dangerous' => true, 'writes' => true, 'capture' => 'bt_mcp_capture_template', 'source' => 'easy' ),
         'wp_update_term' => array( 'description' => 'Update a term with PATCH semantics. Args: term_id or slug plus taxonomy, name, slug, description (empty string keeps the current one), clear_description, parent (0 = top level; loops and self-parenting refused). Returns the shaped term plus changed and saved_fields.', 'domain' => 'taxonomy', 'cap' => 'manage_categories', 'dangerous' => false, 'writes' => true, 'capture' => 'bt_mcp_capture_term', 'source' => 'easy' ),
         'wp_update_term_meta' => array( 'description' => 'Write one term meta key. Args: term_id (or slug), key, value (string, number, boolean, array or object), value_format (auto, plaintext or json). Protected underscore keys need edit_term_meta for that term or manage_options. Returns updated, unchanged and the stored value.', 'domain' => 'taxonomy', 'cap' => 'manage_categories', 'dangerous' => false, 'writes' => true, 'capture' => 'bt_mcp_capture_term_meta', 'source' => 'easy' ),
-        'wp_update_theme' => array( 'description' => 'Update one installed theme through the core upgrader to the version WordPress already offers. Args: stylesheet. Refused when there is no stored update offer, when file modifications are disabled, or when the filesystem needs FTP/SSH credentials; returns old/new version and the redacted upgrader log. Dangerous.', 'domain' => 'appearance', 'cap' => 'update_themes', 'dangerous' => true, 'writes' => true, 'capture' => 'bt_mcp_capture_theme_state', 'source' => 'easy' ),
+        'wp_update_theme' => array( 'description' => 'Update one installed theme through the core upgrader to the version WordPress already offers. Args: stylesheet. Checks the site before and after, keeps a temporary copy of the old theme files, and puts them back if the site breaks (bt_mcp_update_rolled_back, 409) without switching themes. Refused when there is no stored update offer, when file modifications are disabled, or when the filesystem needs FTP/SSH credentials; returns old/new version, health and the redacted upgrader log. Dangerous.', 'domain' => 'appearance', 'cap' => 'update_themes', 'dangerous' => true, 'writes' => true, 'capture' => 'bt_mcp_capture_theme_state', 'source' => 'easy' ),
         'wp_update_theme_mod' => array( 'description' => 'Write one theme mod of the active theme. Args: key (case preserved; foo[bar] sub-keys supported), value (string, number, boolean, or an array of those, e.g. a Blocksy palette). Refuses nav_menu_locations, custom_css_post_id and custom_css; returns previous and stored.', 'domain' => 'appearance', 'cap' => 'edit_theme_options', 'dangerous' => false, 'writes' => true, 'capture' => 'bt_mcp_capture_theme_mods', 'source' => 'easy' ),
         'wp_update_user' => array( 'description' => 'Update one account and read it back. Args: id or user_id, email, password, role or roles (replaces all roles), add_roles, remove_roles, first_name, last_name, nickname, display_name (or name), url, description, locale. Dangerous: pinned to the designated admin user. A role change needs promote_user, a role carrying a capability you lack is refused, and the last administrator cannot be demoted. Nothing is written when no supplied field differs. WordPress sends no password-change or email-change notice from this path. Returns changed, mismatched, warnings and verified.', 'domain' => 'users', 'cap' => 'promote_users', 'dangerous' => true, 'writes' => true, 'capture' => 'bt_mcp_capture_user', 'source' => 'easy' ),
         'wp_update_user_meta' => array( 'description' => 'Write one user-meta value and read it back. Args: id or user_id, key, value (scalar, array or null; 64 KB cap). Dangerous: pinned to the designated admin user. Needs edit_user on the account. Role/capability keys (wp_capabilities, wp_user_level), passwords, session tokens, application passwords and underscore-prefixed keys are refused, as is a key with non-ASCII characters (MySQL compares meta keys accent-insensitively). The value is slashed once so backslashes survive, read back, and a mismatch restores the previous value and fails with bt_mcp_write_mismatch.', 'domain' => 'users', 'cap' => 'promote_users', 'dangerous' => true, 'writes' => true, 'capture' => 'bt_mcp_capture_user_meta', 'source' => 'easy' ),
@@ -11030,6 +11142,1162 @@ class BT_MCP_Change_Lock {
 }
 
 /**
+ * Site check: fetch a few pages the way a visitor does, compare the answers
+ * before and after a change, and say whether the site still loads.
+ *
+ * A page that fails before the change is noted and left out of the
+ * comparison. A page that was fine and now returns a server error, the
+ * critical-error page, an empty body or no reply after one retry means the
+ * change broke the site.
+ *
+ * @package BT_MCP
+ * @license GPL-2.0-or-later
+ */
+
+if ( ! defined( 'ABSPATH' ) ) {
+	exit;
+}
+
+class BT_MCP_Site_Check {
+
+	/** Seconds one page request may take. */
+	const TIMEOUT = 10;
+
+	/**
+	 * Pages to check: home, login, admin-ajax and one published post.
+	 *
+	 * @return array<string,string> Key => URL.
+	 */
+	public static function targets() {
+		$targets = array(
+			'home'  => home_url( '/' ),
+			'login' => self::login_url(),
+			'ajax'  => admin_url( 'admin-ajax.php' ),
+		);
+		$post = self::sample_post_url();
+		if ( '' !== $post ) {
+			$targets['post'] = $post;
+		}
+		return $targets;
+	}
+
+	/**
+	 * Login page URL.
+	 *
+	 * @return string
+	 */
+	private static function login_url() {
+		if ( function_exists( 'site_url' ) ) {
+			return site_url( 'wp-login.php' );
+		}
+		return home_url( '/wp-login.php' );
+	}
+
+	/**
+	 * URL of one published post, or empty when the site has none.
+	 *
+	 * @return string
+	 */
+	private static function sample_post_url() {
+		if ( ! function_exists( 'get_posts' ) || ! function_exists( 'get_permalink' ) ) {
+			return '';
+		}
+		$ids = get_posts(
+			array(
+				'numberposts' => 1,
+				'post_status' => 'publish',
+				'post_type'   => 'post',
+				'fields'      => 'ids',
+			)
+		);
+		if ( ! is_array( $ids ) || empty( $ids ) ) {
+			return '';
+		}
+		$url = get_permalink( (int) $ids[0] );
+		return is_string( $url ) ? $url : '';
+	}
+
+	/**
+	 * Fetch one URL with a cache-busting query value.
+	 *
+	 * @param string $url URL.
+	 * @return array{url:string,path:string,status:int|null,state:string,detail:string,has_content:bool}
+	 */
+	public static function fetch_one( $url ) {
+		$target   = add_query_arg( 'bt_mcp_health', substr( md5( uniqid( '', true ) ), 0, 8 ), $url );
+		$path     = (string) wp_parse_url( $url, PHP_URL_PATH );
+		$path     = '' === $path ? '/' : $path;
+		$response = wp_remote_get(
+			$target,
+			array(
+				'timeout'     => self::TIMEOUT,
+				'redirection' => 3,
+				'sslverify'   => apply_filters( 'https_local_ssl_verify', false ), // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- core's own filter.
+				'headers'     => array( 'Cache-Control' => 'no-cache' ),
+			)
+		);
+		if ( is_wp_error( $response ) ) {
+			return array(
+				'url'         => $url,
+				'path'        => $path,
+				'status'      => null,
+				'state'       => 'unknown',
+				'detail'      => 'loopback request failed: ' . self::plain( $response->get_error_message() ),
+				'has_content' => false,
+			);
+		}
+		$status = (int) wp_remote_retrieve_response_code( $response );
+		$body   = (string) wp_remote_retrieve_body( $response );
+		$broken = $status >= 500 || false !== stripos( $body, 'There has been a critical error on this website' );
+		return array(
+			'url'         => $url,
+			'path'        => $path,
+			'status'      => $status,
+			'state'       => $broken ? 'failed' : 'ok',
+			'detail'      => $broken ? ( $status >= 500 ? 'HTTP ' . $status : 'critical-error page' ) : '',
+			'has_content' => self::has_content( $body ),
+		);
+	}
+
+	/**
+	 * Whether a page body holds any visible text.
+	 *
+	 * @param string $body HTML body.
+	 * @return bool
+	 */
+	private static function has_content( $body ) {
+		$text = function_exists( 'wp_strip_all_tags' ) ? wp_strip_all_tags( (string) $body ) : strip_tags( (string) $body ); // phpcs:ignore WordPress.WP.AlternativeFunctions.strip_tags_strip_tags -- fallback only.
+		return '' !== trim( $text );
+	}
+
+	/**
+	 * Short plain-text error detail, with markup stripped.
+	 *
+	 * @param mixed $text Text.
+	 * @return string
+	 */
+	private static function plain( $text ) {
+		$text = is_scalar( $text ) ? (string) $text : '';
+		$text = function_exists( 'wp_strip_all_tags' ) ? wp_strip_all_tags( $text ) : strip_tags( $text ); // phpcs:ignore WordPress.WP.AlternativeFunctions.strip_tags_strip_tags -- fallback only.
+		$text = preg_replace( '/\s+/', ' ', $text );
+		return strlen( $text ) > 120 ? substr( $text, 0, 120 ) . '...' : $text;
+	}
+
+	/**
+	 * Keyed targets from a plain URL list, keyed by path so a snapshot can
+	 * be compared to the same pages after a change.
+	 *
+	 * @param string[] $urls URLs.
+	 * @return array<string,string> Key => URL.
+	 */
+	public static function targets_from_urls( $urls ) {
+		$targets = array();
+		foreach ( (array) $urls as $url ) {
+			$path = (string) wp_parse_url( (string) $url, PHP_URL_PATH );
+			$path = '' === $path ? '/' : $path;
+			$targets[ $path ] = (string) $url;
+		}
+		return $targets;
+	}
+
+	/**
+	 * Check rows in the shape the snippet tools return.
+	 *
+	 * @param array $snapshot Snapshot.
+	 * @return array<int,array{path:string,status:int|null,state:string,detail:string}>
+	 */
+	public static function checks_from_snapshot( $snapshot ) {
+		$checks = array();
+		foreach ( (array) ( isset( $snapshot['pages'] ) ? $snapshot['pages'] : array() ) as $page ) {
+			$checks[] = array(
+				'path'   => $page['path'],
+				'status' => $page['status'],
+				'state'  => $page['state'],
+				'detail' => $page['detail'],
+			);
+		}
+		return $checks;
+	}
+
+	/**
+	 * Fetch every target now.
+	 *
+	 * @param array<string,string>|null $targets Key => URL; null reads the default pages.
+	 * @return array{pages:array<string,array>,state:string}
+	 */
+	public static function snapshot( $targets = null ) {
+		$targets = null === $targets ? self::targets() : $targets;
+		$pages   = array();
+		$state   = 'ok';
+		foreach ( $targets as $key => $url ) {
+			$page         = self::fetch_one( $url );
+			$page['key']  = (string) $key;
+			$pages[ $key ] = $page;
+			if ( 'failed' === $page['state'] ) {
+				$state = 'failed';
+			} elseif ( 'unknown' === $page['state'] && 'failed' !== $state ) {
+				$state = 'unknown';
+			}
+		}
+		return array(
+			'pages' => $pages,
+			'state' => $state,
+		);
+	}
+
+	/**
+	 * Raw probe for a URL list, in the shape the snippet tools expect.
+	 *
+	 * @param string[] $urls URLs.
+	 * @return array{state:string,checks:array}
+	 */
+	public static function probe_urls( $urls ) {
+		$pages = array();
+		$state = 'ok';
+		foreach ( (array) $urls as $url ) {
+			$page    = self::fetch_one( $url );
+			$pages[] = $page;
+			if ( 'failed' === $page['state'] ) {
+				$state = 'failed';
+			} elseif ( 'unknown' === $page['state'] && 'failed' !== $state ) {
+				$state = 'unknown';
+			}
+		}
+		$checks = array();
+		foreach ( $pages as $page ) {
+			$checks[] = array(
+				'path'   => $page['path'],
+				'status' => $page['status'],
+				'state'  => $page['state'],
+				'detail' => $page['detail'],
+			);
+		}
+		return array(
+			'state'  => $state,
+			'checks' => $checks,
+		);
+	}
+
+	/**
+	 * Refuse before a change when the home page or login page is already
+	 * failing.
+	 *
+	 * @param array $before Snapshot.
+	 * @return true|WP_Error
+	 */
+	public static function precheck( $before ) {
+		foreach ( array( 'home', 'login' ) as $key ) {
+			if ( isset( $before['pages'][ $key ] ) && 'failed' === $before['pages'][ $key ]['state'] ) {
+				return new WP_Error(
+					'bt_mcp_site_unhealthy',
+					'The site already fails on ' . $before['pages'][ $key ]['path'] . ' (' . $before['pages'][ $key ]['detail'] . '), so a change cannot be checked. Fix the site first. Nothing was changed.',
+					array( 'status' => 409, 'checks' => $before['pages'] )
+				);
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * Fetch again after a change, retrying once any page that worked before
+	 * and now gives no reply.
+	 *
+	 * @param array                     $before  Before snapshot.
+	 * @param array<string,string>|null $targets Key => URL; null reads the default pages.
+	 * @return array Snapshot.
+	 */
+	public static function after( $before, $targets = null ) {
+		$after = self::snapshot( $targets );
+		foreach ( $after['pages'] as $key => $page ) {
+			$was = isset( $before['pages'][ $key ] ) ? $before['pages'][ $key ] : null;
+			if ( ! $was || 'ok' !== $was['state'] || 'unknown' !== $page['state'] ) {
+				continue;
+			}
+			$retry = self::fetch_one( $page['url'] );
+			$retry['key'] = $page['key'];
+			if ( 'unknown' !== $retry['state'] ) {
+				$after['pages'][ $key ] = $retry;
+				continue;
+			}
+			$page['state']  = 'failed';
+			$page['detail'] = 'stopped responding (timeout, loop or dropped connection) after one retry';
+			$after['pages'][ $key ] = $page;
+		}
+		$state = 'ok';
+		foreach ( $after['pages'] as $page ) {
+			if ( 'failed' === $page['state'] ) {
+				$state = 'failed';
+				break;
+			}
+			if ( 'unknown' === $page['state'] ) {
+				$state = 'unknown';
+			}
+		}
+		$after['state'] = $state;
+		return $after;
+	}
+
+	/**
+	 * Compare a before and after snapshot page by page.
+	 *
+	 * @param array $before Before snapshot.
+	 * @param array $after  After snapshot.
+	 * @return array{state:string,failed:array<string,string>,notes:array<string,string>,checks:array}
+	 */
+	public static function compare( $before, $after ) {
+		$failed  = array();
+		$notes   = array();
+		$unknown = false;
+		foreach ( $after['pages'] as $key => $page ) {
+			$was = isset( $before['pages'][ $key ] ) ? $before['pages'][ $key ] : null;
+			if ( ! $was ) {
+				continue;
+			}
+			if ( 'ok' === $was['state'] ) {
+				$reason = self::broke_reason( $key, $was, $page );
+				if ( '' !== $reason ) {
+					$failed[ $key ] = $reason;
+				}
+				continue;
+			}
+			if ( 'failed' === $was['state'] ) {
+				$notes[ $key ] = 'was already failing before the change';
+				continue;
+			}
+			if ( 'failed' === $page['state'] ) {
+				$failed[ $key ] = $page['detail'];
+				continue;
+			}
+			$notes[ $key ] = 'could not be fetched before the change';
+			if ( self::is_home( $key, $page ) ) {
+				$unknown = true;
+			}
+		}
+		if ( $failed ) {
+			return array(
+				'state'  => 'failed',
+				'failed' => $failed,
+				'notes'  => $notes,
+				'checks' => $after['pages'],
+			);
+		}
+		return array(
+			'state'  => $unknown ? 'unknown' : 'ok',
+			'failed' => array(),
+			'notes'  => $notes,
+			'checks' => $after['pages'],
+		);
+	}
+
+	/**
+	 * Why a page that was fine before now counts as broken, or empty.
+	 *
+	 * @param string $key  Page key.
+	 * @param array  $was  Before page.
+	 * @param array  $page After page.
+	 * @return string
+	 */
+	private static function broke_reason( $key, $was, $page ) {
+		if ( 'failed' === $page['state'] ) {
+			return $page['detail'];
+		}
+		if ( 'unknown' === $page['state'] ) {
+			return 'stopped responding (timeout, loop or dropped connection)';
+		}
+		if ( self::is_home( $key, $page ) && ! empty( $was['has_content'] ) && empty( $page['has_content'] ) ) {
+			return 'home page is empty';
+		}
+		return '';
+	}
+
+	/**
+	 * Whether a page is the home page, under either the default key or a
+	 * path-keyed snippet target.
+	 *
+	 * @param string $key  Page key.
+	 * @param array  $page Page entry.
+	 * @return bool
+	 */
+	private static function is_home( $key, $page ) {
+		return 'home' === $key || '/' === ( isset( $page['path'] ) ? (string) $page['path'] : '' );
+	}
+
+	/**
+	 * Whether a snapshot shows the site broken now.
+	 *
+	 * @param array $snapshot Snapshot.
+	 * @return bool
+	 */
+	public static function is_broken( $snapshot ) {
+		return isset( $snapshot['state'] ) && 'failed' === $snapshot['state'];
+	}
+}
+
+/**
+ * Guard around a change that can break the site: one-at-a-time lock, a copy
+ * of the old files, a marker for crash recovery, and the site check around
+ * the change.
+ *
+ * The marker option holds what changed, how to undo it and when it started.
+ * Recovery runs at the top of the main plugin file, before other plugins
+ * load, so a broken plugin can be put back or switched off first. It only
+ * cleans up when the marker is open and nobody holds the lock.
+ *
+ * @package BT_MCP
+ * @license GPL-2.0-or-later
+ */
+
+if ( ! defined( 'ABSPATH' ) ) {
+	exit;
+}
+
+class BT_MCP_Change_Guard {
+
+	/** Option row recording an open change. */
+	const MARKER = 'bt_mcp_open_change';
+
+	/** Prefix of the temporary copy folder inside wp-content. */
+	const BACKUP_PREFIX = 'bt-mcp-rollback-';
+
+	/** Seconds after which an unreferenced copy folder is removed. */
+	const ORPHAN_AGE = 3600;
+
+	/** Marker id opened by this request. */
+	private static $current_id = '';
+
+	/** Whether the shutdown rollback handler was registered. */
+	private static $shutdown = false;
+
+	/** Whether the active-plugins filter changed the saved order. */
+	private static $order_touched = false;
+
+	/**
+	 * Test switch for the disk-full and killed-request fixtures.
+	 *
+	 * @param string $point Step name.
+	 * @return string Forced outcome, or ''.
+	 */
+	public static function test_failure( $point ) {
+		$forced = apply_filters( 'bt_mcp_test_change_failure', '', $point );
+		return is_string( $forced ) ? $forced : ( $forced ? 'fail' : '' );
+	}
+
+	/**
+	 * Test hook: simulate the request dying at a step. Releases the lock the
+	 * way a dead database connection would, leaves the marker open, and stops
+	 * the handler so the next request has to recover.
+	 *
+	 * @param string $point Step name.
+	 * @throws RuntimeException When the test switch forces a kill here.
+	 */
+	public static function maybe_kill( $point ) {
+		if ( 'kill' === self::test_failure( $point ) ) {
+			BT_MCP_Change_Lock::release();
+			throw new RuntimeException( 'bt_mcp_test_kill' );
+		}
+	}
+
+	/**
+	 * wp-content folder path.
+	 *
+	 * @return string
+	 */
+	private static function content_dir() {
+		return defined( 'WP_CONTENT_DIR' ) ? WP_CONTENT_DIR : ABSPATH . 'wp-content';
+	}
+
+	/**
+	 * Disk path of the files a change replaces.
+	 *
+	 * @param string $kind   plugin or theme.
+	 * @param string $target Plugin file or theme stylesheet.
+	 * @return string
+	 */
+	public static function source_path( $kind, $target ) {
+		if ( 'theme' === $kind ) {
+			$root = function_exists( 'get_theme_root' ) ? get_theme_root( $target ) : self::content_dir() . '/themes';
+			return rtrim( (string) $root, '/\\' ) . '/' . $target;
+		}
+		$dir = dirname( $target );
+		if ( '.' === $dir || '' === $dir ) {
+			return rtrim( WP_PLUGIN_DIR, '/\\' ) . '/' . $target;
+		}
+		return rtrim( WP_PLUGIN_DIR, '/\\' ) . '/' . $dir;
+	}
+
+	/**
+	 * Copy a file or folder. Returns false on any failure.
+	 *
+	 * @param string $source Source path.
+	 * @param string $dest   Destination path.
+	 * @return bool
+	 */
+	public static function copy_path( $source, $dest ) {
+		if ( 'copy' === self::test_failure( 'copy' ) ) {
+			@mkdir( $dest, 0777, true ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- the copy below reports failure.
+			@file_put_contents( $dest . '/partial.tmp', 'partial' ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- the copy below reports failure.
+			return false;
+		}
+		if ( is_dir( $source ) ) {
+			if ( ! @mkdir( $dest, 0777, true ) && ! is_dir( $dest ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- checked by is_dir.
+				return false;
+			}
+			$items = @scandir( $source ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- handled below.
+			if ( false === $items ) {
+				return false;
+			}
+			foreach ( $items as $item ) {
+				if ( '.' === $item || '..' === $item ) {
+					continue;
+				}
+				if ( ! self::copy_path( $source . '/' . $item, $dest . '/' . $item ) ) {
+					return false;
+				}
+			}
+			return true;
+		}
+		$parent = dirname( $dest );
+		if ( ! is_dir( $parent ) && ! @mkdir( $parent, 0777, true ) && ! is_dir( $parent ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- checked by is_dir.
+			return false;
+		}
+		return @copy( $source, $dest ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- return value reports failure.
+	}
+
+	/**
+	 * Delete a file or folder tree.
+	 *
+	 * @param string $path Path.
+	 * @return bool
+	 */
+	public static function remove_path( $path ) {
+		if ( ! file_exists( $path ) && ! is_link( $path ) ) {
+			return true;
+		}
+		if ( is_dir( $path ) && ! is_link( $path ) ) {
+			$items = @scandir( $path ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- handled below.
+			if ( false === $items ) {
+				return false;
+			}
+			foreach ( $items as $item ) {
+				if ( '.' !== $item && '..' !== $item && ! self::remove_path( $path . '/' . $item ) ) {
+					return false;
+				}
+			}
+			return @rmdir( $path ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- return value reports failure.
+		}
+		return @unlink( $path ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- return value reports failure.
+	}
+
+	/**
+	 * Write the deny files that keep a temporary copy from being listed.
+	 *
+	 * @param string $dir Copy folder.
+	 */
+	private static function protect_backup( $dir ) {
+		@file_put_contents( $dir . '/index.php', "<?php\n// Silence is golden.\n" ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- best effort; the folder is short lived.
+		$deny = "<IfModule mod_authz_core.c>\nRequire all denied\n</IfModule>\n<IfModule !mod_authz_core.c>\nDeny from all\n</IfModule>\n";
+		@file_put_contents( $dir . '/.htaccess', $deny ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- best effort; the folder is short lived.
+	}
+
+	/**
+	 * Copy the old files into a random folder inside wp-content.
+	 *
+	 * @param string $kind   plugin or theme.
+	 * @param string $target Target.
+	 * @return array|WP_Error {dir, entry, source}
+	 */
+	private static function make_backup( $kind, $target ) {
+		$source = self::source_path( $kind, $target );
+		if ( ! file_exists( $source ) ) {
+			return self::copy_failed( 'The installed files for "' . $target . '" were not found on disk.' );
+		}
+		$dir   = self::content_dir() . '/' . self::BACKUP_PREFIX . bin2hex( random_bytes( 6 ) );
+		$entry = basename( $source );
+		if ( ! @mkdir( $dir, 0777, true ) && ! is_dir( $dir ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- checked by is_dir.
+			return self::copy_failed( 'The old version of "' . $target . '" could not be copied, so nothing was changed.' );
+		}
+		self::protect_backup( $dir );
+		if ( ! self::copy_path( $source, $dir . '/' . $entry ) ) {
+			self::remove_path( $dir );
+			return self::copy_failed( 'The old version of "' . $target . '" could not be copied, so nothing was changed.' );
+		}
+		return array(
+			'dir'    => $dir,
+			'entry'  => $entry,
+			'source' => $source,
+		);
+	}
+
+	/**
+	 * Refusal when the old copy could not be made.
+	 *
+	 * @param string $message Message.
+	 * @return WP_Error
+	 */
+	private static function copy_failed( $message ) {
+		return new WP_Error( 'bt_mcp_backup_copy_failed', $message, array( 'status' => 507 ) );
+	}
+
+	/**
+	 * Remove old copy folders that no open change points at.
+	 */
+	private static function sweep_orphans() {
+		$marker = get_option( self::MARKER, false );
+		if ( is_array( $marker ) ) {
+			return;
+		}
+		$dirs = @glob( self::content_dir() . '/' . self::BACKUP_PREFIX . '*', GLOB_ONLYDIR ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- best effort cleanup.
+		foreach ( (array) $dirs as $dir ) {
+			$mtime = @filemtime( $dir ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- best effort cleanup.
+			if ( false !== $mtime && $mtime < time() - self::ORPHAN_AGE ) {
+				self::remove_path( $dir );
+			}
+		}
+	}
+
+	/**
+	 * Start a checked update: lock, pre-check, old copy and marker.
+	 *
+	 * @param string $kind   plugin or theme.
+	 * @param string $target Plugin file or theme stylesheet.
+	 * @return array|WP_Error Context, or a refusal.
+	 */
+	public static function begin_update( $kind, $target ) {
+		$lock = BT_MCP_Change_Lock::acquire();
+		if ( is_wp_error( $lock ) ) {
+			return $lock;
+		}
+		$targets = BT_MCP_Site_Check::targets();
+		$before  = BT_MCP_Site_Check::snapshot( $targets );
+		$pre     = BT_MCP_Site_Check::precheck( $before );
+		if ( is_wp_error( $pre ) ) {
+			BT_MCP_Change_Lock::release();
+			return $pre;
+		}
+		self::sweep_orphans();
+		$backup = self::make_backup( $kind, $target );
+		if ( is_wp_error( $backup ) ) {
+			BT_MCP_Change_Lock::release();
+			return $backup;
+		}
+		$marker = array(
+			'id'                    => bin2hex( random_bytes( 8 ) ),
+			'type'                  => $kind . '_update',
+			'target'                => $target,
+			'started'               => time(),
+			'undo'                  => array(
+				'action'       => 'restore_files',
+				'source_path'  => $backup['source'],
+				'backup_dir'   => $backup['dir'],
+				'backup_entry' => $backup['entry'],
+			),
+			'before_active_plugins' => array_values( (array) get_option( 'active_plugins', array() ) ),
+			'before_stylesheet'     => (string) get_option( 'stylesheet', '' ),
+			'before_template'       => (string) get_option( 'template', '' ),
+			'needs_second'          => false,
+		);
+		if ( ! self::save_marker( $marker ) ) {
+			self::remove_path( $backup['dir'] );
+			BT_MCP_Change_Lock::release();
+			return self::marker_failed();
+		}
+		self::$current_id = $marker['id'];
+		self::start_open_change();
+		self::move_plugin_first();
+		return array(
+			'marker'  => $marker,
+			'before'  => $before,
+			'targets' => $targets,
+			'kind'    => $kind,
+			'target'  => $target,
+		);
+	}
+
+	/**
+	 * Start a checked snippet activation: lock, before snapshot and marker.
+	 *
+	 * @param int        $id      Snippet id.
+	 * @param array|null $targets Key => URL, or null when no site check runs.
+	 * @param array|null $before  Reusable before snapshot from the registry check.
+	 * @return array|WP_Error Context, or a refusal.
+	 */
+	public static function begin_snippet( $id, $targets, $before = null ) {
+		$lock = BT_MCP_Change_Lock::acquire();
+		if ( is_wp_error( $lock ) ) {
+			return $lock;
+		}
+		if ( null === $before && is_array( $targets ) ) {
+			$before = BT_MCP_Site_Check::snapshot( $targets );
+		}
+		$marker = array(
+			'id'                    => bin2hex( random_bytes( 8 ) ),
+			'type'                  => 'snippet',
+			'target'                => (string) (int) $id,
+			'started'               => time(),
+			'undo'                  => array(
+				'action' => 'snippet_off',
+				'id'     => (int) $id,
+			),
+			'before_active_plugins' => array_values( (array) get_option( 'active_plugins', array() ) ),
+			'before_stylesheet'     => (string) get_option( 'stylesheet', '' ),
+			'before_template'       => (string) get_option( 'template', '' ),
+			'needs_second'          => true,
+		);
+		if ( ! self::save_marker( $marker ) ) {
+			BT_MCP_Change_Lock::release();
+			return self::marker_failed();
+		}
+		self::$current_id = $marker['id'];
+		self::start_open_change();
+		self::move_plugin_first();
+		return array(
+			'marker'  => $marker,
+			'before'  => $before,
+			'targets' => $targets,
+			'kind'    => 'snippet',
+			'target'  => (string) $id,
+		);
+	}
+
+	/**
+	 * Whether the marker was stored.
+	 *
+	 * @param array $marker Marker.
+	 * @return bool
+	 */
+	private static function save_marker( $marker ) {
+		if ( 'marker' === self::test_failure( 'marker' ) ) {
+			return false;
+		}
+		return false !== update_option( self::MARKER, $marker, false );
+	}
+
+	/**
+	 * Refusal when the open-change marker could not be written.
+	 *
+	 * @return WP_Error
+	 */
+	private static function marker_failed() {
+		return new WP_Error( 'bt_mcp_change_marker_failed', 'The open-change marker could not be written, so the change was refused. Nothing was changed.', array( 'status' => 507 ) );
+	}
+
+	/**
+	 * Make sure this request still holds the lock before the next step.
+	 *
+	 * @return true|WP_Error
+	 */
+	public static function ensure_lock() {
+		if ( BT_MCP_Change_Lock::held() ) {
+			return true;
+		}
+		return BT_MCP_Change_Lock::acquire();
+	}
+
+	/**
+	 * Move Second Shift to the front of the saved active plugin list while a
+	 * change is open, so recovery runs before a broken plugin loads.
+	 */
+	private static function move_plugin_first() {
+		$active = array_values( (array) get_option( 'active_plugins', array() ) );
+		update_option( 'active_plugins', $active );
+	}
+
+	/**
+	 * Check the site after an update and roll the old files back if it broke.
+	 *
+	 * @param array $ctx Update context.
+	 * @return array|WP_Error Health result, or a rolled-back refusal.
+	 */
+	public static function finish_update( $ctx ) {
+		$lock = self::ensure_lock();
+		if ( is_wp_error( $lock ) ) {
+			self::abandon_context();
+			return new WP_Error( 'bt_mcp_change_lock_lost', 'The change lock was lost and another request took it over, so this update was left for that request to recover. Check the site before retrying.', array( 'status' => 409 ) );
+		}
+		$after = BT_MCP_Site_Check::after( $ctx['before'], $ctx['targets'] );
+		$cmp   = BT_MCP_Site_Check::compare( $ctx['before'], $after );
+		if ( 'failed' === $cmp['state'] ) {
+			return self::roll_back_update( $ctx, $cmp );
+		}
+		$out = array(
+			'health'        => $cmp['state'],
+			'health_checks' => $cmp['checks'],
+		);
+		if ( $cmp['notes'] ) {
+			$out['health_notes'] = $cmp['notes'];
+		}
+		if ( 'unknown' === $cmp['state'] ) {
+			$out['health_note'] = 'The site could not be fetched from itself, so the update is active but unverified. Check the site in a browser.';
+		}
+		$dir = $ctx['marker']['undo']['backup_dir'];
+		self::clear_context( $ctx );
+		if ( 'ok' === $cmp['state'] ) {
+			self::remove_path( $dir );
+		}
+		return $out;
+	}
+
+	/**
+	 * Handle an upgrader refusal: the files may have been partly swapped, so
+	 * check the site and roll back if it broke before returning the error.
+	 *
+	 * @param array    $ctx   Update context.
+	 * @param WP_Error $error Original upgrader error.
+	 * @return WP_Error
+	 */
+	public static function failed_update( $ctx, $error ) {
+		$health = self::finish_update( $ctx );
+		return is_wp_error( $health ) ? $health : $error;
+	}
+
+	/**
+	 * Put the old files back after a failed check, then try one repair.
+	 *
+	 * @param array $ctx Update context.
+	 * @param array $cmp Comparison result.
+	 * @return WP_Error
+	 */
+	private static function roll_back_update( $ctx, $cmp ) {
+		$restored = self::restore_recorded( $ctx['marker'] );
+		$still    = false;
+		$off      = false;
+		if ( ! is_wp_error( $restored ) ) {
+			$recheck = BT_MCP_Site_Check::after( $ctx['before'], $ctx['targets'] );
+			$rc      = BT_MCP_Site_Check::compare( $ctx['before'], $recheck );
+			$still   = 'failed' === $rc['state'];
+			if ( $still && 'plugin' === $ctx['kind'] ) {
+				deactivate_plugins( array( $ctx['target'] ), true );
+				$off     = ! is_plugin_active( $ctx['target'] );
+				$recheck = BT_MCP_Site_Check::after( $ctx['before'], $ctx['targets'] );
+				$rc      = BT_MCP_Site_Check::compare( $ctx['before'], $recheck );
+				$still   = 'failed' === $rc['state'];
+			}
+		} else {
+			self::abandon_context();
+			return self::rolled_back_error( $ctx, $cmp['failed'], $restored, $off, false );
+		}
+		self::clear_context( $ctx );
+		return self::rolled_back_error( $ctx, $cmp['failed'], $restored, $off, $still );
+	}
+
+	/**
+	 * The refusal returned when an update was rolled back.
+	 *
+	 * @param array $ctx      Update context.
+	 * @param array $failed   Failed pages and reasons.
+	 * @param mixed $restored true or WP_Error.
+	 * @param bool  $off      Whether the plugin was also switched off.
+	 * @param bool  $still    Whether the site still fails after repair.
+	 * @return WP_Error
+	 */
+	private static function rolled_back_error( $ctx, $failed, $restored, $off, $still = false ) {
+		$kind = isset( $ctx['kind'] ) ? (string) $ctx['kind'] : 'plugin';
+		$what = ( 'theme' === $kind ? 'theme' : 'plugin' ) . ' "' . $ctx['target'] . '"';
+		if ( is_wp_error( $restored ) ) {
+			$message = 'The update of ' . $what . ' broke the site and the old version could not be restored: ' . $restored->get_error_message();
+		} elseif ( $still ) {
+			$message = 'The update of ' . $what . ' broke the site. The old version is back, and the site still fails' . ( $off ? ' even after the plugin was switched off' : '' ) . '. Fix the site by hand; do not try the same change again.';
+		} elseif ( 'plugin' === $kind && $off ) {
+			$message = 'The update of ' . $what . ' broke the site. The old version is back and the plugin is now switched off. Do not try the same update again.';
+		} else {
+			$message = 'The update of ' . $what . ' broke the site, so the old version was put back. The site loads again. Do not try the same update again.';
+		}
+		return new WP_Error(
+			'bt_mcp_update_rolled_back',
+			$message,
+			array(
+				'status'             => 409,
+				'rolled_back'        => ! is_wp_error( $restored ),
+				'failed'             => $failed,
+				'plugin_deactivated' => (bool) $off,
+				'still_broken'       => (bool) $still,
+				'kind'               => $kind,
+				'target'             => $ctx['target'],
+			)
+		);
+	}
+
+	/**
+	 * Clean up a checked change that stopped before its after-check.
+	 *
+	 * @param array $ctx Change context.
+	 */
+	public static function cancel_change( $ctx ) {
+		self::clear_context( $ctx );
+	}
+
+	/**
+	 * Delete the marker, put normal plugin order back and release the lock.
+	 *
+	 * @param array $ctx Change context.
+	 */
+	private static function clear_context( $ctx ) {
+		delete_option( self::MARKER );
+		self::$current_id = '';
+		self::stop_open_change();
+		BT_MCP_Change_Lock::release();
+	}
+
+	/**
+	 * Drop this request's claim to the change without touching the marker or
+	 * the plugin order, so the next request can still recover it.
+	 */
+	private static function abandon_context() {
+		remove_filter( 'pre_update_option_active_plugins', array( __CLASS__, 'force_plugin_first' ) );
+		self::$current_id = '';
+		BT_MCP_Change_Lock::release();
+	}
+
+	/**
+	 * Restore the old files recorded in a marker.
+	 *
+	 * @param array $marker Marker.
+	 * @return true|WP_Error
+	 */
+	private static function restore_recorded( $marker ) {
+		$undo = isset( $marker['undo'] ) && is_array( $marker['undo'] ) ? $marker['undo'] : array();
+		if ( empty( $undo['action'] ) ) {
+			return true;
+		}
+		if ( 'restore_files' !== $undo['action'] ) {
+			return true;
+		}
+		$source = isset( $undo['source_path'] ) ? (string) $undo['source_path'] : '';
+		$dir    = isset( $undo['backup_dir'] ) ? (string) $undo['backup_dir'] : '';
+		$entry  = isset( $undo['backup_entry'] ) ? (string) $undo['backup_entry'] : '';
+		$copy   = '' !== $dir && '' !== $entry ? $dir . '/' . $entry : '';
+		if ( '' === $source || '' === $copy || ( ! file_exists( $copy ) && ! is_dir( $copy ) ) ) {
+			return new WP_Error( 'bt_mcp_rollback_failed', 'The saved copy of the old files is missing.' );
+		}
+		if ( ! self::remove_path( $source ) ) {
+			return new WP_Error( 'bt_mcp_rollback_failed', 'The updated files could not be removed.' );
+		}
+		if ( ! @rename( $copy, $source ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- fallback copy below.
+			if ( ! self::copy_path( $copy, $source ) ) {
+				return new WP_Error( 'bt_mcp_rollback_failed', 'The old files could not be moved back.' );
+			}
+		}
+		self::remove_path( $dir );
+		if ( function_exists( 'wp_clean_plugins_cache' ) ) {
+			wp_clean_plugins_cache();
+		}
+		if ( function_exists( 'wp_clean_themes_cache' ) ) {
+			wp_clean_themes_cache();
+		}
+		return true;
+	}
+
+	/**
+	 * Put back active plugins and the active theme from a marker.
+	 *
+	 * @param array $marker Marker.
+	 */
+	private static function restore_state( $marker ) {
+		if ( isset( $marker['before_active_plugins'] ) && is_array( $marker['before_active_plugins'] ) ) {
+			update_option( 'active_plugins', array_values( $marker['before_active_plugins'] ) );
+		}
+		if ( ! empty( $marker['before_stylesheet'] ) ) {
+			update_option( 'stylesheet', (string) $marker['before_stylesheet'] );
+		}
+		if ( ! empty( $marker['before_template'] ) ) {
+			update_option( 'template', (string) $marker['before_template'] );
+		}
+	}
+
+	/**
+	 * Keep Second Shift first in the active plugin list while a change is
+	 * open, so recovery runs before a broken plugin loads.
+	 *
+	 * @param mixed $value Active plugin list.
+	 * @return mixed
+	 */
+	public static function force_plugin_first( $value ) {
+		if ( ! is_array( $value ) || ! defined( 'BT_MCP_FILE' ) ) {
+			return $value;
+		}
+		$ours = function_exists( 'plugin_basename' ) ? plugin_basename( BT_MCP_FILE ) : 'bt-mcp/bt-mcp.php';
+		$pos  = array_search( $ours, $value, true );
+		if ( false === $pos || 0 === $pos ) {
+			return $value;
+		}
+		unset( $value[ $pos ] );
+		array_unshift( $value, $ours );
+		self::$order_touched = true;
+		return array_values( $value );
+	}
+
+	/**
+	 * Start keeping plugin order and register the shutdown rollback.
+	 */
+	private static function start_open_change() {
+		add_filter( 'pre_update_option_active_plugins', array( __CLASS__, 'force_plugin_first' ) );
+		if ( ! self::$shutdown ) {
+			register_shutdown_function( array( __CLASS__, 'shutdown_recovery' ) );
+			self::$shutdown = true;
+		}
+	}
+
+	/**
+	 * Stop the plugin-order filter and put normal order back.
+	 */
+	private static function stop_open_change() {
+		remove_filter( 'pre_update_option_active_plugins', array( __CLASS__, 'force_plugin_first' ) );
+		if ( self::$order_touched ) {
+			$active = array_values( (array) get_option( 'active_plugins', array() ) );
+			sort( $active );
+			update_option( 'active_plugins', $active );
+			self::$order_touched = false;
+		}
+	}
+
+	/**
+	 * Shutdown handler: finish the rollback when this request dies mid-change.
+	 */
+	public static function shutdown_recovery() {
+		$marker = get_option( self::MARKER, false );
+		if ( ! is_array( $marker ) || empty( $marker['id'] ) || $marker['id'] !== self::$current_id ) {
+			return;
+		}
+		$restored = self::restore_recorded( $marker );
+		if ( is_wp_error( $restored ) ) {
+			self::abandon_context();
+			return;
+		}
+		self::restore_state( $marker );
+		delete_option( self::MARKER );
+		self::stop_open_change();
+		BT_MCP_Change_Lock::release();
+	}
+
+	/**
+	 * First part of crash recovery: runs at the top of the main plugin file,
+	 * before other plugins load. Restores files, the active plugin list and
+	 * the active theme, and keeps snippets off for this visit when needed.
+	 *
+	 * @return bool Whether a recovery ran.
+	 */
+	public static function early_recovery() {
+		if ( false === get_option( self::MARKER, false ) ) {
+			return false;
+		}
+		$lock = BT_MCP_Change_Lock::acquire();
+		if ( is_wp_error( $lock ) ) {
+			return false;
+		}
+		// Read the marker again under the lock: a visitor that paused before
+		// acquiring must not act on a marker the update already finished.
+		$marker = get_option( self::MARKER, false );
+		if ( false === $marker ) {
+			BT_MCP_Change_Lock::release();
+			return false;
+		}
+		if ( ! is_array( $marker ) || empty( $marker['type'] ) || empty( $marker['id'] ) ) {
+			delete_option( self::MARKER );
+			BT_MCP_Change_Lock::release();
+			return false;
+		}
+		if ( 'snippet' === $marker['type'] && ! defined( 'CODE_SNIPPETS_SAFE_MODE' ) ) {
+			define( 'CODE_SNIPPETS_SAFE_MODE', true );
+		}
+		if ( empty( $marker['first_done'] ) ) {
+			$restored = self::restore_recorded( $marker );
+			if ( is_wp_error( $restored ) ) {
+				BT_MCP_Change_Lock::release();
+				return false;
+			}
+			self::restore_state( $marker );
+		}
+		if ( ! empty( $marker['needs_second'] ) ) {
+			$marker['first_done'] = true;
+			update_option( self::MARKER, $marker, false );
+			add_filter( 'pre_update_option_active_plugins', array( __CLASS__, 'force_plugin_first' ) );
+			self::move_plugin_first();
+			return true;
+		}
+		delete_option( self::MARKER );
+		BT_MCP_Change_Lock::release();
+		return true;
+	}
+
+	/**
+	 * Second part of crash recovery: runs once WordPress and other plugins
+	 * have loaded, for changes that need them to undo.
+	 */
+	public static function after_load_recovery() {
+		$marker = get_option( self::MARKER, false );
+		if ( ! is_array( $marker ) || empty( $marker['id'] ) ) {
+			return;
+		}
+		if ( empty( $marker['first_done'] ) ) {
+			self::early_recovery();
+			$marker = get_option( self::MARKER, false );
+			if ( ! is_array( $marker ) || empty( $marker['first_done'] ) ) {
+				return;
+			}
+		}
+		if ( ! BT_MCP_Change_Lock::held() ) {
+			$lock = BT_MCP_Change_Lock::acquire();
+			if ( is_wp_error( $lock ) ) {
+				return;
+			}
+			$marker = get_option( self::MARKER, false );
+			if ( ! is_array( $marker ) || empty( $marker['id'] ) ) {
+				BT_MCP_Change_Lock::release();
+				return;
+			}
+		}
+		$finished = self::finish_second_part( $marker );
+		if ( is_wp_error( $finished ) ) {
+			BT_MCP_Change_Lock::release();
+			return;
+		}
+		remove_filter( 'pre_update_option_active_plugins', array( __CLASS__, 'force_plugin_first' ) );
+		self::restore_state( $marker );
+		do_action( 'bt_mcp_finish_open_change', $marker );
+		delete_option( self::MARKER );
+		BT_MCP_Change_Lock::release();
+	}
+
+	/**
+	 * Undo the second-part actions a marker recorded.
+	 *
+	 * @param array $marker Marker.
+	 * @return true|WP_Error
+	 */
+	private static function finish_second_part( $marker ) {
+		$undo = isset( $marker['undo'] ) && is_array( $marker['undo'] ) ? $marker['undo'] : array();
+		if ( empty( $undo['action'] ) || 'snippet_off' !== $undo['action'] ) {
+			return true;
+		}
+		return self::deactivate_snippet( isset( $undo['id'] ) ? (int) $undo['id'] : 0 );
+	}
+
+	/**
+	 * Switch a snippet off through Code Snippets after an interrupted change.
+	 *
+	 * @param int $id Snippet id.
+	 * @return true|WP_Error
+	 */
+	private static function deactivate_snippet( $id ) {
+		if ( ! class_exists( 'BT_MCP_Snippets_Adapter' ) && defined( 'BT_MCP_DIR' ) && file_exists( BT_MCP_DIR . 'includes/tools/class-bt-mcp-handlers-snippets.php' ) ) {
+			require_once BT_MCP_DIR . 'includes/tools/class-bt-mcp-handlers-snippets.php';
+		}
+		if ( $id <= 0 || ! class_exists( 'BT_MCP_Snippets_Adapter' ) ) {
+			return new WP_Error( 'bt_mcp_snippet_recovery_unavailable', 'The Code Snippets tools are not available, so the interrupted snippet could not be switched off.' );
+		}
+		$result = BT_MCP_Snippets_Adapter::deactivate( $id );
+		if ( true !== $result ) {
+			return new WP_Error( 'bt_mcp_snippet_recovery_failed', 'The interrupted snippet could not be switched off.' );
+		}
+		$fresh = BT_MCP_Snippets_Adapter::fresh( $id );
+		if ( ! $fresh || ! empty( $fresh->active ) ) {
+			return new WP_Error( 'bt_mcp_snippet_recovery_failed', 'The interrupted snippet still reads active after it was switched off.' );
+		}
+		return true;
+	}
+}
+
+/**
  * Overnight YOLO: the backup acknowledgment, the nightly backup that runs
  * before the first risky change, and the morning email.
  *
@@ -11624,7 +12892,8 @@ class BT_MCP_Morning_Report {
 	 * @return string[]
 	 */
 	private static function failed_lines( $rows ) {
-		$lines = array();
+		$unknown = array();
+		$lines   = array();
 		foreach ( $rows as $row ) {
 			$tool   = isset( $row['tool_name'] ) ? (string) $row['tool_name'] : '';
 			$result = isset( $row['result'] ) ? (string) $row['result'] : '';
@@ -11632,14 +12901,20 @@ class BT_MCP_Morning_Report {
 			if ( 0 !== strpos( $tool, 'wp_' ) && 'bt-mcp/restore-run' !== $tool ) {
 				continue;
 			}
-			$rolled = false !== strpos( $detail, 'bt_mcp_update_rolled_back' ) || false !== strpos( $detail, 'bt_mcp_change_reverted' );
-			if ( 'error' !== $result && ! $rolled ) {
+			$rolled     = false !== strpos( $detail, 'bt_mcp_update_rolled_back' ) || false !== strpos( $detail, 'bt_mcp_change_reverted' );
+			$is_unknown = false !== strpos( $detail, 'health=unknown' );
+			if ( 'error' !== $result && ! $rolled && ! $is_unknown ) {
 				continue;
 			}
-			$code    = strtok( trim( $detail ), ' ' );
-			$lines[] = '- ' . $tool . ' on ' . self::target_text( (string) $row['target'] ) . ' at ' . (string) $row['logged_at'] . ' site time' . ( '' !== $code && false !== $code ? ': ' . $code : '' );
+			$code = strtok( trim( $detail ), ' ' );
+			$line = '- ' . $tool . ' on ' . self::target_text( (string) $row['target'] ) . ' at ' . (string) $row['logged_at'] . ' site time' . ( '' !== $code && false !== $code ? ': ' . $code : '' );
+			if ( $is_unknown ) {
+				$unknown[] = $line . ' (site health unknown)';
+			} else {
+				$lines[] = $line;
+			}
 		}
-		return $lines;
+		return array_merge( $unknown, $lines );
 	}
 
 	/**
@@ -11758,8 +13033,9 @@ class BT_MCP_Morning_Report {
 	private static function other_calls_count( $rows, $listed ) {
 		$total = 0;
 		foreach ( $rows as $row ) {
-			$tool = isset( $row['tool_name'] ) ? (string) $row['tool_name'] : '';
-			if ( 0 === strpos( $tool, 'wp_' ) && isset( $row['result'] ) && 'ok' === $row['result'] ) {
+			$tool   = isset( $row['tool_name'] ) ? (string) $row['tool_name'] : '';
+			$detail = isset( $row['detail'] ) ? (string) $row['detail'] : '';
+			if ( 0 === strpos( $tool, 'wp_' ) && isset( $row['result'] ) && 'ok' === $row['result'] && false === strpos( $detail, 'health=unknown' ) ) {
 				++$total;
 			}
 		}
@@ -18132,7 +19408,8 @@ public static function search_tools( $args ) {
 				BT_MCP_Queue::finish_open( (int) $open_row['id'], is_wp_error( $result ) ? 'failed' : 'executed', is_wp_error( $result ) ? $result->get_error_code() : 'ok' );
 			}
 		}
-		$tail = ( $undo_id > 0 ? 'undo=' . $undo_id : $undo_note ) . ( '' !== $yolo_backup ? ' backup=' . $yolo_backup : '' );
+		$health_tail = ( is_array( $result ) && isset( $result['health'] ) && 'unknown' === $result['health'] ) ? ' health=unknown' : '';
+		$tail = ( $undo_id > 0 ? 'undo=' . $undo_id : $undo_note ) . ( '' !== $yolo_backup ? ' backup=' . $yolo_backup : '' ) . $health_tail;
 		if ( is_wp_error( $result ) ) {
 			self::close( $attempt_id, $name, $tool_args, 'error', trim( $result->get_error_code() . ' ' . $tail ) );
 			return self::with_mode( $result );
@@ -18171,6 +19448,14 @@ public static function search_tools( $args ) {
 	private static $site_check_passed = false;
 
 	/**
+	 * Snapshot taken by the Smart before-check, reusable by the handler so
+	 * the pages are fetched once before the change.
+	 *
+	 * @var array|null
+	 */
+	private static $site_check_snapshot = null;
+
+	/**
 	 * True while the handler runs inside a call the owner approved (queue
 	 * approval, open row or token), so backup gates let the decision stand.
 	 *
@@ -18197,6 +19482,15 @@ public static function search_tools( $args ) {
 	}
 
 	/**
+	 * The before snapshot from the Smart site check, when it passed.
+	 *
+	 * @return array|null
+	 */
+	public static function site_check_snapshot() {
+		return self::$site_check_passed && is_array( self::$site_check_snapshot ) ? self::$site_check_snapshot : null;
+	}
+
+	/**
 	 * Smart waits under rule HC when the site check cannot run before a
 	 * snippet activation. Returns the park verdict, or false to go on.
 	 *
@@ -18204,11 +19498,12 @@ public static function search_tools( $args ) {
 	 * @return array|false
 	 */
 	private static function smart_site_check( $args ) {
-		self::$site_check_passed = false;
+		self::$site_check_passed   = false;
+		self::$site_check_snapshot = null;
 		if ( ! class_exists( 'BT_MCP_Snippets_Adapter' ) || '' !== BT_MCP_Snippets_Adapter::unavailable_reason() ) {
 			return false;
 		}
-		if ( ! function_exists( 'bt_mcp_snippets_probe' ) ) {
+		if ( ! function_exists( 'bt_mcp_snippets_probe_urls' ) ) {
 			return false;
 		}
 		if ( array_key_exists( 'health_check', $args ) && ! BT_MCP_Risk::truthy( $args['health_check'] ) ) {
@@ -18224,9 +19519,11 @@ public static function search_tools( $args ) {
 		if ( ! in_array( BT_MCP_Snippets_Adapter::type_for_scope( $scope ), array( 'php', 'html', 'js', 'css' ), true ) ) {
 			return false;
 		}
-		$probe = bt_mcp_snippets_probe( $scope );
+		$targets = BT_MCP_Site_Check::targets_from_urls( bt_mcp_snippets_probe_urls( $scope ) );
+		$probe   = BT_MCP_Site_Check::snapshot( $targets );
 		if ( 'ok' === $probe['state'] ) {
-			self::$site_check_passed = true;
+			self::$site_check_passed   = true;
+			self::$site_check_snapshot = $probe;
 			return false;
 		}
 		if ( 'unknown' !== $probe['state'] ) {

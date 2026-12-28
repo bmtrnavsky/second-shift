@@ -338,6 +338,56 @@ function get_filesystem_method( $args = array(), $context = '', $allow = false )
 	return $GLOBALS['fs_method'];
 }
 
+if ( ! function_exists( 'home_url' ) ) {
+	function home_url( $path = '' ) {
+		return 'https://example.test' . ( '' === $path ? '' : '/' . ltrim( (string) $path, '/' ) );
+	}
+}
+if ( ! function_exists( 'wp_cache_delete' ) ) {
+	function wp_cache_delete( $key, $group = '' ) {
+		return true;
+	}
+}
+if ( ! function_exists( 'admin_url' ) ) {
+	function admin_url( $path = '' ) {
+		return 'https://example.test/wp-admin/' . ltrim( (string) $path, '/' );
+	}
+}
+if ( ! function_exists( 'site_url' ) ) {
+	function site_url( $path = '' ) {
+		return 'http://example.test/' . ltrim( (string) $path, '/' );
+	}
+}
+if ( ! function_exists( 'add_query_arg' ) ) {
+	function add_query_arg( $key, $value, $url ) {
+		return $url . ( false === strpos( $url, '?' ) ? '?' : '&' ) . $key . '=' . rawurlencode( (string) $value );
+	}
+}
+if ( ! function_exists( 'wp_remote_get' ) ) {
+	function wp_remote_get( $url, $args = array() ) {
+		if ( ! isset( $GLOBALS['probes'] ) ) {
+			$GLOBALS['probes'] = array();
+		}
+		$GLOBALS['probes'][] = array( 'url' => $url, 'args' => $args );
+		if ( isset( $GLOBALS['remote_get_handler'] ) && is_callable( $GLOBALS['remote_get_handler'] ) ) {
+			return call_user_func( $GLOBALS['remote_get_handler'], $url, $args );
+		}
+		return array( 'response' => array( 'code' => 200 ), 'body' => '<html>ok</html>' );
+	}
+}
+if ( ! function_exists( 'wp_remote_retrieve_response_code' ) ) {
+	function wp_remote_retrieve_response_code( $response ) {
+		return is_array( $response ) && isset( $response['response']['code'] ) ? $response['response']['code'] : '';
+	}
+}
+if ( ! function_exists( 'wp_remote_retrieve_body' ) ) {
+	function wp_remote_retrieve_body( $response ) {
+		return is_array( $response ) && isset( $response['body'] ) ? $response['body'] : '';
+	}
+}
+@mkdir( '/tmp/wp/wp-content/themes/blocksy', 0777, true );
+@file_put_contents( '/tmp/wp/wp-content/themes/blocksy/style.css', "/* Theme Name: Blocksy */\n/* Version: 2.0.9 */\n" );
+
 class WP_Upgrader_Skin {
 	public function __construct( $args = array() ) {}
 	public function feedback( $data, ...$args ) {}

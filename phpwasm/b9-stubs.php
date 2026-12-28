@@ -198,6 +198,11 @@ function bt_mcp_test_reset() {
 	$GLOBALS['lock_owner']     = 0;
 	$GLOBALS['db_connection_id'] = 1;
 	$GLOBALS['no_named_lock']  = false;
+	unset( $GLOBALS['remote_get_handler'], $GLOBALS['upgrade_writer'] );
+	@mkdir( WP_PLUGIN_DIR . '/hello-dolly', 0777, true );
+	@file_put_contents( WP_PLUGIN_DIR . '/hello-dolly/hello.php', "<?php\n/* Plugin Name: Hello Dolly */\n// Version: 1.7.2\n" );
+	@mkdir( WP_PLUGIN_DIR . '/akismet', 0777, true );
+	@file_put_contents( WP_PLUGIN_DIR . '/akismet/akismet.php', "<?php\n/* Plugin Name: Akismet Anti-spam */\n// Version: 5.3\n" );
 
 	$GLOBALS['options']['permalink_structure'] = '/%postname%/';
 	$GLOBALS['options']['blogname']            = 'Test Site';
@@ -471,10 +476,14 @@ function get_option( $name, $default = false ) {
 		$GLOBALS['throw_in_get_option'] = '';
 		throw new RuntimeException( 'boom' );
 	}
+	if ( 'active_plugins' === $name && ! array_key_exists( $name, $GLOBALS['options'] ) ) {
+		return isset( $GLOBALS['active_plugins'] ) ? $GLOBALS['active_plugins'] : $default;
+	}
 	return array_key_exists( $name, $GLOBALS['options'] ) ? $GLOBALS['options'][ $name ] : $default;
 }
 
 function update_option( $name, $value, $autoload = null ) {
+	$value = apply_filters( 'pre_update_option_' . $name, $value );
 	if ( isset( $GLOBALS['mangle_option'][ $name ] ) ) {
 		// Single shot: the restore write that follows a mismatch must succeed.
 		$value = $GLOBALS['mangle_option'][ $name ];
@@ -484,6 +493,9 @@ function update_option( $name, $value, $autoload = null ) {
 		$value = htmlspecialchars( (string) $value, ENT_QUOTES, 'UTF-8' );
 	}
 	$GLOBALS['options'][ $name ] = $value;
+	if ( 'active_plugins' === $name ) {
+		$GLOBALS['active_plugins'] = array_values( (array) $value );
+	}
 	if ( ! isset( $GLOBALS['option_autoload'] ) ) {
 		$GLOBALS['option_autoload'] = array();
 	}
@@ -1464,12 +1476,18 @@ class Plugin_Upgrader {
 				continue;
 			}
 			if ( ! empty( $GLOBALS['upgrade_fails'][ $plugin ] ) ) {
+				if ( isset( $GLOBALS['upgrade_writer'] ) && is_callable( $GLOBALS['upgrade_writer'] ) ) {
+					call_user_func( $GLOBALS['upgrade_writer'], 'plugin', $plugin, $offer );
+				}
 				$out[ $plugin ] = new WP_Error( 'download_failed', 'Download failed.' );
 				continue;
 			}
 			$GLOBALS['plugins'][ $plugin ]['Version'] = (string) $offer['new_version'];
 			if ( isset( $GLOBALS['mangle_upgrade_version'] ) ) {
 				$GLOBALS['plugins'][ $plugin ]['Version'] = (string) $GLOBALS['mangle_upgrade_version'];
+			}
+			if ( isset( $GLOBALS['upgrade_writer'] ) && is_callable( $GLOBALS['upgrade_writer'] ) ) {
+				call_user_func( $GLOBALS['upgrade_writer'], 'plugin', $plugin, $offer );
 			}
 			// Real WP_Upgrader::run() result shape on success (not true).
 			$out[ $plugin ] = array( 'source' => '/tmp/x/', 'destination' => '/wp-content/plugins/' . dirname( $plugin ) . '/', 'destination_name' => dirname( $plugin ), 'clear_destination' => true );
@@ -1575,6 +1593,78 @@ function get_post_types( $args = array(), $output = 'names' ) {
 
 function home_url( $path = '' ) {
 	return 'https://example.test' . ( '' === $path ? '' : '/' . ltrim( (string) $path, '/' ) );
+}
+
+if ( ! function_exists( 'admin_url' ) ) {
+	function admin_url( $path = '' ) {
+		return 'https://example.test/wp-admin/' . ltrim( (string) $path, '/' );
+	}
+}
+
+if ( ! function_exists( 'site_url' ) ) {
+	function site_url( $path = '' ) {
+		return 'http://example.test/' . ltrim( (string) $path, '/' );
+	}
+}
+
+if ( ! function_exists( 'add_query_arg' ) ) {
+	function add_query_arg( $key, $value, $url ) {
+		return $url . ( false === strpos( $url, '?' ) ? '?' : '&' ) . $key . '=' . rawurlencode( (string) $value );
+	}
+}
+
+if ( ! function_exists( 'wp_remote_get' ) ) {
+	function wp_remote_get( $url, $args = array() ) {
+		if ( ! isset( $GLOBALS['probes'] ) ) {
+			$GLOBALS['probes'] = array();
+		}
+		$GLOBALS['probes'][] = array( 'url' => $url, 'args' => $args );
+		if ( isset( $GLOBALS['remote_get_handler'] ) && is_callable( $GLOBALS['remote_get_handler'] ) ) {
+			return call_user_func( $GLOBALS['remote_get_handler'], $url, $args );
+		}
+		if ( ! empty( $GLOBALS['probe_sequence'] ) ) {
+			$next = array_shift( $GLOBALS['probe_sequence'] );
+			if ( 'unknown' === $next ) {
+				return new WP_Error( 'http_request_failed', 'cURL error 7: Failed to connect' );
+			}
+			if ( 'failed' === $next ) {
+				return array( 'response' => array( 'code' => 503 ), 'body' => 'down' );
+			}
+			if ( 'empty' === $next ) {
+				return array( 'response' => array( 'code' => 200 ), 'body' => '<html><body></body></html>' );
+			}
+			return array( 'response' => array( 'code' => 200 ), 'body' => '<html>ok</html>' );
+		}
+		if ( ! empty( $GLOBALS['probe_transport_fail'] ) ) {
+			return new WP_Error( 'http_request_failed', 'cURL error 7: Failed to connect' );
+		}
+		if ( ! empty( $GLOBALS['probe_force_status'] ) ) {
+			return array( 'response' => array( 'code' => (int) $GLOBALS['probe_force_status'] ), 'body' => 'forced' );
+		}
+		if ( ! empty( $GLOBALS['cs_table'] ) ) {
+			foreach ( $GLOBALS['cs_table'] as $row ) {
+				if ( 1 === (int) $row['active'] && false !== strpos( (string) $row['code'], 'BREAKS_SITE' ) ) {
+					if ( false !== strpos( (string) $row['code'], 'CRITICAL_200' ) ) {
+						return array( 'response' => array( 'code' => 200 ), 'body' => '<p>There has been a critical error on this website.</p>' );
+					}
+					return array( 'response' => array( 'code' => 500 ), 'body' => 'There has been a critical error on this website.' );
+				}
+			}
+		}
+		return array( 'response' => array( 'code' => 200 ), 'body' => '<html>ok</html>' );
+	}
+}
+
+if ( ! function_exists( 'wp_remote_retrieve_response_code' ) ) {
+	function wp_remote_retrieve_response_code( $response ) {
+		return is_array( $response ) && isset( $response['response']['code'] ) ? $response['response']['code'] : '';
+	}
+}
+
+if ( ! function_exists( 'wp_remote_retrieve_body' ) ) {
+	function wp_remote_retrieve_body( $response ) {
+		return is_array( $response ) && isset( $response['body'] ) ? $response['body'] : '';
+	}
 }
 
 function get_permalink( $post = null ) {

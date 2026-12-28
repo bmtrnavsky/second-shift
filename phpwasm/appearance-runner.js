@@ -21,6 +21,8 @@ const SOURCES = [
   'class-bt-mcp-handlers-plugins-install.php',
   '../class-bt-mcp-risk-rules.php',
   '../class-bt-mcp-change-lock.php',
+  '../class-bt-mcp-site-check.php',
+  '../class-bt-mcp-change-guard.php',
   '../class-bt-mcp-yolo-night.php',
   '../bt-mcp-tool-catalog.php',
   'class-bt-mcp-handlers-appearance.php',

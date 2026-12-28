@@ -76,6 +76,7 @@ class BT_MCP_Lifecycle {
 		'bt_mcp_yolo_backup_used',
 		'bt_mcp_last_morning_report',
 		'bt_mcp_change_lock',
+		'bt_mcp_open_change',
 		'bt_mcp_db_version',
 		'bt_mcp_snapshot_ledger',
 		'bt_mcp_snapshot_before_update',
@@ -164,6 +165,27 @@ class BT_MCP_Lifecycle {
 		}
 
 		self::delete_transients();
+		self::delete_change_copies();
+	}
+
+	/**
+	 * Remove temporary copies a crashed or unverified update left in
+	 * wp-content.
+	 */
+	private static function delete_change_copies() {
+		$content = defined( 'WP_CONTENT_DIR' ) ? WP_CONTENT_DIR : ABSPATH . 'wp-content';
+		$dirs    = @glob( rtrim( (string) $content, '/\\' ) . '/bt-mcp-rollback-*', GLOB_ONLYDIR ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- best effort cleanup.
+		if ( ! $dirs ) {
+			return;
+		}
+		if ( ! class_exists( 'BT_MCP_Change_Guard' ) && file_exists( __DIR__ . '/class-bt-mcp-change-guard.php' ) ) {
+			require_once __DIR__ . '/class-bt-mcp-change-guard.php';
+		}
+		foreach ( $dirs as $dir ) {
+			if ( class_exists( 'BT_MCP_Change_Guard' ) ) {
+				BT_MCP_Change_Guard::remove_path( $dir );
+			}
+		}
 	}
 
 	/**

@@ -255,6 +255,9 @@ class Theme_Upgrader {
 		if ( ! empty( $GLOBALS['themes'][ $slug ]['new_version'] ) ) {
 			$GLOBALS['themes'][ $slug ]['version'] = $GLOBALS['themes'][ $slug ]['new_version'];
 		}
+		if ( isset( $GLOBALS['upgrade_writer'] ) && is_callable( $GLOBALS['upgrade_writer'] ) ) {
+			call_user_func( $GLOBALS['upgrade_writer'], 'theme', $slug, array() );
+		}
 		$this->say( 'Downloading update from https://downloads.wordpress.org/theme/' . $slug . '.zip?license_key=SECRET' );
 		$this->say( 'Unpacking the update.' );
 		// Real WP_Upgrader::run() result shape on success (not true).

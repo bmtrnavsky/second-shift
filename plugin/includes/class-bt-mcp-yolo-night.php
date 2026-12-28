@@ -594,7 +594,8 @@ class BT_MCP_Morning_Report {
 	 * @return string[]
 	 */
 	private static function failed_lines( $rows ) {
-		$lines = array();
+		$unknown = array();
+		$lines   = array();
 		foreach ( $rows as $row ) {
 			$tool   = isset( $row['tool_name'] ) ? (string) $row['tool_name'] : '';
 			$result = isset( $row['result'] ) ? (string) $row['result'] : '';
@@ -602,14 +603,20 @@ class BT_MCP_Morning_Report {
 			if ( 0 !== strpos( $tool, 'wp_' ) && 'bt-mcp/restore-run' !== $tool ) {
 				continue;
 			}
-			$rolled = false !== strpos( $detail, 'bt_mcp_update_rolled_back' ) || false !== strpos( $detail, 'bt_mcp_change_reverted' );
-			if ( 'error' !== $result && ! $rolled ) {
+			$rolled     = false !== strpos( $detail, 'bt_mcp_update_rolled_back' ) || false !== strpos( $detail, 'bt_mcp_change_reverted' );
+			$is_unknown = false !== strpos( $detail, 'health=unknown' );
+			if ( 'error' !== $result && ! $rolled && ! $is_unknown ) {
 				continue;
 			}
-			$code    = strtok( trim( $detail ), ' ' );
-			$lines[] = '- ' . $tool . ' on ' . self::target_text( (string) $row['target'] ) . ' at ' . (string) $row['logged_at'] . ' site time' . ( '' !== $code && false !== $code ? ': ' . $code : '' );
+			$code = strtok( trim( $detail ), ' ' );
+			$line = '- ' . $tool . ' on ' . self::target_text( (string) $row['target'] ) . ' at ' . (string) $row['logged_at'] . ' site time' . ( '' !== $code && false !== $code ? ': ' . $code : '' );
+			if ( $is_unknown ) {
+				$unknown[] = $line . ' (site health unknown)';
+			} else {
+				$lines[] = $line;
+			}
 		}
-		return $lines;
+		return array_merge( $unknown, $lines );
 	}
 
 	/**
@@ -728,8 +735,9 @@ class BT_MCP_Morning_Report {
 	private static function other_calls_count( $rows, $listed ) {
 		$total = 0;
 		foreach ( $rows as $row ) {
-			$tool = isset( $row['tool_name'] ) ? (string) $row['tool_name'] : '';
-			if ( 0 === strpos( $tool, 'wp_' ) && isset( $row['result'] ) && 'ok' === $row['result'] ) {
+			$tool   = isset( $row['tool_name'] ) ? (string) $row['tool_name'] : '';
+			$detail = isset( $row['detail'] ) ? (string) $row['detail'] : '';
+			if ( 0 === strpos( $tool, 'wp_' ) && isset( $row['result'] ) && 'ok' === $row['result'] && false === strpos( $detail, 'health=unknown' ) ) {
 				++$total;
 			}
 		}

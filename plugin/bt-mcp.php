@@ -23,6 +23,11 @@ define( 'BT_MCP_FILE', __FILE__ );
 define( 'BT_MCP_DIR', plugin_dir_path( __FILE__ ) );
 define( 'BT_MCP_AUDIT_RETENTION_DAYS', 90 );
 
+require_once BT_MCP_DIR . 'includes/class-bt-mcp-change-lock.php';
+require_once BT_MCP_DIR . 'includes/class-bt-mcp-site-check.php';
+require_once BT_MCP_DIR . 'includes/class-bt-mcp-change-guard.php';
+BT_MCP_Change_Guard::early_recovery();
+
 require_once BT_MCP_DIR . 'includes/bt-mcp-tool-catalog.php';
 require_once BT_MCP_DIR . 'includes/bt-mcp-text.php';
 require_once BT_MCP_DIR . 'includes/bt-mcp-trash.php';
@@ -125,6 +130,7 @@ register_deactivation_hook( __FILE__, array( 'BT_MCP_Lifecycle', 'deactivate' ) 
  * Boot after all plugins load so the mcp-adapter (if present) is ready.
  */
 function bt_mcp_boot() {
+	BT_MCP_Change_Guard::after_load_recovery();
 	// Schema upgrade (v2: audit `target`; v3: undo + pending tables; v5:
 	// undo restore_hint LONGTEXT; v6: pending queue keeps credential scope;
 	// v7: pending queue row type for held emails); dbDelta is idempotent.

@@ -325,20 +325,29 @@ function bt_mcp_handle_wp_update_theme( $args ) {
 		return $snapshot_gate;
 	}
 
+	$guard = BT_MCP_Change_Guard::begin_update( 'theme', $stylesheet );
+	if ( is_wp_error( $guard ) ) {
+		return $guard;
+	}
+	$lock_ok = BT_MCP_Change_Guard::ensure_lock();
+	if ( is_wp_error( $lock_ok ) ) {
+		return $lock_ok;
+	}
 	$skin     = new WP_Ajax_Upgrader_Skin();
 	$upgrader = new Theme_Upgrader( $skin );
 	$result   = $upgrader->bulk_upgrade( array( $stylesheet ) );
+	BT_MCP_Change_Guard::maybe_kill( 'after_swap' );
 
 	$messages = method_exists( $skin, 'get_upgrade_messages' ) ? (array) $skin->get_upgrade_messages() : array();
 	$messages = array_slice( bt_mcp_appearance_redact_urls( $messages ), -20 );
 	$skin_err = method_exists( $skin, 'get_errors' ) ? $skin->get_errors() : false;
 
 	if ( is_wp_error( $result ) ) {
-		return new WP_Error( $result->get_error_code(), $result->get_error_message(), array( 'status' => 500 ) );
+		return BT_MCP_Change_Guard::failed_update( $guard, new WP_Error( $result->get_error_code(), $result->get_error_message(), array( 'status' => 500 ) ) );
 	}
 	$single = ( is_array( $result ) && array_key_exists( $stylesheet, $result ) ) ? $result[ $stylesheet ] : false;
 	if ( is_wp_error( $single ) ) {
-		return new WP_Error( $single->get_error_code(), $single->get_error_message(), array( 'status' => 500 ) );
+		return BT_MCP_Change_Guard::failed_update( $guard, new WP_Error( $single->get_error_code(), $single->get_error_message(), array( 'status' => 500 ) ) );
 	}
 	// Core's upgrader returns true only for "already up to date"; a real
 	// update returns run()'s result array (source, destination, ...).
@@ -349,7 +358,7 @@ function bt_mcp_handle_wp_update_theme( $args ) {
 		} elseif ( $messages ) {
 			$why = ' ' . implode( ' ', array_slice( $messages, -3 ) );
 		}
-		return new WP_Error( 'bt_mcp_update_failed', 'Theme update failed for "' . $stylesheet . '".' . $why, array( 'status' => 500 ) );
+		return BT_MCP_Change_Guard::failed_update( $guard, new WP_Error( 'bt_mcp_update_failed', 'Theme update failed for "' . $stylesheet . '".' . $why, array( 'status' => 500 ) ) );
 	}
 
 	if ( function_exists( 'wp_clean_themes_cache' ) ) {
@@ -358,14 +367,21 @@ function bt_mcp_handle_wp_update_theme( $args ) {
 	$updated = wp_get_theme( $stylesheet );
 	$now     = $updated->exists() ? (string) $updated->get( 'Version' ) : '';
 
-	return array(
-		'stylesheet'  => $stylesheet,
-		'name'        => $name,
-		'old_version' => $old,
-		'new_version' => $now,
-		'changed'     => '' !== $now && $now !== $old,
-		'active'      => get_stylesheet() === $stylesheet || get_template() === $stylesheet,
-		'messages'    => $messages,
+	$health = BT_MCP_Change_Guard::finish_update( $guard );
+	if ( is_wp_error( $health ) ) {
+		return $health;
+	}
+	return array_merge(
+		array(
+			'stylesheet'  => $stylesheet,
+			'name'        => $name,
+			'old_version' => $old,
+			'new_version' => $now,
+			'changed'     => '' !== $now && $now !== $old,
+			'active'      => get_stylesheet() === $stylesheet || get_template() === $stylesheet,
+			'messages'    => $messages,
+		),
+		$health
 	);
 }
 

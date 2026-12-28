@@ -158,12 +158,16 @@ function wp_get_ready_cron_jobs() {
 	return $out;
 }
 
-function add_query_arg( $key, $value, $url ) {
-	return $url . ( false === strpos( $url, '?' ) ? '?' : '&' ) . $key . '=' . rawurlencode( $value );
+if ( ! function_exists( 'add_query_arg' ) ) {
+	function add_query_arg( $key, $value, $url ) {
+		return $url . ( false === strpos( $url, '?' ) ? '?' : '&' ) . $key . '=' . rawurlencode( $value );
+	}
 }
 
-function site_url( $path = '' ) {
-	return 'http://example.test/' . ltrim( $path, '/' );
+if ( ! function_exists( 'site_url' ) ) {
+	function site_url( $path = '' ) {
+		return 'http://example.test/' . ltrim( $path, '/' );
+	}
 }
 
 function wp_remote_post( $url, $args = array() ) {

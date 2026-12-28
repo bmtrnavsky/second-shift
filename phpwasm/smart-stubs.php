@@ -22,8 +22,10 @@ if ( ! function_exists( 'wp_parse_url' ) ) {
 	}
 }
 
-function admin_url( $path = '' ) {
-	return 'https://example.test/wp-admin/' . ltrim( (string) $path, '/' );
+if ( ! function_exists( 'admin_url' ) ) {
+	function admin_url( $path = '' ) {
+		return 'https://example.test/wp-admin/' . ltrim( (string) $path, '/' );
+	}
 }
 
 function wp_mail( $to, $subject, $body, $headers = '', $attachments = array() ) {
