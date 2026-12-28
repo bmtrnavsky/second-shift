@@ -15,6 +15,8 @@ const CORE_SOURCES = [
   'includes/bt-mcp-tool-catalog.php',
   'includes/class-bt-mcp-capabilities.php',
   'includes/class-bt-mcp-yolo-switches.php',
+  'includes/class-bt-mcp-change-lock.php',
+  'includes/class-bt-mcp-yolo-night.php',
   'includes/class-bt-mcp-audit.php',
   'includes/class-bt-mcp-risk-rules.php',
   'includes/class-bt-mcp-presets.php',

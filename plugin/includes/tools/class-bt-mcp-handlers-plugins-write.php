@@ -188,8 +188,8 @@ function bt_mcp_handle_wp_deactivate_plugin( $args ) {
 	if ( is_wp_error( $plugin ) ) {
 		return $plugin;
 	}
-	if ( $plugin === bt_mcp_plugins_own() ) {
-		return new WP_Error( 'bt_mcp_self_deactivate', 'Refusing to deactivate Second Shift MCP itself: the request in flight would be cut off. Deactivate it in wp-admin.', array( 'status' => 400 ) );
+	if ( $plugin === bt_mcp_plugins_own() || 'mcp-adapter' === strtok( $plugin, '/' ) ) {
+		return new WP_Error( 'bt_mcp_self_deactivate', 'Refusing to deactivate Second Shift MCP or the MCP Adapter: the request in flight would be cut off. Deactivate it in wp-admin.', array( 'status' => 400 ) );
 	}
 	if ( ! current_user_can( 'activate_plugin', $plugin ) ) {
 		return new WP_Error( 'bt_mcp_forbidden', 'You cannot deactivate this plugin.', array( 'status' => 403 ) );
@@ -262,8 +262,8 @@ function bt_mcp_handle_wp_update_plugin( $args ) {
 	if ( is_wp_error( $plugin ) ) {
 		return $plugin;
 	}
-	if ( $plugin === bt_mcp_plugins_own() ) {
-		return new WP_Error( 'bt_mcp_self_update', 'Second Shift MCP cannot update itself over MCP: replacing its own files mid-request would cut off this connection. Update it in wp-admin.', array( 'status' => 400 ) );
+	if ( $plugin === bt_mcp_plugins_own() || 'mcp-adapter' === strtok( $plugin, '/' ) ) {
+		return new WP_Error( 'bt_mcp_self_update', 'Second Shift MCP cannot update itself or the MCP Adapter over MCP: replacing files mid-request would cut off this connection. Update it in wp-admin.', array( 'status' => 400 ) );
 	}
 	if ( ! current_user_can( 'update_plugins' ) ) {
 		return new WP_Error( 'bt_mcp_forbidden', 'You cannot update plugins on this site.', array( 'status' => 403 ) );

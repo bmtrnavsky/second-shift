@@ -300,7 +300,7 @@ function test_create() {
 // that path is asserted in test_restore_flow and test_safe_mode.
 function yolo_on() {
 	$GLOBALS['options']['bt_mcp_mode']     = 'yolo';
-	$GLOBALS['options']['bt_mcp_yolo_ack'] = array( 'user_id' => 1, 'time' => 1700000000 );
+	$GLOBALS['options']['bt_mcp_yolo_ack'] = array( 'user_id' => 1, 'time' => 1700000000, 'backup' => 'owner_confirmed' );
 }
 
 /**
@@ -714,7 +714,8 @@ function test_safe_mode() {
 
 function test_before_update_gate() {
 	// Stored window 0: Smart (the default) reads an effective 1440 min
-	// window, so the gate is ON by default; Safe and YOLO keep it off.
+	// window, so the gate is ON by default; Safe keeps it off, and YOLO with
+	// an owner-confirmed host backup skips it.
 	bt_mcp_snap_reset();
 	eq( BT_MCP_Capabilities::effective_snapshot_window(), 1440, 'Smart: effective window 1440 when stored 0' );
 	$r = bt_mcp_snapshot_before_update_gate( 'plugin', 'hello-dolly/hello.php' );
@@ -723,7 +724,10 @@ function test_before_update_gate() {
 	update_option( 'bt_mcp_mode', 'safe' );
 	eq( bt_mcp_snapshot_before_update_gate( 'plugin', 'hello-dolly/hello.php' ), true, 'Safe: gate off when stored 0' );
 	yolo_on();
-	eq( bt_mcp_snapshot_before_update_gate( 'plugin', 'hello-dolly/hello.php' ), true, 'YOLO: gate off when stored 0' );
+	eq( bt_mcp_snapshot_before_update_gate( 'plugin', 'hello-dolly/hello.php' ), true, 'YOLO owner_confirmed: gate skipped' );
+	// The gate checks below run under Smart, where the owner window applies.
+	update_option( 'bt_mcp_mode', 'smart' );
+	delete_option( 'bt_mcp_yolo_ack' );
 	update_option( 'bt_mcp_snapshot_before_update', 30 );
 	eq( BT_MCP_Capabilities::effective_snapshot_window(), 30, 'owner-set window wins' );
 	$r = bt_mcp_snapshot_before_update_gate( 'plugin', 'hello-dolly/hello.php' );
@@ -766,18 +770,23 @@ function test_before_update_gate() {
 	$r = run( 'wp_update_plugin', array( 'plugin' => 'hello-dolly/hello.php' ) );
 	eq( is_array( $r ) ? $r['new_version'] : $r->get_error_code(), '1.8.0', 'Smart: covered update runs without approval' );
 
-	// Wired into wp_update_plugin, before the upgrader (YOLO: no parking, so
-	// the handler's own gate is what refuses).
+	// Wired into wp_update_plugin, before the upgrader. An owner-confirmed
+	// YOLO site skips the gate; a provider acknowledgment with no fresh
+	// nightly backup still hits the window gate when the handler runs.
 	bt_mcp_snap_reset();
 	yolo_on();
 	update_option( 'bt_mcp_snapshot_before_update', 30 );
 	set_site_transient( 'update_plugins', (object) array( 'response' => array( 'hello-dolly/hello.php' => array( 'new_version' => '1.8.0' ) ) ) );
 	$r = run( 'wp_update_plugin', array( 'plugin' => 'hello-dolly/hello.php' ) );
+	eq( is_array( $r ) ? $r['new_version'] : $r->get_error_code(), '1.8.0', 'YOLO owner_confirmed: update runs past the gate' );
+	bt_mcp_snap_reset();
+	$GLOBALS['options']['bt_mcp_mode']     = 'yolo';
+	$GLOBALS['options']['bt_mcp_yolo_ack'] = array( 'user_id' => 1, 'time' => 1700000000, 'backup' => 'provider' );
+	update_option( 'bt_mcp_snapshot_before_update', 30 );
+	set_site_transient( 'update_plugins', (object) array( 'response' => array( 'hello-dolly/hello.php' => array( 'new_version' => '1.8.0' ) ) ) );
+	$r = bt_mcp_handle_wp_update_plugin( array( 'plugin' => 'hello-dolly/hello.php' ) );
 	code( $r, 'bt_mcp_snapshot_required', 'wp_update_plugin refused by the gate' );
 	eq( $GLOBALS['plugins']['hello-dolly/hello.php']['Version'], '1.7.2', 'plugin not updated' );
-	update_option( 'bt_mcp_snapshot_before_update', 0 );
-	$r = run( 'wp_update_plugin', array( 'plugin' => 'hello-dolly/hello.php' ) );
-	eq( is_array( $r ) ? $r['new_version'] : $r->get_error_code(), '1.8.0', 'YOLO, gate off: update unchanged' );
 
 	$theme = src( 'class-bt-mcp-handlers-appearance-themes.php' );
 	$g     = strpos( $theme, "bt_mcp_snapshot_before_update_gate( 'theme'" );

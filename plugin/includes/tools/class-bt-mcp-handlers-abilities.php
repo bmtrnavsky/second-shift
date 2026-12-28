@@ -536,7 +536,7 @@ function bt_mcp_abilities_snapshot_hint() {
  * @param array $args Arguments.
  * @return array verdict, rule, reason, ability_risk.
  */
-function bt_mcp_abilities_verdict( $args ) {
+function bt_mcp_abilities_verdict( $args, $mode = null ) {
 	$run = static function ( $rule, $reason, $risk ) {
 		return array( 'verdict' => 'run', 'rule' => $rule, 'reason' => $reason, 'ability_risk' => $risk );
 	};
@@ -553,7 +553,7 @@ function bt_mcp_abilities_verdict( $args ) {
 		return $block;
 	}
 	$risk     = bt_mcp_abilities_classified( $ability )['risk'];
-	$decision = bt_mcp_ability_decision( $ability, $args );
+	$decision = bt_mcp_ability_decision( $ability, $args, $mode );
 	$decision['ability_risk'] = $risk;
 	if ( 'run' === $decision['verdict'] ) {
 		return $decision;

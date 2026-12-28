@@ -389,7 +389,13 @@ function bt_mcp_handle_wp_delete_plugin( $args ) {
 	$provider   = bt_mcp_snapshot_provider();
 	$features   = $provider->features();
 	$can_backup = ! empty( $features['full_snapshots'] );
+	$ack        = class_exists( 'BT_MCP_Yolo_Night' ) ? BT_MCP_Yolo_Night::backup_ack() : '';
+	$approved   = class_exists( 'BT_MCP_Registry' ) && BT_MCP_Registry::in_approved_call();
+	$yolo_owner = $approved || ( 'yolo' === BT_MCP_Capabilities::mode() && 'owner_confirmed' === $ack );
 	$backup     = $can_backup ? bt_mcp_plugins_delete_backup( $provider ) : '';
+	if ( $yolo_owner ) {
+		$backup = '';
+	}
 	$about      = array(
 		'plugin'  => $plugin,
 		'name'    => isset( $header['Name'] ) ? (string) $header['Name'] : $plugin,
@@ -412,10 +418,10 @@ function bt_mcp_handle_wp_delete_plugin( $args ) {
 			)
 		);
 	}
-	if ( $can_backup && '' === $backup ) {
+	if ( ! $yolo_owner && $can_backup && '' === $backup ) {
 		return new WP_Error( 'bt_mcp_snapshot_required', 'Deleting a plugin needs a finished backup of the database and plugins from the last 24 hours. Run wp_create_snapshot with entities ["db","plugins"] and dry_run false, poll wp_get_snapshot until state is finished, then repeat this call. Nothing was deleted.', array( 'status' => 409 ) );
 	}
-	if ( ! $can_backup && 'yolo' === BT_MCP_Capabilities::mode() ) {
+	if ( ! $yolo_owner && ! $can_backup && 'yolo' === BT_MCP_Capabilities::mode() ) {
 		return new WP_Error( 'bt_mcp_snapshot_unavailable', 'Unattended deletes need a backup and no backup plugin is active (UpdraftPlus is supported). Nothing was deleted.', array( 'status' => 409 ) );
 	}
 	if ( ! function_exists( 'delete_plugins' ) ) {

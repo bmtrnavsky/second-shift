@@ -587,7 +587,7 @@ function test_activate() {
 	// single-use token runs it, and then the handler's own syntax refusal is
 	// what stops it.
 	$GLOBALS['options']['bt_mcp_mode']     = 'yolo';
-	$GLOBALS['options']['bt_mcp_yolo_ack'] = array( 'user_id' => 1, 'time' => 1700000000 );
+	$GLOBALS['options']['bt_mcp_yolo_ack'] = array( 'user_id' => 1, 'time' => 1700000000, 'backup' => 'owner_confirmed' );
 	$ys = run( 'wp_activate_snippet', array( 'id' => 1, 'dry_run' => false ) );
 	code( $ys, 'bt_mcp_approval_pending', 'YOLO: unparseable PHP snippet parks (no bypass)' );
 	eq( is_wp_error( $ys ) ? $ys->get_error_data()['rule'] : '', 'B6', 'YOLO: keeps the B6 rule' );
@@ -670,7 +670,7 @@ function test_safe_mode() {
 	eq( row( 1 )['active'], '0', 'Smart: parked snippet stays inactive' );
 	bt_mcp_snip_reset();
 	$GLOBALS['options']['bt_mcp_mode']     = 'yolo';
-	$GLOBALS['options']['bt_mcp_yolo_ack'] = array( 'user_id' => 1, 'time' => 1700000000 );
+	$GLOBALS['options']['bt_mcp_yolo_ack'] = array( 'user_id' => 1, 'time' => 1700000000, 'backup' => 'owner_confirmed' );
 	noerr( run( 'wp_deactivate_snippet', array( 'id' => 2, 'dry_run' => false ) ), 'YOLO acts without a token' );
 	bt_mcp_snip_reset();
 	$GLOBALS['options']['bt_mcp_mode'] = 'safe';

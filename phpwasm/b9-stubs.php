@@ -194,6 +194,8 @@ function bt_mcp_test_reset() {
 	$GLOBALS['themes_api_calls'] = array();
 	$GLOBALS['themes_api_second'] = array();
 	$GLOBALS['bt_mcp_filters'] = array();
+	$GLOBALS['lock_busy']      = false;
+	$GLOBALS['no_named_lock']  = false;
 
 	$GLOBALS['options']['permalink_structure'] = '/%postname%/';
 	$GLOBALS['options']['blogname']            = 'Test Site';
@@ -906,6 +908,43 @@ class BT_MCP_Test_WPDB {
 		if ( preg_match( '/FROM (wp_bt_mcp_(?:undo|pending|tokens))/', $sql, $m ) ) {
 			return bt_mcp_test_table_select( $m[1], $sql );
 		}
+		if ( false !== strpos( $sql, 'FROM wp_bt_mcp_audit' ) ) {
+			$where = '';
+			if ( preg_match( '/WHERE\s+(.+?)(\s+ORDER BY|\s+LIMIT|$)/s', $sql, $wm ) ) {
+				$where = trim( $wm[1] );
+			}
+			$out = array();
+			foreach ( $GLOBALS['audit_rows'] as $row ) {
+				$hit = true;
+				foreach ( preg_split( '/\s+AND\s+/', $where ) as $cond ) {
+					$cond = trim( $cond );
+					if ( '' === $cond ) {
+						continue;
+					}
+					if ( ! preg_match( "/^(\w+)\s*(=|>=|<=|>|<)\s*'((?:[^'\\\\]|\\\\.)*)'$/", $cond, $cm ) ) {
+						continue;
+					}
+					$have = isset( $row[ $cm[1] ] ) ? (string) $row[ $cm[1] ] : '';
+					$want = stripslashes( $cm[3] );
+					$cmp  = is_numeric( $have ) && is_numeric( $want ) ? ( (float) $have <=> (float) $want ) : strcmp( $have, $want );
+					$ok   = array( '=' => 0 === $cmp, '>=' => $cmp >= 0, '<=' => $cmp <= 0, '>' => $cmp > 0, '<' => $cmp < 0 );
+					if ( ! $ok[ $cm[2] ] ) {
+						$hit = false;
+						break;
+					}
+				}
+				if ( $hit ) {
+					$out[] = $row;
+				}
+			}
+			if ( preg_match( '/ORDER BY id DESC/', $sql ) ) {
+				$out = array_reverse( $out );
+			}
+			if ( preg_match( '/LIMIT\s+(\d+)(?:\s+OFFSET\s+(\d+))?/', $sql, $lm ) ) {
+				$out = array_slice( $out, isset( $lm[2] ) ? (int) $lm[2] : 0, (int) $lm[1] );
+			}
+			return $out;
+		}
 		if ( false === strpos( $sql, 'FROM wp_options' ) ) {
 			return array();
 		}
@@ -996,6 +1035,20 @@ class BT_MCP_Test_WPDB {
 
 	public function get_var( $sql ) {
 		$this->queries[] = $sql;
+		if ( preg_match( '/^SELECT GET_LOCK\(/', trim( $sql ) ) ) {
+			if ( ! empty( $GLOBALS['no_named_lock'] ) ) {
+				return null;
+			}
+			if ( ! empty( $GLOBALS['lock_busy'] ) ) {
+				return 0;
+			}
+			$GLOBALS['lock_busy'] = true;
+			return 1;
+		}
+		if ( preg_match( '/^SELECT RELEASE_LOCK\(/', trim( $sql ) ) ) {
+			$GLOBALS['lock_busy'] = false;
+			return 1;
+		}
 		if ( preg_match( '/^SELECT MAX\(id\) FROM wp_bt_mcp_audit$/', trim( $sql ) ) ) {
 			return count( $GLOBALS['audit_rows'] );
 		}
@@ -1055,6 +1108,15 @@ class BT_MCP_Test_WPDB {
 
 	public function query( $sql ) {
 		$this->queries[] = $sql;
+		if ( preg_match( "/^DELETE FROM wp_options WHERE option_name = '((?:[^'\\\\]|\\\\.)*)' AND option_value = '((?:[^'\\\\]|\\\\.)*)'$/s", trim( $sql ), $m ) ) {
+			$name = stripslashes( $m[1] );
+			$want = stripslashes( $m[2] );
+			if ( array_key_exists( $name, $GLOBALS['options'] ) && maybe_serialize( $GLOBALS['options'][ $name ] ) === $want ) {
+				unset( $GLOBALS['options'][ $name ] );
+				return 1;
+			}
+			return 0;
+		}
 		if ( preg_match( '/^UPDATE (wp_bt_mcp_(?:undo|pending|tokens)) SET (.+?) WHERE (.+)$/s', trim( $sql ), $m ) ) {
 			$set = array();
 			preg_match_all( "/(\w+)\s*=\s*(?:'((?:[^'\\\\]|\\\\.)*)'|(-?\d+))/", $m[2], $pairs, PREG_SET_ORDER );

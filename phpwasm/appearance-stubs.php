@@ -113,6 +113,17 @@ class BT_MCP_Capabilities {
 		}
 		return true;
 	}
+	public static function mode() {
+		$mode = strtolower( trim( (string) get_option( 'bt_mcp_mode', 'smart' ) ) );
+		if ( 'safe' === $mode ) {
+			return 'safe';
+		}
+		if ( 'yolo' === $mode ) {
+			$ack = get_option( 'bt_mcp_yolo_ack', array() );
+			return is_array( $ack ) && ! empty( $ack['user_id'] ) && ! empty( $ack['time'] ) ? 'yolo' : 'smart';
+		}
+		return 'smart';
+	}
 	// Mirrors the real class: stored window wins; Smart (the default when the
 	// option is missing) reads 1440 when the stored window is 0.
 	public static function effective_snapshot_window() {

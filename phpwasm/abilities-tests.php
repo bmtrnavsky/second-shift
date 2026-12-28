@@ -61,7 +61,7 @@ function ab( $ability, $extra = array() ) {
 function set_mode( $mode ) {
 	if ( 'yolo' === $mode ) {
 		update_option( 'bt_mcp_mode', 'yolo' );
-		update_option( 'bt_mcp_yolo_ack', array( 'user_id' => 1, 'time' => 1700000000 ) );
+		update_option( 'bt_mcp_yolo_ack', array( 'user_id' => 1, 'time' => 1700000000, 'backup' => 'owner_confirmed' ) );
 		return;
 	}
 	delete_option( 'bt_mcp_yolo_ack' );
@@ -77,7 +77,12 @@ function zt_calls( $name ) {
 }
 
 function pending_rows() {
-	return isset( $GLOBALS['tables']['wp_bt_mcp_pending'] ) ? array_values( $GLOBALS['tables']['wp_bt_mcp_pending'] ) : array();
+	if ( empty( $GLOBALS['tables']['wp_bt_mcp_pending'] ) ) {
+		return array();
+	}
+	return array_values( array_filter( $GLOBALS['tables']['wp_bt_mcp_pending'], static function ( $row ) {
+		return 'noted' !== ( isset( $row['status'] ) ? $row['status'] : '' );
+	} ) );
 }
 
 function list_names( $r ) {

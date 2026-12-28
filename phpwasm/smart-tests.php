@@ -49,7 +49,12 @@ function last_audit() {
 }
 
 function pending_rows() {
-	return isset( $GLOBALS['tables']['wp_bt_mcp_pending'] ) ? array_values( $GLOBALS['tables']['wp_bt_mcp_pending'] ) : array();
+	if ( empty( $GLOBALS['tables']['wp_bt_mcp_pending'] ) ) {
+		return array();
+	}
+	return array_values( array_filter( $GLOBALS['tables']['wp_bt_mcp_pending'], static function ( $row ) {
+		return 'noted' !== ( isset( $row['status'] ) ? $row['status'] : '' );
+	} ) );
 }
 
 function undo_rows() {
@@ -59,7 +64,7 @@ function undo_rows() {
 function set_mode( $mode ) {
 	if ( 'yolo' === $mode ) {
 		update_option( 'bt_mcp_mode', 'yolo' );
-		update_option( 'bt_mcp_yolo_ack', array( 'user_id' => 1, 'time' => 1700000000 ) );
+		update_option( 'bt_mcp_yolo_ack', array( 'user_id' => 1, 'time' => 1700000000, 'backup' => 'owner_confirmed' ) );
 		return;
 	}
 	delete_option( 'bt_mcp_yolo_ack' );
@@ -1722,7 +1727,7 @@ function test_no_self_approve() {
 	preg_match_all( '/BT_MCP_Queue::(\w+)/', $reg, $m );
 	$calls = array_values( array_unique( $m[1] ) );
 	sort( $calls );
-	eq( $calls, array( 'approval_fresh', 'approved_open', 'available', 'binding', 'close_by_binding', 'executing', 'finish_open', 'park', 'pending_rule' ), 'registry queue calls are park/read/close only' );
+	eq( $calls, array( 'approval_fresh', 'approved_open', 'available', 'binding', 'close_by_binding', 'executing', 'finish_open', 'note', 'park', 'pending_rule' ), 'registry queue calls are park/read/close/note only' );
 	// finish_open is only reachable for a row the owner already approved.
 	ok( false !== strpos( $reg, "\$open && \$open['rule'] === \$park['rule']" ), 'finish_open only follows an owner-approved open row' );
 	// Handler map: no tool maps to the queue or approvals file.

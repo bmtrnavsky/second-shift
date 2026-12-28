@@ -52,7 +52,7 @@ function ab( $ability, $input = array(), $extra = array() ) {
 function set_mode( $mode ) {
 	if ( 'yolo' === $mode ) {
 		update_option( 'bt_mcp_mode', 'yolo' );
-		update_option( 'bt_mcp_yolo_ack', array( 'user_id' => 1, 'time' => 1700000000 ) );
+		update_option( 'bt_mcp_yolo_ack', array( 'user_id' => 1, 'time' => 1700000000, 'backup' => 'owner_confirmed' ) );
 		return;
 	}
 	delete_option( 'bt_mcp_yolo_ack' );

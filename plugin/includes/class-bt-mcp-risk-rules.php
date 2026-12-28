@@ -220,7 +220,7 @@ class BT_MCP_Risk {
 	 * @param array  $args Validated arguments.
 	 * @return array {verdict, rule, reason}
 	 */
-	public static function classify( $tool, $args ) {
+	public static function classify( $tool, $args, $mode = null ) {
 		$args = is_array( $args ) ? $args : array();
 		unset( $args['approval_token'] );
 		if ( self::ability_bridged( $tool ) && self::load_ability_bridge() ) {
@@ -237,7 +237,7 @@ class BT_MCP_Risk {
 			if ( ! self::load_ability_bridge() ) {
 				return self::park( 'AU', 'The Abilities bridge did not load, so the ability is treated as destructive.' );
 			}
-			return bt_mcp_abilities_verdict( $args );
+			return bt_mcp_abilities_verdict( $args, $mode );
 		}
 		switch ( $tool ) {
 			case 'wp_delete_user':
@@ -267,7 +267,7 @@ class BT_MCP_Risk {
 			case 'wp_run_cron_event':
 				return self::rule_b5( $args );
 			case 'wp_activate_snippet':
-				return self::rule_b6( $args );
+				return self::rule_b6( $args, $mode );
 			case 'wp_update_plugin':
 				return self::rule_b7( 'plugin', isset( $args['plugin'] ) ? (string) $args['plugin'] : '' );
 			case 'wp_update_theme':
@@ -1516,7 +1516,7 @@ class BT_MCP_Risk {
 	 * @param array $args Args.
 	 * @return array
 	 */
-	private static function rule_b6( $args ) {
+	private static function rule_b6( $args, $mode = null ) {
 		if ( ! class_exists( 'BT_MCP_Snippets_Adapter' ) && defined( 'BT_MCP_DIR' ) && file_exists( BT_MCP_DIR . 'includes/tools/class-bt-mcp-handlers-snippets.php' ) ) {
 			require_once BT_MCP_DIR . 'includes/tools/class-bt-mcp-handlers-snippets.php';
 		}
@@ -1543,7 +1543,7 @@ class BT_MCP_Risk {
 		if ( null === $hits ) {
 			return self::park( 'B6', 'The ' . $label . ' snippet scan could not parse the code.', true );
 		}
-		$mode = BT_MCP_Capabilities::mode();
+		$mode = null === $mode ? BT_MCP_Capabilities::mode() : (string) $mode;
 		if ( 'yolo' === $mode ) {
 			if ( class_exists( 'BT_MCP_Snippet_Check' ) ) {
 				$decision = BT_MCP_Snippet_Check::yolo_decision( (string) $snippet->code, $type );

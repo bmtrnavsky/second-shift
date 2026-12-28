@@ -1234,6 +1234,24 @@ function bt_mcp_handle_wp_get_snapshot( $args ) {
  * @return true|WP_Error
  */
 function bt_mcp_snapshot_before_update_gate( $kind, $target ) {
+	// A call the owner approved by hand is not held for a backup.
+	if ( class_exists( 'BT_MCP_Registry' ) && BT_MCP_Registry::in_approved_call() ) {
+		return apply_filters( 'bt_mcp_snapshot_before_update_gate', true, $kind, $target );
+	}
+	// YOLO: the nightly backup rule also passes this gate, and an owner who
+	// confirmed their own host backup skips the gate entirely.
+	if ( 'yolo' === BT_MCP_Capabilities::mode() && class_exists( 'BT_MCP_Yolo_Night' ) ) {
+		$ack = BT_MCP_Yolo_Night::backup_ack();
+		if ( 'owner_confirmed' === $ack ) {
+			return apply_filters( 'bt_mcp_snapshot_before_update_gate', true, $kind, $target );
+		}
+		if ( 'provider' === $ack ) {
+			$provider = bt_mcp_snapshot_provider();
+			if ( BT_MCP_Yolo_Night::provider_active( $provider ) && '' !== BT_MCP_Yolo_Night::fresh_backup( $provider, array( 'db', 'plugins', 'themes' ) ) ) {
+				return apply_filters( 'bt_mcp_snapshot_before_update_gate', true, $kind, $target );
+			}
+		}
+	}
 	// Smart reads an effective 1440-minute window when the stored one is 0.
 	$window = BT_MCP_Capabilities::effective_snapshot_window();
 	$result = true;

@@ -37,6 +37,35 @@ require_once __DIR__ . '/class-bt-mcp-handlers-snapshots.php';
  * @return array|WP_Error row and write (sha256, verified).
  */
 function bt_mcp_snapshot_start( $provider, $entities, $label, $purpose, $for_update, $extra = array() ) {
+	$lock_owned = false;
+	if ( class_exists( 'BT_MCP_Change_Lock' ) && ! BT_MCP_Change_Lock::held() ) {
+		$lock = BT_MCP_Change_Lock::acquire();
+		if ( is_wp_error( $lock ) ) {
+			return $lock;
+		}
+		$lock_owned = true;
+	}
+	try {
+		return bt_mcp_snapshot_start_unlocked( $provider, $entities, $label, $purpose, $for_update, $extra );
+	} finally {
+		if ( $lock_owned ) {
+			BT_MCP_Change_Lock::release();
+		}
+	}
+}
+
+/**
+ * Start a provider backup and prepend its ledger row (caller holds the lock).
+ *
+ * @param BT_MCP_Snapshot_Provider $provider   Provider.
+ * @param string[]                 $entities   Entities.
+ * @param string                   $label      Label.
+ * @param string                   $purpose    on_demand, before_update or pre_restore.
+ * @param array|null               $for_update {kind, target} or null.
+ * @param array                    $extra      Extra ledger fields.
+ * @return array|WP_Error row and write (sha256, verified).
+ */
+function bt_mcp_snapshot_start_unlocked( $provider, $entities, $label, $purpose, $for_update, $extra = array() ) {
 	$busy = bt_mcp_snapshot_busy( $provider );
 	if ( '' !== $busy ) {
 		return bt_mcp_snapshot_busy_error( $busy );
@@ -459,6 +488,10 @@ function bt_mcp_snapshot_kept_options() {
 		'bt_mcp_ability_policy',
 		'bt_mcp_extra_switches',
 		'bt_mcp_yolo_switches',
+		'bt_mcp_yolo_backup',
+		'bt_mcp_yolo_backup_used',
+		'bt_mcp_last_morning_report',
+		'bt_mcp_change_lock',
 		BT_MCP_SNAPSHOT_LEDGER_OPTION,
 		BT_MCP_SNAPSHOT_GATE_OPTION,
 	);

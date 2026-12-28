@@ -493,7 +493,7 @@ function bt_mcp_ability_touches_own_settings( $ability, $category, $args ) {
  * @param array  $args    Call arguments.
  * @return array verdict, rule, reason, hard, action_category, owner_choice.
  */
-function bt_mcp_ability_decision( $ability, $args ) {
+function bt_mcp_ability_decision( $ability, $args, $mode = null ) {
 	$args     = is_array( $args ) ? $args : array();
 	$name     = (string) $ability->get_name();
 	$class    = bt_mcp_abilities_classified( $ability );
@@ -501,7 +501,7 @@ function bt_mcp_ability_decision( $ability, $args ) {
 	$category = bt_mcp_ability_policy_category( $ability, $args );
 	$policy   = bt_mcp_ability_policy_choice( $ability );
 	$choice   = $policy['choice'];
-	$mode     = BT_MCP_Capabilities::mode();
+	$mode     = null === $mode ? BT_MCP_Capabilities::mode() : (string) $mode;
 
 	$out = function ( $verdict, $rule, $reason, $hard = false ) use ( $category, $choice ) {
 		$v                      = bt_mcp_ability_verdict( $verdict, $rule, $reason, $hard );

@@ -1161,7 +1161,44 @@ public static function search_tools( $args ) {
 			return self::park_call( $name, $handler_args, $park );
 		}
 
-		$accept_hc = ( $exec && 'HC' === $exec['rule'] ) || ( $open_row && 'HC' === $open_row['rule'] ) || 'HC' === $approved_rule;
+		// YOLO backup gate: a call Smart would have stopped needs a fresh
+		// nightly backup first, and is listed in the morning report.
+		$accept_hc   = ( $exec && 'HC' === $exec['rule'] ) || ( $open_row && 'HC' === $open_row['rule'] ) || 'HC' === $approved_rule;
+		$yolo_risky  = false;
+		$yolo_backup = '';
+		$smart_park  = false;
+		if ( 'yolo' === $mode && ! BT_MCP_Risk::is_preview( $name, $handler_args ) ) {
+			$smart_park = BT_MCP_Capabilities::smart_park_verdict( $name, $handler_args );
+			if ( false === $smart_park && 'wp_activate_snippet' === $name && ! $accept_hc ) {
+				// Smart would wait under HC when its site probe cannot run.
+				$site_check = self::smart_site_check( $handler_args );
+				if ( false !== $site_check ) {
+					$smart_park = $site_check;
+				}
+			}
+			if ( false !== $smart_park ) {
+				$yolo_risky = true;
+				if ( ! $human ) {
+					$need = BT_MCP_Yolo_Night::ensure_backup( $name, $handler_args );
+					if ( is_wp_error( $need ) ) {
+						if ( 'bt_mcp_no_usable_backup' === $need->get_error_code() ) {
+							return self::park_call(
+								$name,
+								$handler_args,
+								array(
+									'verdict' => 'park',
+									'rule'    => 'BK',
+									'reason'  => $need->get_error_message(),
+								)
+							);
+						}
+						return self::with_mode( $need );
+					}
+					$yolo_backup = isset( $need['backup'] ) ? (string) $need['backup'] : '';
+				}
+			}
+		}
+
 		if ( 'smart' === $mode && 'wp_activate_snippet' === $name && ! $accept_hc && ! BT_MCP_Risk::is_preview( $name, $handler_args ) ) {
 			$site_check = self::smart_site_check( $handler_args );
 			if ( false !== $site_check ) {
@@ -1207,6 +1244,28 @@ public static function search_tools( $args ) {
 			}
 			if ( is_wp_error( $capture ) ) {
 				if ( 'yolo' === $mode || $accept_l1 ) {
+					if ( 'yolo' === $mode ) {
+						if ( ! $yolo_risky ) {
+							$yolo_risky = true;
+							$smart_park = array(
+								'verdict' => 'park',
+								'rule'    => 'L1',
+								'reason'  => 'The before-state could not be captured (' . $capture->get_error_code() . '), so Smart waits rather than running without undo data.',
+							);
+						}
+						if ( ! $human && '' === $yolo_backup ) {
+							$need = BT_MCP_Yolo_Night::ensure_backup( $name, $handler_args );
+							if ( is_wp_error( $need ) ) {
+								self::release( $approval, $open_row );
+								if ( 'bt_mcp_no_usable_backup' === $need->get_error_code() ) {
+									return self::park_call( $name, $handler_args, array( 'verdict' => 'park', 'rule' => 'BK', 'reason' => $need->get_error_message() ), $attempt_id );
+								}
+								self::close( $attempt_id, $name, $tool_args, 'denied', $need->get_error_code() );
+								return self::with_mode( $need );
+							}
+							$yolo_backup = isset( $need['backup'] ) ? (string) $need['backup'] : '';
+						}
+					}
 					$undo_note = 'undo=none:' . $capture->get_error_code();
 				} else {
 					self::release( $approval, $open_row );
@@ -1242,8 +1301,11 @@ public static function search_tools( $args ) {
 					}
 				}
 			}
+			self::$approved_call = $human;
 			$result = call_user_func( $fn, $call_args );
+			self::$approved_call = false;
 		} catch ( Throwable $e ) {
+			self::$approved_call = false;
 			if ( $hold_started ) {
 				BT_MCP_Mail_Hold::finish();
 			}
@@ -1251,6 +1313,7 @@ public static function search_tools( $args ) {
 			self::close( $attempt_id, $name, $tool_args, 'error', 'exception:' . get_class( $e ) );
 			return self::with_mode( new WP_Error( 'bt_mcp_handler_exception', 'The tool failed unexpectedly; see the audit log.', array( 'status' => 500 ) ) );
 		}
+		self::$approved_call = false;
 		$held_emails = $hold_started ? BT_MCP_Mail_Hold::finish() : 0;
 		if ( $held_emails > 0 && is_array( $result ) ) {
 			$result['held_emails'] = $held_emails;
@@ -1288,14 +1351,25 @@ public static function search_tools( $args ) {
 				BT_MCP_Queue::finish_open( (int) $open_row['id'], is_wp_error( $result ) ? 'failed' : 'executed', is_wp_error( $result ) ? $result->get_error_code() : 'ok' );
 			}
 		}
-		$tail = $undo_id > 0 ? 'undo=' . $undo_id : $undo_note;
+		$tail = ( $undo_id > 0 ? 'undo=' . $undo_id : $undo_note ) . ( '' !== $yolo_backup ? ' backup=' . $yolo_backup : '' );
 		if ( is_wp_error( $result ) ) {
 			self::close( $attempt_id, $name, $tool_args, 'error', trim( $result->get_error_code() . ' ' . $tail ) );
 			return self::with_mode( $result );
 		}
 		self::close( $attempt_id, $name, $tool_args, 'ok', $tail );
+		if ( $yolo_risky ) {
+			$audit_ref = $attempt_id > 0 ? $attempt_id : 0;
+			$noted_id  = BT_MCP_Queue::available() ? BT_MCP_Queue::note( $name, $handler_args, $smart_park, $mode, $audit_ref, $undo_id ) : false;
+			if ( false === $noted_id ) {
+				// The morning report counts a missing note row from this audit row.
+				BT_MCP_Audit::log( 'bt-mcp/yolo-note', array(), 'error', 'rule=' . ( isset( $smart_park['rule'] ) ? (string) $smart_park['rule'] : '' ) );
+			}
+		}
 		if ( $undo_id > 0 && is_array( $result ) && ! isset( $result['undo_id'] ) ) {
 			$result['undo_id'] = $undo_id;
+		}
+		if ( '' !== $yolo_backup && is_array( $result ) ) {
+			$result['backup'] = $yolo_backup;
 		}
 		// Untrusted-return tagging: mark the payload and the caller, so the
 		// next write has to acknowledge what it read.
@@ -1314,6 +1388,23 @@ public static function search_tools( $args ) {
 	 * @var bool
 	 */
 	private static $site_check_passed = false;
+
+	/**
+	 * True while the handler runs inside a call the owner approved (queue
+	 * approval, open row or token), so backup gates let the decision stand.
+	 *
+	 * @var bool
+	 */
+	private static $approved_call = false;
+
+	/**
+	 * Whether the running handler was approved by hand.
+	 *
+	 * @return bool
+	 */
+	public static function in_approved_call() {
+		return self::$approved_call;
+	}
 
 	/**
 	 * Whether this call's Smart site check already ran successfully.

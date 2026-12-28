@@ -320,15 +320,41 @@ class BT_MCP_Capabilities {
 	}
 
 	/**
+	 * The verdict that would park this call under Smart, or false when Smart
+	 * would let it run. Used by the overnight backup and the morning report,
+	 * which ask what Smart would have done while the site is in YOLO.
+	 *
+	 * @param string $tool_name Tool name.
+	 * @param array  $args      Call arguments.
+	 * @return array|false
+	 */
+	public static function smart_park_verdict( $tool_name, $args ) {
+		$verdict = BT_MCP_Risk::classify( $tool_name, $args, 'smart' );
+		return self::would_park( $tool_name, $args, $verdict, 'smart' );
+	}
+
+	/**
+	 * Whether Smart would have stopped this call.
+	 *
+	 * @param string $tool_name Tool name.
+	 * @param array  $args      Call arguments.
+	 * @return bool
+	 */
+	public static function smart_would_park( $tool_name, $args ) {
+		return false !== self::smart_park_verdict( $tool_name, $args );
+	}
+
+	/**
 	 * The mode policy in decision order.
 	 *
 	 * @param string     $tool_name Tool name.
 	 * @param array      $args      Call arguments.
 	 * @param array|null $verdict   BT_MCP_Risk::classify() output (computed when null).
+	 * @param string|null $mode     Mode to decide under (null: the current mode).
 	 * @return array|false
 	 */
-	private static function would_park( $tool_name, $args, $verdict = null ) {
-		$mode = self::mode();
+	private static function would_park( $tool_name, $args, $verdict = null, $mode = null ) {
+		$mode = null === $mode ? self::mode() : (string) $mode;
 		if ( null === $verdict ) {
 			$verdict = BT_MCP_Risk::classify( $tool_name, $args );
 		}

@@ -851,7 +851,7 @@ function test_sonnet_fixes() {
 	// --- AUDIT (YOLO with ack): the same call runs, one attempt row closed ok.
 	bt_mcp_test_reset();
 	update_option( 'bt_mcp_mode', 'yolo' );
-	update_option( 'bt_mcp_yolo_ack', array( 'user_id' => 1, 'time' => 1700000000 ) );
+	update_option( 'bt_mcp_yolo_ack', array( 'user_id' => 1, 'time' => 1700000000, 'backup' => 'owner_confirmed' ) );
 	$before_rows = audit_count();
 	$out = BT_MCP_Registry::execute_tool( $call );
 	ok( ! is_wp_error( $out ), 'YOLO: dangerous call ran through the dispatcher' );

@@ -479,7 +479,7 @@ class BT_MCP_Queue {
 			'attempts'        => 1,
 			'result_audit_id' => (int) $audit_id,
 			'undo_id'         => (int) $undo_id,
-			'result'          => 'ran without waiting',
+			'result'          => 'ran without waiting; Smart would have asked',
 		);
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- our table.
 		$ok = $wpdb->insert( self::table(), $row );
@@ -566,16 +566,58 @@ class BT_MCP_Queue {
 	}
 
 	/**
-	 * Held emails that expired without sending in the last day.
+	 * Held emails that expired without sending since a timestamp.
 	 *
+	 * @param int|null $since UTC timestamp (null: last day).
 	 * @return int
 	 */
-	public static function expired_emails_count() {
+	public static function expired_emails_count( $since = null ) {
 		global $wpdb;
 		$table = self::table();
-		$since = gmdate( 'Y-m-d H:i:s', time() - DAY_IN_SECONDS );
+		$since = null === $since ? time() - DAY_IN_SECONDS : (int) $since;
+		$since = gmdate( 'Y-m-d H:i:s', $since );
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table is prefix plus constant; cutoff is bound; count is read live.
 		return (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$table} WHERE type = 'email' AND status = 'expired' AND expires_at >= %s", $since ) );
+	}
+
+	/**
+	 * Waiting calls that expired without an answer since a timestamp.
+	 *
+	 * @param int $since UTC timestamp.
+	 * @return int
+	 */
+	public static function expired_calls_count( $since ) {
+		global $wpdb;
+		$table = self::table();
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table is prefix plus constant; cutoff is bound; count is read live.
+		return (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$table} WHERE type = 'call' AND status = 'expired' AND expires_at >= %s", gmdate( 'Y-m-d H:i:s', (int) $since ) ) );
+	}
+
+	/**
+	 * Noted rows (calls that ran in YOLO without waiting) since a timestamp.
+	 *
+	 * @param int $since UTC timestamp.
+	 * @return array
+	 */
+	public static function noted_since( $since ) {
+		global $wpdb;
+		$table = self::table();
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $table is $wpdb->prefix plus a constant; values are bound by prepare(); queue state is read live, never cached.
+		$rows = $wpdb->get_results( $wpdb->prepare( "SELECT * FROM {$table} WHERE status = 'noted' AND created_at >= %s ORDER BY id ASC LIMIT 200", gmdate( 'Y-m-d H:i:s', (int) $since ) ), ARRAY_A );
+		return is_array( $rows ) ? $rows : array();
+	}
+
+	/**
+	 * Count noted rows since a time, so a long list is never dropped quietly.
+	 *
+	 * @param int $since UTC timestamp.
+	 * @return int
+	 */
+	public static function noted_count_since( $since ) {
+		global $wpdb;
+		$table = self::table();
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $table is $wpdb->prefix plus a constant; values are bound by prepare(); queue state is read live, never cached.
+		return (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$table} WHERE status = 'noted' AND created_at >= %s", gmdate( 'Y-m-d H:i:s', (int) $since ) ) );
 	}
 
 	/**
@@ -1092,12 +1134,14 @@ class BT_MCP_Queue {
 	}
 
 	/**
-	 * Emails sent with the customer email switch on in the last day.
+	 * Emails sent with the customer email switch on since a timestamp.
 	 *
+	 * @param int|null $since UTC timestamp (null: last day).
 	 * @return int
 	 */
-	public static function sent_emails_count() {
-		$since = gmdate( 'Y-m-d H:i:s', (int) current_time( 'timestamp' ) - DAY_IN_SECONDS );
+	public static function sent_emails_count( $since = null ) {
+		$since = null === $since ? (int) current_time( 'timestamp' ) - DAY_IN_SECONDS : (int) $since;
+		$since = gmdate( 'Y-m-d H:i:s', $since + (int) ( (float) get_option( 'gmt_offset', 0 ) * HOUR_IN_SECONDS ) );
 		return BT_MCP_Audit::count(
 			array(
 				'tool_name' => 'bt-mcp/mail-hold',
@@ -1135,28 +1179,12 @@ class BT_MCP_Queue {
 	}
 
 	/**
-	 * Cron callback: email the admin user when anything is pending.
+	 * Cron callback: email the admin user the morning report (or the old
+	 * waiting-call digest when the report class is unavailable).
 	 *
 	 * @return bool Sent.
 	 */
 	public static function send_digest() {
-		$rows    = self::pending();
-		$expired = self::expired_emails_count();
-		$sent    = self::sent_emails_count();
-		if ( ! $rows && $expired < 1 && $sent < 1 ) {
-			return false;
-		}
-		$admin = get_userdata( BT_MCP_Capabilities::admin_user_id() );
-		if ( ! $admin || empty( $admin->user_email ) ) {
-			return false;
-		}
-		if ( $rows ) {
-			$subject = '[Second Shift] ' . count( $rows ) . ' call(s) waiting for approval';
-		} elseif ( $expired > 0 ) {
-			$subject = '[Second Shift] ' . $expired . ' held email(s) expired without sending';
-		} else {
-			$subject = '[Second Shift] ' . $sent . ' email(s) sent with the customer email switch on';
-		}
-		return (bool) wp_mail( $admin->user_email, $subject, self::digest_body( $rows, $expired, $sent ) );
+		return BT_MCP_Morning_Report::send();
 	}
 }

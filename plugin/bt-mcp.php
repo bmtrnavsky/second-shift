@@ -34,7 +34,22 @@ require_once BT_MCP_DIR . 'includes/class-bt-mcp-risk-rules.php';
 require_once BT_MCP_DIR . 'includes/class-bt-mcp-ability-policy.php';
 require_once BT_MCP_DIR . 'includes/class-bt-mcp-mail-file-switches.php';
 require_once BT_MCP_DIR . 'includes/class-bt-mcp-yolo-switches.php';
+require_once BT_MCP_DIR . 'includes/class-bt-mcp-change-lock.php';
+require_once BT_MCP_DIR . 'includes/class-bt-mcp-yolo-night.php';
 require_once BT_MCP_DIR . 'includes/class-bt-mcp-snippet-check.php';
+
+/**
+ * Turning off the backup plugin drops a provider acknowledgment, so turning
+ * it back on cannot silently revive the old choice.
+ *
+ * @param string $plugin Deactivated plugin file.
+ */
+function bt_mcp_yolo_provider_deactivated( $plugin ) {
+	if ( 0 === strpos( (string) $plugin, 'updraftplus/' ) && class_exists( 'BT_MCP_Yolo_Night' ) ) {
+		BT_MCP_Yolo_Night::revoke_provider_ack();
+	}
+}
+add_action( 'deactivated_plugin', 'bt_mcp_yolo_provider_deactivated' );
 require_once BT_MCP_DIR . 'includes/class-bt-mcp-mail-hold.php';
 require_once BT_MCP_DIR . 'includes/class-bt-mcp-lifecycle.php';
 require_once BT_MCP_DIR . 'includes/class-bt-mcp-presets.php';
