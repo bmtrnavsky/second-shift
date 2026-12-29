@@ -388,7 +388,16 @@ class BT_MCP_Site_Check {
 	 * @return bool
 	 */
 	private static function is_home( $key, $page ) {
-		return 'home' === $key || '/' === ( isset( $page['path'] ) ? (string) $page['path'] : '' );
+		if ( 'home' === $key ) {
+			return true;
+		}
+		$path = isset( $page['path'] ) ? (string) $page['path'] : '';
+		if ( '' === $path ) {
+			return false;
+		}
+		$home = (string) wp_parse_url( home_url( '/' ), PHP_URL_PATH );
+		$home = '' === $home ? '/' : $home;
+		return '/' . trim( $path, '/' ) === '/' . trim( $home, '/' );
 	}
 
 	/**

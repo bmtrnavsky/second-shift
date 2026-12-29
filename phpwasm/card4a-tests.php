@@ -628,7 +628,7 @@ function test_crash_recovery() {
 	c4_eq( $active[0], 'bt-mcp/bt-mcp.php', 'a plugin-list save during the change keeps Second Shift first' );
 	BT_MCP_Change_Guard::cancel_change( $ctx );
 	$active = (array) get_option( 'active_plugins' );
-	c4_ok( $active === array( 'akismet/akismet.php', 'bt-mcp/bt-mcp.php', 'hello-dolly/hello.php' ), 'normal plugin order is put back after the change (got ' . json_encode( $active ) . ')' );
+	c4_ok( $active === array( 'akismet/akismet.php', 'hello-dolly/hello.php', 'bt-mcp/bt-mcp.php' ), 'normal plugin order is put back after the change (got ' . json_encode( $active ) . ')' );
 }
 
 function test_unknown_report_top() {
@@ -809,7 +809,7 @@ function test_change_guard_hardening() {
 	c4_offer_plugin( 'hello-dolly/hello.php', '1.8' );
 	$r = bt_mcp_handle_wp_update_plugin( array( 'plugin' => 'hello-dolly/hello.php' ) );
 	unset( $GLOBALS['upgrade_fails'] );
-	c4_code( $r, 'bt_mcp_update_rolled_back', 'upgrader error on an unreachable site rolls back' );
+	c4_code( $r, 'bt_mcp_update_failed', 'upgrader error on an unreachable site returns the update error' );
 	c4_ok( false !== strpos( (string) file_get_contents( c4_plugin_file( 'hello-dolly/hello.php' ) ), 'OLD_VERSION' ), 'partial files are put back after an unreachable upgrader error' );
 	c4_eq( c4_backups(), array(), 'the copy is removed after that rollback' );
 

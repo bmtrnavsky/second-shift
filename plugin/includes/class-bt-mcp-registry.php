@@ -1362,8 +1362,11 @@ public static function search_tools( $args ) {
 			$audit_ref = $attempt_id > 0 ? $attempt_id : 0;
 			$noted_id  = BT_MCP_Queue::available() ? BT_MCP_Queue::note( $name, $handler_args, $smart_park, $mode, $audit_ref, $undo_id ) : false;
 			if ( false === $noted_id ) {
-				// The morning report counts a missing note row from this audit row.
-				BT_MCP_Audit::log( 'bt-mcp/yolo-note', array(), 'error', 'rule=' . ( isset( $smart_park['rule'] ) ? (string) $smart_park['rule'] : '' ) );
+				// The morning report counts a missing note row from this audit
+				// row. An unknown-health call is already listed at the top, so
+				// its missing note must not subtract from unrelated successes.
+				$note_tool = ( is_array( $result ) && isset( $result['health'] ) && 'unknown' === $result['health'] ) ? 'bt-mcp/yolo-note-unknown' : 'bt-mcp/yolo-note';
+				BT_MCP_Audit::log( $note_tool, array(), 'error', 'rule=' . ( isset( $smart_park['rule'] ) ? (string) $smart_park['rule'] : '' ) );
 			}
 		}
 		if ( $undo_id > 0 && is_array( $result ) && ! isset( $result['undo_id'] ) ) {

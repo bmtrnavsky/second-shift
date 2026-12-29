@@ -11010,6 +11010,15 @@ class BT_MCP_Change_Lock {
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared -- SELECT GET_LOCK is a locking call, not a row read; the name is bound by prepare().
 			$got = $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, 0)', $name ) );
 			if ( '1' === (string) $got || 1 === $got ) {
+				// A host that falls back on another connection may hold the
+				// option row while this one can use the named lock.
+				wp_cache_delete( self::OPTION, 'options' );
+				$row = get_option( self::OPTION, null );
+				if ( is_array( $row ) && isset( $row['expires'] ) && (int) $row['expires'] > time() ) {
+					self::$held = 'db';
+					self::release();
+					return self::busy_error();
+				}
 				self::$held = 'db';
 				return true;
 			}
@@ -11530,7 +11539,16 @@ class BT_MCP_Site_Check {
 	 * @return bool
 	 */
 	private static function is_home( $key, $page ) {
-		return 'home' === $key || '/' === ( isset( $page['path'] ) ? (string) $page['path'] : '' );
+		if ( 'home' === $key ) {
+			return true;
+		}
+		$path = isset( $page['path'] ) ? (string) $page['path'] : '';
+		if ( '' === $path ) {
+			return false;
+		}
+		$home = (string) wp_parse_url( home_url( '/' ), PHP_URL_PATH );
+		$home = '' === $home ? '/' : $home;
+		return '/' . trim( $path, '/' ) === '/' . trim( $home, '/' );
 	}
 
 	/**
@@ -11765,6 +11783,11 @@ class BT_MCP_Change_Guard {
 	 * Remove old copy folders that no open change points at.
 	 */
 	private static function sweep_orphans() {
+		if ( function_exists( 'is_multisite' ) && is_multisite() ) {
+			// Copies live in a shared wp-content; another site's open change
+			// marker is not visible from here.
+			return;
+		}
 		$marker = get_option( self::MARKER, false );
 		if ( is_array( $marker ) ) {
 			return;
@@ -11927,6 +11950,26 @@ class BT_MCP_Change_Guard {
 	}
 
 	/**
+	 * Make sure this request still holds the lock AND the open marker is
+	 * still the one it started, before the next step touches state.
+	 *
+	 * @param array $ctx Change context.
+	 * @return true|WP_Error
+	 */
+	private static function ensure_context_lock( $ctx ) {
+		$lock = self::ensure_lock();
+		if ( is_wp_error( $lock ) ) {
+			return $lock;
+		}
+		$marker = self::read_marker();
+		$id     = isset( $ctx['marker']['id'] ) ? (string) $ctx['marker']['id'] : '';
+		if ( ! is_array( $marker ) || '' === $id || ! isset( $marker['id'] ) || (string) $marker['id'] !== $id ) {
+			return new WP_Error( 'bt_mcp_change_lock_lost', 'The open change was finished by another request, so this request stopped.' );
+		}
+		return true;
+	}
+
+	/**
 	 * Refusal when Second Shift could not be moved first in the active
 	 * plugin list, so crash recovery could run too late.
 	 *
@@ -11972,12 +12015,14 @@ class BT_MCP_Change_Guard {
 	 * @param array $ctx           Update context.
 	 * @param bool  $keep_unknown  Keep the marker open when the site could not
 	 *                             be checked, so the caller can roll back.
+	 * @param bool  $finalize     False keeps the marker, copy and lock open so
+	 *                            the caller can restore the old files.
 	 * @return array|WP_Error Health result, or a rolled-back refusal.
 	 */
-	public static function finish_update( $ctx, $keep_unknown = false ) {
+	public static function finish_update( $ctx, $keep_unknown = false, $finalize = true ) {
 		$after = BT_MCP_Site_Check::after( $ctx['before'], $ctx['targets'] );
 		$cmp   = BT_MCP_Site_Check::compare( $ctx['before'], $after );
-		$lock  = self::ensure_lock();
+		$lock  = self::ensure_context_lock( $ctx );
 		if ( is_wp_error( $lock ) ) {
 			self::abandon_context();
 			return self::lost_lock_error();
@@ -11994,9 +12039,12 @@ class BT_MCP_Change_Guard {
 		}
 		if ( 'unknown' === $cmp['state'] ) {
 			$out['health_note'] = 'The site could not be fetched from itself, so the update is active but unverified. Check the site in a browser.';
-			if ( $keep_unknown ) {
+			if ( $keep_unknown || ! $finalize ) {
 				return $out;
 			}
+		}
+		if ( ! $finalize ) {
+			return $out;
 		}
 		$dir = $ctx['marker']['undo']['backup_dir'];
 		if ( 'ok' === $cmp['state'] ) {
@@ -12014,25 +12062,36 @@ class BT_MCP_Change_Guard {
 
 	/**
 	 * Handle an upgrader refusal: the files may have been partly swapped, so
-	 * check the site and roll back if it broke before returning the error.
+	 * check the site, put the old version back and report it.
 	 *
 	 * @param array    $ctx   Update context.
 	 * @param WP_Error $error Original upgrader error.
 	 * @return WP_Error
 	 */
 	public static function failed_update( $ctx, $error ) {
-		$health = self::finish_update( $ctx, true );
+		$health = self::finish_update( $ctx, true, false );
 		if ( is_wp_error( $health ) ) {
 			return $health;
 		}
-		if ( is_array( $health ) && isset( $health['health'] ) && 'unknown' === $health['health'] ) {
-			// The updater failed and the site could not be checked, so the
-			// files may be half swapped: put the old version back.
-			$cmp = array(
-				'failed' => array( 'update' => 'the updater reported an error and the site could not be checked from itself' ),
-			);
+		$lock = self::ensure_context_lock( $ctx );
+		if ( is_wp_error( $lock ) ) {
+			self::abandon_context();
+			return self::lost_lock_error();
+		}
+		$cmp      = array( 'failed' => array( 'update' => $error->get_error_message() ) );
+		$restored = self::restore_recorded( $ctx['marker'] );
+		if ( is_wp_error( $restored ) ) {
+			self::abandon_context();
+			return self::rolled_back_error( $ctx, $cmp['failed'], $restored, false, false );
+		}
+		// The files are already back; roll_back_update must not restore again.
+		$ctx['marker']['restoring'] = true;
+		$recheck = BT_MCP_Site_Check::after( $ctx['before'], $ctx['targets'] );
+		$rc      = BT_MCP_Site_Check::compare( $ctx['before'], $recheck );
+		if ( 'failed' === $rc['state'] ) {
 			return self::roll_back_update( $ctx, $cmp );
 		}
+		self::clear_context( $ctx );
 		return $error;
 	}
 
@@ -12044,7 +12103,7 @@ class BT_MCP_Change_Guard {
 	 * @return WP_Error
 	 */
 	private static function roll_back_update( $ctx, $cmp ) {
-		$lock = self::ensure_lock();
+		$lock = self::ensure_context_lock( $ctx );
 		if ( is_wp_error( $lock ) ) {
 			self::abandon_context();
 			return self::lost_lock_error();
@@ -12056,9 +12115,25 @@ class BT_MCP_Change_Guard {
 			$recheck = BT_MCP_Site_Check::after( $ctx['before'], $ctx['targets'] );
 			$rc      = BT_MCP_Site_Check::compare( $ctx['before'], $recheck );
 			$still   = 'failed' === $rc['state'];
-			if ( $still && 'plugin' === $ctx['kind'] ) {
-				deactivate_plugins( array( $ctx['target'] ), true );
-				$off     = ! is_plugin_active( $ctx['target'] );
+			if ( $still && 'plugin' === $ctx['kind'] && current_user_can( 'activate_plugin', $ctx['target'] ) ) {
+				$lock = self::ensure_context_lock( $ctx );
+				if ( is_wp_error( $lock ) ) {
+					self::abandon_context();
+					return self::lost_lock_error();
+				}
+				deactivate_plugins( array( $ctx['target'] ) );
+				$off = ! is_plugin_active( $ctx['target'] );
+				if ( $off ) {
+					// Keep the marker's saved list in step so recovery never
+					// switches the broken plugin back on.
+					$active = array_values( array_diff( (array) get_option( 'active_plugins', array() ), array( $ctx['target'] ) ) );
+					$marker = self::read_marker();
+					if ( is_array( $marker ) ) {
+						$marker['before_active_plugins'] = $active;
+						update_option( self::MARKER, $marker, false );
+					}
+					$ctx['marker']['before_active_plugins'] = $active;
+				}
 				$recheck = BT_MCP_Site_Check::after( $ctx['before'], $ctx['targets'] );
 				$rc      = BT_MCP_Site_Check::compare( $ctx['before'], $recheck );
 				$still   = 'failed' === $rc['state'];
@@ -12067,7 +12142,7 @@ class BT_MCP_Change_Guard {
 			self::abandon_context();
 			return self::rolled_back_error( $ctx, $cmp['failed'], $restored, $off, false );
 		}
-		$lock = self::ensure_lock();
+		$lock = self::ensure_context_lock( $ctx );
 		if ( is_wp_error( $lock ) ) {
 			self::abandon_context();
 			return self::lost_lock_error();
@@ -12136,9 +12211,10 @@ class BT_MCP_Change_Guard {
 	 * @param array $ctx Change context.
 	 */
 	private static function clear_context( $ctx ) {
-		delete_option( self::MARKER );
+		$before = isset( $ctx['marker']['before_active_plugins'] ) && is_array( $ctx['marker']['before_active_plugins'] ) ? $ctx['marker']['before_active_plugins'] : null;
 		self::$current_id = '';
-		self::stop_open_change();
+		self::stop_open_change( $before );
+		delete_option( self::MARKER );
 		BT_MCP_Change_Lock::release();
 	}
 
@@ -12195,8 +12271,15 @@ class BT_MCP_Change_Guard {
 			return new WP_Error( 'bt_mcp_rollback_failed', 'The updated files could not be removed.' );
 		}
 		if ( ! @rename( $copy, $source ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- fallback copy below.
-			if ( ! self::copy_path( $copy, $source ) ) {
-				return new WP_Error( 'bt_mcp_rollback_failed', 'The old files could not be moved back.' );
+			// Different filesystems: copy next to the target first, so an
+			// interrupted copy never leaves a partial installed plugin.
+			$tmp = $source . '.bt-mcp-restore';
+			self::remove_path( $tmp );
+			if ( ! self::copy_path( $copy, $tmp ) ) {
+				return new WP_Error( 'bt_mcp_rollback_failed', 'The old files could not be copied back.' );
+			}
+			if ( ! @rename( $tmp, $source ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- checked below.
+				return new WP_Error( 'bt_mcp_rollback_failed', 'The old files could not be moved back into place.' );
 			}
 		}
 		self::remove_path( $dir );
@@ -12220,17 +12303,29 @@ class BT_MCP_Change_Guard {
 	 * Put back active plugins and the active theme from a marker.
 	 *
 	 * @param array $marker Marker.
+	 * @return bool Whether every saved option reads back as saved.
 	 */
 	private static function restore_state( $marker ) {
 		if ( isset( $marker['before_active_plugins'] ) && is_array( $marker['before_active_plugins'] ) ) {
-			update_option( 'active_plugins', array_values( $marker['before_active_plugins'] ) );
+			$want = array_values( $marker['before_active_plugins'] );
+			update_option( 'active_plugins', $want );
+			if ( array_values( (array) get_option( 'active_plugins', array() ) ) !== $want ) {
+				return false;
+			}
 		}
 		if ( ! empty( $marker['before_stylesheet'] ) ) {
 			update_option( 'stylesheet', (string) $marker['before_stylesheet'] );
+			if ( (string) get_option( 'stylesheet', '' ) !== (string) $marker['before_stylesheet'] ) {
+				return false;
+			}
 		}
 		if ( ! empty( $marker['before_template'] ) ) {
 			update_option( 'template', (string) $marker['before_template'] );
+			if ( (string) get_option( 'template', '' ) !== (string) $marker['before_template'] ) {
+				return false;
+			}
 		}
+		return true;
 	}
 
 	/**
@@ -12242,6 +12337,9 @@ class BT_MCP_Change_Guard {
 	 */
 	public static function force_plugin_first( $value ) {
 		if ( ! is_array( $value ) || ! defined( 'BT_MCP_FILE' ) ) {
+			return $value;
+		}
+		if ( false === get_option( self::MARKER, false ) ) {
 			return $value;
 		}
 		$ours = function_exists( 'plugin_basename' ) ? plugin_basename( BT_MCP_FILE ) : 'bt-mcp/bt-mcp.php';
@@ -12268,15 +12366,25 @@ class BT_MCP_Change_Guard {
 
 	/**
 	 * Stop the plugin-order filter and put normal order back.
+	 *
+	 * @param array|null $before Saved active plugin list from the marker.
+	 * @return bool Whether the saved order was written.
 	 */
-	private static function stop_open_change() {
+	private static function stop_open_change( $before = null ) {
 		remove_filter( 'pre_update_option_active_plugins', array( __CLASS__, 'force_plugin_first' ) );
-		if ( self::$order_touched ) {
-			$active = array_values( (array) get_option( 'active_plugins', array() ) );
-			sort( $active );
-			update_option( 'active_plugins', $active );
-			self::$order_touched = false;
+		if ( ! self::$order_touched ) {
+			return true;
 		}
+		$active = is_array( $before ) ? array_values( $before ) : array_values( (array) get_option( 'active_plugins', array() ) );
+		if ( ! is_array( $before ) ) {
+			sort( $active );
+		}
+		self::$order_touched = false;
+		if ( array_values( (array) get_option( 'active_plugins', array() ) ) === $active ) {
+			return true;
+		}
+		update_option( 'active_plugins', $active );
+		return array_values( (array) get_option( 'active_plugins', array() ) ) === $active;
 	}
 
 	/**
@@ -12326,9 +12434,13 @@ class BT_MCP_Change_Guard {
 				return;
 			}
 		}
-		self::restore_state( $marker );
+		if ( ! self::restore_state( $marker ) ) {
+			self::abandon_context();
+			return;
+		}
+		$before = isset( $marker['before_active_plugins'] ) && is_array( $marker['before_active_plugins'] ) ? $marker['before_active_plugins'] : null;
+		self::stop_open_change( $before );
 		delete_option( self::MARKER );
-		self::stop_open_change();
 		BT_MCP_Change_Lock::release();
 	}
 
@@ -12369,7 +12481,12 @@ class BT_MCP_Change_Guard {
 			if ( ! empty( $undo['backup_dir'] ) ) {
 				self::remove_path( (string) $undo['backup_dir'] );
 			}
-			self::restore_state( $marker );
+			if ( ! self::restore_state( $marker ) ) {
+				BT_MCP_Change_Lock::release();
+				return false;
+			}
+			$before = isset( $marker['before_active_plugins'] ) && is_array( $marker['before_active_plugins'] ) ? $marker['before_active_plugins'] : null;
+			self::stop_open_change( $before );
 			delete_option( self::MARKER );
 			BT_MCP_Change_Lock::release();
 			return true;
@@ -12383,15 +12500,23 @@ class BT_MCP_Change_Guard {
 				BT_MCP_Change_Lock::release();
 				return false;
 			}
-			self::restore_state( $marker );
+			if ( ! self::restore_state( $marker ) ) {
+				BT_MCP_Change_Lock::release();
+				return false;
+			}
 		}
 		if ( ! empty( $marker['needs_second'] ) ) {
 			$marker['first_done'] = true;
-			update_option( self::MARKER, $marker, false );
+			if ( false === update_option( self::MARKER, $marker, false ) ) {
+				BT_MCP_Change_Lock::release();
+				return false;
+			}
 			add_filter( 'pre_update_option_active_plugins', array( __CLASS__, 'force_plugin_first' ) );
 			self::move_plugin_first();
 			return true;
 		}
+		$before = isset( $marker['before_active_plugins'] ) && is_array( $marker['before_active_plugins'] ) ? $marker['before_active_plugins'] : null;
+		self::stop_open_change( $before );
 		delete_option( self::MARKER );
 		BT_MCP_Change_Lock::release();
 		return true;
@@ -12406,10 +12531,11 @@ class BT_MCP_Change_Guard {
 		if ( ! is_array( $marker ) || empty( $marker['id'] ) ) {
 			return;
 		}
+		$marker_id = (string) $marker['id'];
 		if ( empty( $marker['first_done'] ) && empty( $marker['committed'] ) ) {
 			self::early_recovery();
 			$marker = self::read_marker();
-			if ( ! is_array( $marker ) || ( empty( $marker['first_done'] ) && empty( $marker['committed'] ) ) ) {
+			if ( ! is_array( $marker ) || (string) $marker['id'] !== $marker_id || ( empty( $marker['first_done'] ) && empty( $marker['committed'] ) ) ) {
 				return;
 			}
 		}
@@ -12419,7 +12545,7 @@ class BT_MCP_Change_Guard {
 				return;
 			}
 			$marker = self::read_marker();
-			if ( ! is_array( $marker ) || empty( $marker['id'] ) ) {
+			if ( ! is_array( $marker ) || empty( $marker['id'] ) || (string) $marker['id'] !== $marker_id ) {
 				BT_MCP_Change_Lock::release();
 				return;
 			}
@@ -12429,7 +12555,12 @@ class BT_MCP_Change_Guard {
 			if ( ! empty( $undo['backup_dir'] ) ) {
 				self::remove_path( (string) $undo['backup_dir'] );
 			}
-			self::restore_state( $marker );
+			if ( ! self::restore_state( $marker ) ) {
+				BT_MCP_Change_Lock::release();
+				return;
+			}
+			$before = isset( $marker['before_active_plugins'] ) && is_array( $marker['before_active_plugins'] ) ? $marker['before_active_plugins'] : null;
+			self::stop_open_change( $before );
 			delete_option( self::MARKER );
 			BT_MCP_Change_Lock::release();
 			return;
@@ -12439,8 +12570,12 @@ class BT_MCP_Change_Guard {
 			BT_MCP_Change_Lock::release();
 			return;
 		}
-		remove_filter( 'pre_update_option_active_plugins', array( __CLASS__, 'force_plugin_first' ) );
-		self::restore_state( $marker );
+		if ( ! self::restore_state( $marker ) ) {
+			BT_MCP_Change_Lock::release();
+			return;
+		}
+		$before = isset( $marker['before_active_plugins'] ) && is_array( $marker['before_active_plugins'] ) ? $marker['before_active_plugins'] : null;
+		self::stop_open_change( $before );
 		do_action( 'bt_mcp_finish_open_change', $marker );
 		delete_option( self::MARKER );
 		BT_MCP_Change_Lock::release();
@@ -19611,8 +19746,11 @@ public static function search_tools( $args ) {
 			$audit_ref = $attempt_id > 0 ? $attempt_id : 0;
 			$noted_id  = BT_MCP_Queue::available() ? BT_MCP_Queue::note( $name, $handler_args, $smart_park, $mode, $audit_ref, $undo_id ) : false;
 			if ( false === $noted_id ) {
-				// The morning report counts a missing note row from this audit row.
-				BT_MCP_Audit::log( 'bt-mcp/yolo-note', array(), 'error', 'rule=' . ( isset( $smart_park['rule'] ) ? (string) $smart_park['rule'] : '' ) );
+				// The morning report counts a missing note row from this audit
+				// row. An unknown-health call is already listed at the top, so
+				// its missing note must not subtract from unrelated successes.
+				$note_tool = ( is_array( $result ) && isset( $result['health'] ) && 'unknown' === $result['health'] ) ? 'bt-mcp/yolo-note-unknown' : 'bt-mcp/yolo-note';
+				BT_MCP_Audit::log( $note_tool, array(), 'error', 'rule=' . ( isset( $smart_park['rule'] ) ? (string) $smart_park['rule'] : '' ) );
 			}
 		}
 		if ( $undo_id > 0 && is_array( $result ) && ! isset( $result['undo_id'] ) ) {

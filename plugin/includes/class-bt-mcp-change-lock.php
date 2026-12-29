@@ -77,6 +77,15 @@ class BT_MCP_Change_Lock {
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared -- SELECT GET_LOCK is a locking call, not a row read; the name is bound by prepare().
 			$got = $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, 0)', $name ) );
 			if ( '1' === (string) $got || 1 === $got ) {
+				// A host that falls back on another connection may hold the
+				// option row while this one can use the named lock.
+				wp_cache_delete( self::OPTION, 'options' );
+				$row = get_option( self::OPTION, null );
+				if ( is_array( $row ) && isset( $row['expires'] ) && (int) $row['expires'] > time() ) {
+					self::$held = 'db';
+					self::release();
+					return self::busy_error();
+				}
 				self::$held = 'db';
 				return true;
 			}

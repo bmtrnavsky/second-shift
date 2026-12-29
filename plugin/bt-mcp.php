@@ -27,6 +27,7 @@ require_once BT_MCP_DIR . 'includes/class-bt-mcp-change-lock.php';
 require_once BT_MCP_DIR . 'includes/class-bt-mcp-site-check.php';
 require_once BT_MCP_DIR . 'includes/class-bt-mcp-change-guard.php';
 BT_MCP_Change_Guard::early_recovery();
+add_filter( 'pre_update_option_active_plugins', array( 'BT_MCP_Change_Guard', 'force_plugin_first' ) );
 
 require_once BT_MCP_DIR . 'includes/bt-mcp-tool-catalog.php';
 require_once BT_MCP_DIR . 'includes/bt-mcp-text.php';
