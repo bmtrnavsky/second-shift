@@ -1047,7 +1047,11 @@ class BT_MCP_Change_Guard {
 			}
 			add_filter( 'pre_update_option_active_plugins', array( __CLASS__, 'force_plugin_first' ) );
 			self::move_plugin_first();
+			self::reload_after_recovery( $membership_changed );
 			return true;
+		}
+		if ( 'change' === ( isset( $marker['type'] ) ? $marker['type'] : '' ) ) {
+			self::finish_recovery_outcome( $marker );
 		}
 		$before = isset( $marker['before_active_plugins'] ) && is_array( $marker['before_active_plugins'] ) ? $marker['before_active_plugins'] : null;
 		self::stop_open_change( $before );
@@ -1109,17 +1113,8 @@ class BT_MCP_Change_Guard {
 			BT_MCP_Change_Lock::release();
 			return;
 		}
-		if ( 'change' === ( isset( $marker['type'] ) ? $marker['type'] : '' ) ) {
-			$still = self::recovery_outcome();
-			$undo  = isset( $marker['undo'] ) && is_array( $marker['undo'] ) ? $marker['undo'] : array();
-			if ( $still && ! empty( $undo['reactivate_if_still'] ) && ! empty( $undo['plugin'] ) ) {
-				self::undo_plugin_on( array( 'plugin' => (string) $undo['plugin'] ) );
-			}
-			$tool = isset( $marker['tool'] ) ? (string) $marker['tool'] : '';
-			if ( '' !== $tool && class_exists( 'BT_MCP_Audit' ) ) {
-				$target = isset( $marker['target'] ) ? (string) $marker['target'] : '';
-				BT_MCP_Audit::log( $tool, array( 'id' => $target ), 'error', 'bt_mcp_change_reverted recovery' . ( $still ? ' still_broken=1' : '' ) );
-			}
+		if ( in_array( isset( $marker['type'] ) ? $marker['type'] : '', array( 'change', 'snippet' ), true ) ) {
+			self::finish_recovery_outcome( $marker );
 		}
 		$before = isset( $marker['before_active_plugins'] ) && is_array( $marker['before_active_plugins'] ) ? $marker['before_active_plugins'] : null;
 		self::stop_open_change( $before );
@@ -1129,15 +1124,40 @@ class BT_MCP_Change_Guard {
 	}
 
 	/**
-	 * Whether the home page still fails after an interrupted change was undone.
+	 * Recheck the site after recovery, reactivate an owner plugin when the
+	 * site still fails, and record the outcome for the morning email.
+	 *
+	 * @param array $marker Marker.
+	 */
+	private static function finish_recovery_outcome( $marker ) {
+		$still = self::recovery_outcome();
+		$undo  = isset( $marker['undo'] ) && is_array( $marker['undo'] ) ? $marker['undo'] : array();
+		if ( $still && ! empty( $undo['reactivate_if_still'] ) && ! empty( $undo['plugin'] ) ) {
+			self::undo_plugin_on( array( 'plugin' => (string) $undo['plugin'] ) );
+		}
+		$tool = isset( $marker['tool'] ) ? (string) $marker['tool'] : '';
+		if ( '' === $tool ) {
+			return;
+		}
+		if ( ! class_exists( 'BT_MCP_Audit' ) && defined( 'BT_MCP_DIR' ) && file_exists( BT_MCP_DIR . 'includes/class-bt-mcp-audit.php' ) ) {
+			require_once BT_MCP_DIR . 'includes/class-bt-mcp-audit.php';
+		}
+		if ( class_exists( 'BT_MCP_Audit' ) ) {
+			$target = isset( $marker['target'] ) ? (string) $marker['target'] : '';
+			BT_MCP_Audit::log( $tool, array( 'id' => $target ), 'error', 'bt_mcp_change_reverted recovery' . ( $still ? ' still_broken=1' : '' ) );
+		}
+	}
+
+	/**
+	 * Whether any checked page still fails after an interrupted change was undone.
 	 *
 	 * @return bool
 	 */
 	private static function recovery_outcome() {
-		if ( ! class_exists( 'BT_MCP_Site_Check' ) || ! function_exists( 'home_url' ) ) {
+		if ( ! class_exists( 'BT_MCP_Site_Check' ) || ! function_exists( 'wp_remote_get' ) || ! function_exists( 'home_url' ) ) {
 			return false;
 		}
-		$snap = BT_MCP_Site_Check::snapshot( array( 'home' => home_url( '/' ) ) );
+		$snap = BT_MCP_Site_Check::snapshot( BT_MCP_Site_Check::targets() );
 		return BT_MCP_Site_Check::is_broken( $snap );
 	}
 
@@ -1197,10 +1217,17 @@ class BT_MCP_Change_Guard {
 	public static function options_recipe( $names, $flush = false ) {
 		$entries  = array();
 		$missing  = new stdClass();
+		if ( function_exists( 'wp_cache_delete' ) ) {
+			// Read fresh values under the lock, not this request's cached copy.
+			wp_cache_delete( 'alloptions', 'options' );
+		}
 		foreach ( (array) $names as $name ) {
 			$name = (string) $name;
 			if ( '' === $name ) {
 				continue;
+			}
+			if ( function_exists( 'wp_cache_delete' ) ) {
+				wp_cache_delete( $name, 'options' );
 			}
 			$raw    = get_option( $name, $missing );
 			$exists = $raw !== $missing;

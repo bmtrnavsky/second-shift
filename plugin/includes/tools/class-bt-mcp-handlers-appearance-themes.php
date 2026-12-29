@@ -736,6 +736,14 @@ function bt_mcp_themes_activate_installed( $slug, $out ) {
 			}
 			return new WP_Error( $on->get_error_code(), $on->get_error_message() . $suffix, $data );
 		}
+		if ( 'bt_mcp_change_marker_failed' === $on->get_error_code() ) {
+			// Let the registry park this under L1 instead of hiding it in the install result.
+			$data = $on->get_error_data();
+			$data = is_array( $data ) ? $data : array();
+			$data['installed'] = true;
+			$data['theme']     = $slug;
+			return new WP_Error( $on->get_error_code(), $on->get_error_message() . ' The theme files were installed, but switching to the theme could not be checked.', $data );
+		}
 		$out['activation_error'] = $on->get_error_code() . ': ' . bt_mcp_plugins_safe_text( $on->get_error_message() );
 	} else {
 		$out['previous'] = $on['previous'];

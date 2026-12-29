@@ -39,9 +39,9 @@ that started it dies.
   reloaded once so WordPress loads the corrected plugin list. WP-CLI requests
   and non-GET requests skip the reload; the change is saved and the next request
   loads cleanly.
-- After cleanup, the home page is checked once more. The audit row says whether
-  the site recovered or still fails, so the morning email puts a still-broken
-  site at the top.
+- After cleanup, the checked pages are fetched once more. The audit row says
+  whether the site recovered or still fails, so the morning email puts a
+  still-broken site at the top.
 - A snippet that breaks the site is switched off again, then the site is
   checked once more. The result says plainly if the site still fails.
 

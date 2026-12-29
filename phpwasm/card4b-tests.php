@@ -156,6 +156,7 @@ function c4b_reset() {
 
 	$GLOBALS['c4b_site_down']     = false;
 	$GLOBALS['c4b_site_unknown']  = false;
+	$GLOBALS['c4b_break_login']   = false;
 	$GLOBALS['c4b_theme_requires'] = '';
 	$GLOBALS['c4b_template_post'] = 0;
 	$GLOBALS['c4b_template_marker'] = 'BREAKS_SITE';
@@ -180,6 +181,9 @@ function c4b_site_handler( $url, $args = array() ) {
 	}
 	$path = (string) parse_url( $url, PHP_URL_PATH );
 	$path = '' === $path ? '/' : $path;
+	if ( ! empty( $GLOBALS['c4b_break_login'] ) && false !== strpos( $path, 'wp-login.php' ) ) {
+		return array( 'response' => array( 'code' => 500 ), 'body' => 'broken login' );
+	}
 	$active = function_exists( 'is_plugin_active' ) ? (array) $GLOBALS['active_plugins'] : array();
 	foreach ( $active as $plugin ) {
 		$file = c4b_plugin_file( $plugin );
@@ -324,6 +328,24 @@ function test_plugin_activate_guard() {
 	c4b_ok( ! is_plugin_active( 'aaa-bad/aaa-bad.php' ), 'bad plugin is off on the next request' );
 	c4b_eq( get_option( 'bt_mcp_open_change', false ), false, 'crash recovery clears the marker' );
 	c4b_eq( BT_MCP_Change_Lock::held(), false, 'crash recovery releases the lock' );
+	$last = end( $GLOBALS['audit_rows'] );
+	c4b_ok( is_array( $last ) && false !== strpos( (string) $last['detail'], 'bt_mcp_change_reverted recovery' ), 'early recovery records its outcome' );
+
+	// Early recovery notices another checked page still failing.
+	c4b_reset();
+	$GLOBALS['active_plugins'] = array( 'akismet/akismet.php', 'bt-mcp/bt-mcp.php' );
+	add_filter( 'bt_mcp_test_change_failure', $kill, 10, 2 );
+	try {
+		bt_mcp_handle_wp_activate_plugin( array( 'plugin' => 'hello-dolly/hello.php' ) );
+	} catch ( RuntimeException $e ) {
+		// Expected kill.
+	}
+	remove_filter( 'bt_mcp_test_change_failure', $kill, 10 );
+	$GLOBALS['c4b_break_login'] = true;
+	BT_MCP_Change_Guard::early_recovery();
+	$GLOBALS['c4b_break_login'] = false;
+	$last = end( $GLOBALS['audit_rows'] );
+	c4b_ok( is_array( $last ) && false !== strpos( (string) $last['detail'], 'still_broken=1' ), 'recovery flags a still-broken checked page' );
 }
 
 function test_plugin_deactivate_guard() {
