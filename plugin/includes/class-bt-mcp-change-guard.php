@@ -1427,6 +1427,38 @@ class BT_MCP_Change_Guard {
 	}
 
 	/**
+	 * Undo recipe applied by the owner's one-click undo, then check the
+	 * site. Unlike a change made by the agent, this is allowed on an
+	 * already broken site: putting a bad change back is a repair.
+	 *
+	 * @param array         $recipe Undo recipe.
+	 * @param callable|null $verify Optional stale check run while the lock is held.
+	 * @return array{ok:bool,done:array,reason:string,site:string,error?:WP_Error}
+	 */
+	public static function undo_now( $recipe, $verify = null ) {
+		$lock = BT_MCP_Change_Lock::acquire();
+		if ( is_wp_error( $lock ) ) {
+			return array( 'ok' => false, 'done' => array(), 'reason' => $lock->get_error_message(), 'site' => 'unknown' );
+		}
+		if ( is_callable( $verify ) ) {
+			$check = call_user_func( $verify );
+			if ( is_wp_error( $check ) ) {
+				BT_MCP_Change_Lock::release();
+				return array( 'ok' => false, 'done' => array(), 'reason' => '', 'site' => 'unknown', 'error' => $check );
+			}
+		}
+		$targets = BT_MCP_Site_Check::targets();
+		$before  = BT_MCP_Site_Check::snapshot( $targets );
+		$result  = self::apply_undo( array( 'undo' => (array) $recipe ) );
+		$after   = BT_MCP_Site_Check::after( $before, $targets );
+		$cmp     = BT_MCP_Site_Check::compare( $before, $after );
+		BT_MCP_Change_Lock::release();
+		$result['reactivate'] = '';
+		$result['site']       = $cmp['state'];
+		return $result;
+	}
+
+	/**
 	 * Apply a marker's undo recipe.
 	 *
 	 * @param array $marker Marker.
@@ -1452,6 +1484,10 @@ class BT_MCP_Change_Guard {
 				return self::undo_global_styles( $undo );
 			case 'wpcode_off':
 				return self::undo_wpcode( $undo );
+			case 'snippet_off':
+				return self::undo_snippet( $undo, false );
+			case 'snippet_on':
+				return self::undo_snippet( $undo, true );
 			case 'none':
 				return array(
 					'ok'         => true,
@@ -1610,7 +1646,11 @@ class BT_MCP_Change_Guard {
 				$value = isset( $entry['value'] ) ? $entry['value'] : null;
 				update_option( $name, $value );
 				$back = get_option( $name, $missing );
-				if ( maybe_serialize( $back ) !== maybe_serialize( $value ) ) {
+				$same = maybe_serialize( $back ) === maybe_serialize( $value );
+				if ( ! $same && is_scalar( $back ) && is_scalar( $value ) ) {
+					$same = (string) $back === (string) $value;
+				}
+				if ( ! $same ) {
 					return false;
 				}
 			} else {
@@ -1794,6 +1834,42 @@ class BT_MCP_Change_Guard {
 				'checks'      => isset( $after['pages'] ) ? $after['pages'] : array(),
 			)
 		);
+	}
+
+	/**
+	 * Undo a snippet's active state through Code Snippets.
+	 *
+	 * @param array $undo Undo recipe with the snippet id.
+	 * @param bool  $on   True to switch it on, false to switch it off.
+	 * @return array Result.
+	 */
+	private static function undo_snippet( $undo, $on ) {
+		$id     = isset( $undo['id'] ) ? (int) $undo['id'] : 0;
+		$result = array( 'ok' => false, 'done' => array(), 'reason' => 'the snippet id is missing', 'reactivate' => '' );
+		if ( $id <= 0 ) {
+			return $result;
+		}
+		if ( ! class_exists( 'BT_MCP_Snippets_Adapter' ) && defined( 'BT_MCP_DIR' ) && file_exists( BT_MCP_DIR . 'includes/tools/class-bt-mcp-handlers-snippets.php' ) ) {
+			require_once BT_MCP_DIR . 'includes/tools/class-bt-mcp-handlers-snippets.php';
+		}
+		if ( ! class_exists( 'BT_MCP_Snippets_Adapter' ) ) {
+			$result['reason'] = 'the Code Snippets tools are not available';
+			return $result;
+		}
+		$out = $on ? BT_MCP_Snippets_Adapter::activate( $id ) : BT_MCP_Snippets_Adapter::deactivate( $id );
+		if ( true !== $out ) {
+			$result['reason'] = is_string( $out ) ? $out : 'Code Snippets did not change the snippet';
+			return $result;
+		}
+		$fresh = BT_MCP_Snippets_Adapter::fresh( $id );
+		$ok    = $fresh && ( ! empty( $fresh->active ) === (bool) $on );
+		$result['ok'] = (bool) $ok;
+		if ( $ok ) {
+			$result['done'][] = ( $on ? 'switched on' : 'switched off' ) . ' snippet ' . $id;
+		} else {
+			$result['reason'] = 'the snippet did not read back in the new state';
+		}
+		return $result;
 	}
 
 	/**

@@ -734,7 +734,8 @@ function test_switches_settings() {
 	$snap = isset( $GLOBALS['plugin_sources']['includes/tools/class-bt-mcp-handlers-snapshots-write.php'] ) ? $GLOBALS['plugin_sources']['includes/tools/class-bt-mcp-handlers-snapshots-write.php'] : '';
 	ok( false !== strpos( $snap, "'bt_mcp_extra_switches'" ), 'snapshot kept options include extra switches' );
 	$admin = isset( $GLOBALS['plugin_sources']['includes/admin/class-bt-mcp-admin.php'] ) ? $GLOBALS['plugin_sources']['includes/admin/class-bt-mcp-admin.php'] : '';
-	ok( false !== strpos( $admin, 'replaced WordPress' ), 'settings screen warns when wp_mail is replaced' );
+	$screen = isset( $GLOBALS['plugin_sources']['includes/admin/class-bt-mcp-admin-screen.php'] ) ? $GLOBALS['plugin_sources']['includes/admin/class-bt-mcp-admin-screen.php'] : '';
+	ok( false !== strpos( $screen, 'replaced WordPress' ), 'settings screen warns when wp_mail is replaced' );
 	$unin = isset( $GLOBALS['plugin_sources']['uninstall.php'] ) ? $GLOBALS['plugin_sources']['uninstall.php'] : '';
 	ok( false !== strpos( $unin, 'BT_MCP_Lifecycle::uninstall' ) || false !== strpos( $unin, 'uninstall' ), 'uninstall uses lifecycle list' );
 
@@ -799,9 +800,10 @@ function test_yolo_switches() {
 	$snap  = isset( $GLOBALS['plugin_sources']['includes/tools/class-bt-mcp-handlers-snapshots-write.php'] ) ? $GLOBALS['plugin_sources']['includes/tools/class-bt-mcp-handlers-snapshots-write.php'] : '';
 	ok( false !== strpos( $snap, "'bt_mcp_yolo_switches'" ), 'snapshot kept options include yolo switches' );
 	$admin = isset( $GLOBALS['plugin_sources']['includes/admin/class-bt-mcp-admin.php'] ) ? $GLOBALS['plugin_sources']['includes/admin/class-bt-mcp-admin.php'] : '';
+	$screen = isset( $GLOBALS['plugin_sources']['includes/admin/class-bt-mcp-admin-screen.php'] ) ? $GLOBALS['plugin_sources']['includes/admin/class-bt-mcp-admin-screen.php'] : '';
 	ok( false !== strpos( $admin, "check_admin_referer( 'bt_mcp_save_yolo_switches' )" ), 'settings save checks nonce' );
-	ok( false !== strpos( $admin, "wp_nonce_field( 'bt_mcp_save_yolo_switches' )" ), 'settings form carries nonce' );
-	ok( false !== strpos( $admin, 'Locked, always asks' ), 'settings screen shows the stop list locked' );
+	ok( false !== strpos( $screen, "wp_nonce_field( 'bt_mcp_save_yolo_switches' )" ), 'settings form carries nonce' );
+	ok( false !== strpos( $screen, 'Always asks you' ), 'settings screen shows the stop list locked' );
 	$writers = array();
 	foreach ( (array) $GLOBALS['plugin_sources'] as $rel => $src ) {
 		if ( false !== strpos( $src, 'update_option( BT_MCP_Yolo_Switches::OPTION' ) ) {

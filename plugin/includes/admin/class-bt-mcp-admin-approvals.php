@@ -19,17 +19,31 @@ class BT_MCP_Admin_Approvals {
 	const ACTION = 'bt_mcp_queue_decide';
 
 	public static function init() {
-		add_action( 'admin_menu', array( __CLASS__, 'menu' ) );
+		add_action( 'admin_init', array( __CLASS__, 'redirect_old' ) );
 		add_action( 'admin_post_' . self::ACTION, array( __CLASS__, 'handle_post' ) );
 	}
 
 	/**
-	 * Menu entry with the pending-count badge.
+	 * The old approvals address lands on the Approvals tab, because it is
+	 * in emails already sent.
 	 */
-	public static function menu() {
-		$count = BT_MCP_Queue::pending_count();
-		$badge = $count > 0 ? ' <span class="awaiting-mod">' . (int) $count . '</span>' : '';
-		add_options_page( 'Second Shift Approvals', 'Second Shift Approvals' . $badge, 'manage_options', self::SLUG, array( __CLASS__, 'page' ) );
+	public static function redirect_old() {
+		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- reading the page address only.
+		$page = isset( $_GET['page'] ) ? sanitize_key( wp_unslash( $_GET['page'] ) ) : '';
+		if ( self::SLUG !== $page ) {
+			return;
+		}
+		wp_safe_redirect( self::redirect_target() );
+		exit;
+	}
+
+	/**
+	 * Address the old approvals page lands on.
+	 *
+	 * @return string
+	 */
+	public static function redirect_target() {
+		return add_query_arg( array( 'page' => 'bt-mcp', 'tab' => 'approvals' ), admin_url( 'options-general.php' ) );
 	}
 
 	const MASK = '••••';
@@ -211,7 +225,7 @@ class BT_MCP_Admin_Approvals {
 			set_transient( 'bt_mcp_issued_token_' . (int) get_current_user_id(), array( 'approval_id' => $id ) + $result, 5 * MINUTE_IN_SECONDS );
 			$msg = 'token_issued';
 		}
-		wp_safe_redirect( add_query_arg( array( 'page' => self::SLUG, 'bt_mcp_msg' => rawurlencode( $msg ) ), admin_url( 'options-general.php' ) ) );
+		wp_safe_redirect( add_query_arg( array( 'page' => 'bt-mcp', 'tab' => 'approvals', 'bt_mcp_msg' => rawurlencode( $msg ) ), admin_url( 'options-general.php' ) ) );
 		exit;
 	}
 
@@ -264,85 +278,4 @@ class BT_MCP_Admin_Approvals {
 		<?php
 	}
 
-	/**
-	 * The screen.
-	 */
-	public static function page() {
-		if ( ! current_user_can( 'manage_options' ) ) {
-			return;
-		}
-		$can  = BT_MCP_Queue::can_decide();
-		$rows = BT_MCP_Queue::pending();
-		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- display only.
-		$msg    = isset( $_GET['bt_mcp_msg'] ) ? sanitize_key( wp_unslash( $_GET['bt_mcp_msg'] ) ) : '';
-		$issued = get_transient( 'bt_mcp_issued_token_' . (int) get_current_user_id() );
-		if ( false !== $issued ) {
-			delete_transient( 'bt_mcp_issued_token_' . (int) get_current_user_id() );
-		}
-		$decision_error = get_transient( 'bt_mcp_decision_error_' . (int) get_current_user_id() );
-		if ( false !== $decision_error ) {
-			delete_transient( 'bt_mcp_decision_error_' . (int) get_current_user_id() );
-		}
-		?>
-		<div class="wrap">
-			<h1>Second Shift: Approvals</h1>
-			<p>Mode: <strong><?php echo esc_html( BT_MCP_Capabilities::mode() ); ?></strong>. Parked calls expire after <?php echo esc_html( (string) BT_MCP_Queue::expiry_hours() ); ?> hours. Approving re-runs the original call as the original user with every gate on.</p>
-			<?php if ( '' !== $msg ) : ?><div class="notice notice-info"><p><?php echo esc_html( $msg ); ?></p></div><?php endif; ?>
-			<?php if ( is_string( $decision_error ) && '' !== $decision_error ) : ?><div class="notice notice-error"><p><?php echo esc_html( $decision_error ); ?></p></div><?php endif; ?>
-			<?php if ( is_array( $issued ) && isset( $issued['approval_token'] ) ) : ?><div class="notice notice-warning"><p>One-time approval_token for <code><?php echo esc_html( (string) $issued['approval_id'] ); ?></code> (valid until <?php echo esc_html( (string) $issued['expires_at'] ); ?>, once, only for that exact call). Give it to the agent yourself; it is shown only now: <code><?php echo esc_html( (string) $issued['approval_token'] ); ?></code></p></div><?php endif; ?>
-			<?php if ( is_wp_error( $can ) ) : ?><div class="notice notice-warning"><p><?php echo esc_html( $can->get_error_message() ); ?></p></div><?php endif; ?>
-			<?php if ( ! $rows ) : ?><p>Nothing is waiting.</p><?php endif; ?>
-			<?php foreach ( $rows as $row ) : ?>
-				<?php
-				if ( isset( $row['type'] ) && 'email' === $row['type'] ) {
-					$args = is_wp_error( $can ) ? null : BT_MCP_Queue::decrypt( $row['args_enc'] );
-					self::render_email_row( $row, $args, $can );
-					continue;
-				}
-				$args = BT_MCP_Queue::decrypt( $row['args_enc'] );
-				$preview = null === $args ? null : BT_MCP_Undo::capture( $row['tool_name'], $args );
-				if ( is_array( $preview ) ) {
-					$preview_text = (string) wp_json_encode( $preview['state'], JSON_PRETTY_PRINT );
-				} elseif ( is_wp_error( $preview ) ) {
-					$preview_text = $preview->get_error_message();
-				} else {
-					$why          = BT_MCP_Undo::capture_unavailable( $row['tool_name'] );
-					$preview_text = '' !== $why
-						? 'The plugin behind ' . $row['tool_name'] . ' is missing or inactive (' . $why . '), so its state could not be read.'
-						: 'nothing to capture';
-				}
-				?>
-				<div class="card" style="max-width:none">
-					<h2><?php echo esc_html( $row['tool_name'] ); ?> <small>(rule <?php echo esc_html( $row['rule'] ); ?>, <?php echo esc_html( $row['status'] ); ?>)</small></h2>
-					<p><?php echo esc_html( __( (string) $row['reason'], 'bt-mcp' ) ); // phpcs:ignore WordPress.WP.I18n.NonSingularStringLiteralText -- stored English source string from a fixed set, translated at display. ?></p>
-					<p>Target: <code><?php echo esc_html( $row['target'] ); ?></code> · parked <?php echo esc_html( $row['created_at'] ); ?> UTC · expires <?php echo esc_html( $row['expires_at'] ); ?> UTC</p>
-					<?php if ( null === $args ) : ?>
-						<p><strong>The stored arguments cannot be decrypted (key_rotated). Reject this row.</strong></p>
-					<?php else : ?>
-						<details><summary>Arguments (secrets masked)</summary><pre><?php echo esc_html( (string) wp_json_encode( self::display_args( $args ), JSON_PRETTY_PRINT ) ); ?></pre></details>
-						<details><summary>Before-state now (fresh capture)</summary><pre><?php echo esc_html( $preview_text ); ?></pre></details>
-					<?php endif; ?>
-					<?php if ( ! is_wp_error( $can ) ) : ?>
-					<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" style="display:inline">
-						<?php wp_nonce_field( self::ACTION ); ?>
-						<input type="hidden" name="action" value="<?php echo esc_attr( self::ACTION ); ?>" />
-						<input type="hidden" name="approval_id" value="<?php echo esc_attr( $row['approval_id'] ); ?>" />
-						<?php if ( 'stale' === $row['status'] ) : ?><label><input type="checkbox" name="confirm_stale" value="1" /> The target changed since parking; run it anyway.</label><?php endif; ?>
-						<button class="button button-primary" name="decision" value="approve">Approve</button>
-						<button class="button" name="decision" value="reject">Reject</button>
-						<button class="button" name="decision" value="token" title="For Safe mode: a one-time token you give the agent so it repeats this exact call itself.">Issue one-time token</button>
-					</form>
-					<?php endif; ?>
-				</div>
-			<?php endforeach; ?>
-			<?php if ( ! is_wp_error( $can ) ) : ?>
-			<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
-				<?php wp_nonce_field( self::ACTION ); ?>
-				<input type="hidden" name="action" value="<?php echo esc_attr( self::ACTION ); ?>" />
-				<p><button class="button" name="decision" value="sweep">Reject all expired</button></p>
-			</form>
-			<?php endif; ?>
-		</div>
-		<?php
-	}
 }

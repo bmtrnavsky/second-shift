@@ -19,7 +19,9 @@ class BT_MCP_Admin {
 	}
 
 	public static function menu() {
-		add_options_page( 'Second Shift MCP', 'Second Shift MCP', 'manage_options', 'bt-mcp', array( __CLASS__, 'page' ) );
+		$count = class_exists( 'BT_MCP_Queue' ) ? BT_MCP_Queue::pending_count() : 0;
+		$badge = $count > 0 ? ' <span class="awaiting-mod">' . (int) $count . '</span>' : '';
+		add_options_page( 'Second Shift', 'Second Shift' . $badge, 'manage_options', 'bt-mcp', array( __CLASS__, 'page' ) );
 	}
 
 	/**
@@ -28,6 +30,18 @@ class BT_MCP_Admin {
 	 * accepted or refused, leaves an audit row.
 	 */
 	public static function save() {
+		if ( isset( $_POST['bt_mcp_save_look'] ) && current_user_can( 'manage_options' ) ) {
+			check_admin_referer( 'bt_mcp_save_look' );
+			// phpcs:ignore WordPress.Security.NonceVerification.Missing -- verified by check_admin_referer() above.
+			$look = isset( $_POST['bt_mcp_look'] ) ? sanitize_key( wp_unslash( $_POST['bt_mcp_look'] ) ) : '';
+			if ( in_array( $look, array( 'dark', 'light', 'auto' ), true ) ) {
+				update_user_meta( (int) get_current_user_id(), 'bt_mcp_look', $look );
+				add_settings_error( 'bt_mcp', 'saved', 'Look saved.', 'success' );
+			} else {
+				add_settings_error( 'bt_mcp', 'bt_mcp_bad_look', 'Look NOT saved: choose Dark, Light or Match device.', 'error' );
+			}
+			return;
+		}
 		if ( ( isset( $_POST['bt_mcp_save_ability_policy'] ) || isset( $_POST['bt_mcp_ability_policy_all'] ) ) && current_user_can( 'manage_options' ) ) {
 			check_admin_referer( 'bt_mcp_save_ability_policy' );
 			// phpcs:disable WordPress.Security.NonceVerification.Missing -- verified by check_admin_referer() above.
@@ -201,7 +215,12 @@ class BT_MCP_Admin {
 			check_admin_referer( 'bt_mcp_save_mode' );
 			// phpcs:disable WordPress.Security.NonceVerification.Missing -- verified by check_admin_referer() above.
 			$mode   = isset( $_POST['bt_mcp_mode'] ) ? sanitize_key( wp_unslash( $_POST['bt_mcp_mode'] ) ) : '';
-			$window = isset( $_POST['bt_mcp_snapshot_before_update'] ) ? sanitize_text_field( wp_unslash( $_POST['bt_mcp_snapshot_before_update'] ) ) : '0';
+			$hours  = isset( $_POST['bt_mcp_snapshot_hours'] ) ? trim( (string) sanitize_text_field( wp_unslash( $_POST['bt_mcp_snapshot_hours'] ) ) ) : null;
+			if ( null !== $hours ) {
+				$window = preg_match( '/^\d+$/', $hours ) ? (string) ( (int) $hours * 60 ) : $hours;
+			} else {
+				$window = isset( $_POST['bt_mcp_snapshot_before_update'] ) ? sanitize_text_field( wp_unslash( $_POST['bt_mcp_snapshot_before_update'] ) ) : '0';
+			}
 			$yolo   = ! empty( $_POST['bt_mcp_yolo_confirm'] );
 			$expiry = isset( $_POST['bt_mcp_queue_expiry_hours'] ) ? sanitize_text_field( wp_unslash( $_POST['bt_mcp_queue_expiry_hours'] ) ) : null;
 			$backup = isset( $_POST['bt_mcp_yolo_backup'] ) ? sanitize_key( wp_unslash( $_POST['bt_mcp_yolo_backup'] ) ) : null;
@@ -421,116 +440,6 @@ class BT_MCP_Admin {
 	}
 
 	/**
-	 * Render the "YOLO switches" form and the locked stop list.
-	 */
-	private static function yolo_switches_section() {
-		$all    = BT_MCP_Yolo_Switches::all();
-		$labels = BT_MCP_Yolo_Switches::labels();
-		echo '<h2>' . esc_html__( 'YOLO switches', 'bt-mcp' ) . '</h2>';
-		echo '<p>' . esc_html__( 'These apply in YOLO only. Turn one off and that kind of action waits for your approval. Smart and Safe ignore them, and all start on.', 'bt-mcp' ) . '</p>';
-		echo '<form method="post">';
-		wp_nonce_field( 'bt_mcp_save_yolo_switches' );
-		foreach ( $labels as $key => $label ) {
-			echo '<p><label><input type="checkbox" name="bt_mcp_yolo_switches[' . esc_attr( $key ) . ']" value="1"' . checked( ! empty( $all[ $key ] ), true, false ) . ' /> ' . esc_html( $label ) . '</label></p>';
-		}
-		echo '<p>' . esc_html__( 'Locked, always asks in every mode (not a switch): deleting a user, changing Second Shift\'s own settings, money actions, outgoing email while its switch is off, and owner logins.', 'bt-mcp' ) . '</p>';
-		echo '<p><input type="submit" name="bt_mcp_save_yolo_switches" class="button" value="' . esc_attr__( 'Save YOLO switches', 'bt-mcp' ) . '" /></p>';
-		echo '</form>';
-	}
-
-	/**
-	 * Render the "Email and snippet switches" form.
-	 */
-	private static function extra_switches_section() {
-		$all   = BT_MCP_Mail_File_Switches::all();
-		$rows  = array(
-			'customer_email' => __( 'Send customer emails without asking (every mode; off holds customer email for your approval)', 'bt-mcp' ),
-			'snippet_email'  => __( 'Let snippets send email (YOLO only; off makes snippets that send email wait)', 'bt-mcp' ),
-			'snippet_files'  => __( 'Let snippets write files (YOLO only; off makes snippets that write files wait)', 'bt-mcp' ),
-		);
-		echo '<h2>' . esc_html__( 'Email and snippet switches', 'bt-mcp' ) . '</h2>';
-		echo '<form method="post">';
-		wp_nonce_field( 'bt_mcp_save_extra_switches' );
-		foreach ( $rows as $key => $label ) {
-			echo '<p><label><input type="checkbox" name="bt_mcp_extra_switches[' . esc_attr( $key ) . ']" value="1"' . checked( ! empty( $all[ $key ] ), true, false ) . ' /> ' . esc_html( $label ) . '</label></p>';
-		}
-		echo '<p><input type="submit" name="bt_mcp_save_extra_switches" class="button" value="' . esc_attr__( 'Save switches', 'bt-mcp' ) . '" /></p>';
-		echo '</form>';
-	}
-
-	/**
-	 * Render the "Actions from other plugins" settings section (plain form,
-	 * works without JavaScript).
-	 */
-	private static function policy_section() {
-		$stored = bt_mcp_ability_policy_stored();
-		$rows   = bt_mcp_ability_policy_catalog( $stored );
-		echo '<h2 id="bt-mcp-other-actions">' . esc_html__( 'Actions from other plugins', 'bt-mcp' ) . '</h2>';
-		echo '<p>' . esc_html__( "This can't give an app more access than its password allows.", 'bt-mcp' ) . '</p>';
-		if ( ! $rows ) {
-			echo '<p>' . esc_html__( 'No abilities from other plugins are available yet.', 'bt-mcp' ) . '</p>';
-			return;
-		}
-		$groups = array();
-		foreach ( $rows as $row ) {
-			$groups[ $row['namespace'] ][] = $row;
-		}
-		$modes = array( 'safe' => 'Safe', 'smart' => 'Smart', 'yolo' => 'YOLO' );
-		$mode  = BT_MCP_Capabilities::mode();
-		$state = bt_mcp_ability_policy_state( $rows, $stored );
-		foreach ( $groups as $plugin => $list ) {
-			echo '<form method="post">';
-			wp_nonce_field( 'bt_mcp_save_ability_policy' );
-			echo '<input type="hidden" name="bt_mcp_ability_policy_state" value="' . esc_attr( $state ) . '" />';
-			echo '<h3>' . esc_html( $plugin ) . '</h3>';
-			echo '<table class="widefat striped"><thead><tr><th>Action</th><th>What it does</th><th>Category</th><th>Current default</th><th>Run / Ask / Block</th><th>Confirm</th></tr></thead><tbody>';
-			foreach ( $list as $row ) {
-				echo self::policy_row( $row, $modes, $mode );
-			}
-			echo '</tbody></table><p>';
-			foreach ( array( 'run' => __( 'Run', 'bt-mcp' ), 'ask' => __( 'Ask', 'bt-mcp' ), 'block' => __( 'Block', 'bt-mcp' ) ) as $value => $label ) {
-				echo '<button type="submit" class="button" name="bt_mcp_ability_policy_all[' . esc_attr( $plugin ) . ']" value="' . esc_attr( $value ) . '">' . esc_html( sprintf( __( 'Set all to %s', 'bt-mcp' ), $label ) ) . '</button> ';
-			}
-			echo '<label><input type="checkbox" name="bt_mcp_ability_policy_all_confirm[' . esc_attr( $plugin ) . ']" value="1" /> ' . esc_html__( 'Confirm Run for money or email actions in this group', 'bt-mcp' ) . '</label>';
-			echo '</p><p><input type="submit" name="bt_mcp_save_ability_policy" class="button button-primary" value="' . esc_attr__( 'Save actions', 'bt-mcp' ) . '" /></p>';
-			echo '</form>';
-		}
-	}
-
-	/**
-	 * One HTML table row for the policy section.
-	 *
-	 * @param array $row   Catalog row.
-	 * @param array $modes Mode labels.
-	 * @param string $mode Current mode.
-	 * @return string Escaped HTML.
-	 */
-	private static function policy_row( $row, $modes, $mode ) {
-		$name    = $row['name'];
-		$confirm = in_array( $row['category'], array( 'money', 'email' ), true );
-		$checked = $confirm && 'run' === $row['stored_choice'] && ! $row['changed'];
-		$default = ( 'run' === $row['default_action'] ? __( 'Runs', 'bt-mcp' ) : __( 'Waits', 'bt-mcp' ) ) . ' ' . __( 'in', 'bt-mcp' ) . ' ' . ( isset( $modes[ $mode ] ) ? $modes[ $mode ] : ucfirst( $mode ) );
-		$html    = '<tr><td><strong>' . esc_html( $row['label'] ) . '</strong><br><code>' . esc_html( $name ) . '</code></td>';
-		$html   .= '<td>' . esc_html( $row['description'] ) . '</td>';
-		$html   .= '<td><code>' . esc_html( $row['category'] ) . '</code></td>';
-		$html   .= '<td>' . esc_html( $default ) . '</td><td><select name="bt_mcp_ability_policy[' . esc_attr( $name ) . ']">';
-		foreach ( array( '' => __( 'Default', 'bt-mcp' ), 'run' => __( 'Run', 'bt-mcp' ), 'ask' => __( 'Ask', 'bt-mcp' ), 'block' => __( 'Block', 'bt-mcp' ) ) as $value => $label ) {
-			$selected = ( $row['choice'] === $value ) ? ' selected' : '';
-			$html    .= '<option value="' . esc_attr( $value ) . '"' . $selected . '>' . esc_html( $label ) . '</option>';
-		}
-		$html .= '</select><input type="hidden" name="bt_mcp_ability_policy_shown[' . esc_attr( $name ) . ']" value="' . esc_attr( $row['choice'] ) . '" />';
-		if ( $row['changed'] ) {
-			$html .= '<input type="hidden" name="bt_mcp_ability_policy_was_changed[' . esc_attr( $name ) . ']" value="1" />';
-			$html .= '<br><strong>' . esc_html__( 'Changed since you chose.', 'bt-mcp' ) . '</strong>';
-		}
-		$html .= '</td><td>';
-		if ( $confirm ) {
-			$html .= '<label><input type="checkbox" name="bt_mcp_ability_policy_confirm[' . esc_attr( $name ) . ']" value="1"' . ( $checked ? ' checked' : '' ) . ' /> ' . esc_html__( 'Confirm Run for money or email', 'bt-mcp' ) . '</label>';
-		}
-		return $html . '</td></tr>';
-	}
-
-	/**
 	 * Write and audit the Abilities bridge kill switch (option
 	 * bt_mcp_abilities_bridge, '1' on / '0' off; missing means on). Read back
 	 * before it reports success.
@@ -552,7 +461,7 @@ class BT_MCP_Admin {
 	 *
 	 * @return bool
 	 */
-	private static function yolo_backup_provider_active() {
+	public static function yolo_backup_provider_active() {
 		$provider = class_exists( 'BT_MCP_Yolo_Night' ) ? BT_MCP_Yolo_Night::provider() : null;
 		if ( ! $provider && defined( 'BT_MCP_DIR' ) && file_exists( BT_MCP_DIR . 'includes/tools/class-bt-mcp-handlers-snapshots.php' ) ) {
 			require_once BT_MCP_DIR . 'includes/tools/class-bt-mcp-handlers-snapshots.php';
@@ -605,7 +514,7 @@ class BT_MCP_Admin {
 	 * @param bool $locked      The mode form is pinned by BT_MCP_MODE.
 	 * @param bool $confirm_form True inside the separate confirm-backup form.
 	 */
-	private static function yolo_backup_fields( $has_backup, $locked, $confirm_form = false ) {
+	public static function yolo_backup_fields( $has_backup, $locked, $confirm_form = false ) {
 		if ( $has_backup ) {
 			echo '<input type="hidden" name="bt_mcp_yolo_backup" value="provider" />';
 			$label = $confirm_form
@@ -860,141 +769,8 @@ class BT_MCP_Admin {
 		if ( ! current_user_can( 'manage_options' ) ) {
 			return;
 		}
-		settings_errors( 'bt_mcp' );
-		$checks  = self::preflight();
-		$pinned    = (int) get_option( 'bt_mcp_connecting_user', 0 );
-		$admin_pin = (int) get_option( 'bt_mcp_admin_user', 0 );
-		$uuid_pin  = (string) get_option( 'bt_mcp_app_password_uuid', '' );
-		$catalog   = bt_mcp_get_tool_catalog();
-		$total   = count( $catalog );
-		$dz      = 0;
-		foreach ( $catalog as $def ) {
-			if ( ! empty( $def['dangerous'] ) ) {
-				++$dz;
-			}
-		}
-		$ported = count( BT_MCP_Registry::handler_map() );
-		$mail_replaced = class_exists( 'BT_MCP_Mail_Hold' ) && BT_MCP_Mail_Hold::wp_mail_replaced();
-		?>
-		<div class="wrap">
-			<h1>Second Shift MCP</h1>
-			<p>Route: <code>/wp-json/bt-mcp/mcp</code> (Application Passwords only). Wire surface: <strong>3 meta tools</strong> (<code>bt-mcp/search-tools</code>, <code>bt-mcp/get-tool-info</code>, <code>bt-mcp/execute-tool</code>).
-			Catalog: <strong><?php echo esc_html( (string) $total ); ?></strong> tools, <strong><?php echo esc_html( (string) $dz ); ?></strong> dangerous (admin-gated + audited), <strong><?php echo esc_html( (string) $ported ); ?></strong> handlers ported.</p>
-			<h2>Preflight</h2>
-			<table class="widefat striped"><tbody>
-			<?php foreach ( $checks as $label => $c ) : ?>
-				<tr><td><strong><?php echo esc_html( $label ); ?></strong></td>
-				<td><?php echo $c['ok'] ? 'OK' : '<strong>ATTENTION</strong>'; ?></td>
-				<td><?php echo esc_html( $c['note'] ); ?></td></tr>
-			<?php endforeach; ?>
-			</tbody></table>
-			<h2>Pins</h2>
-			<form method="post">
-				<?php wp_nonce_field( 'bt_mcp_save' ); ?>
-				<p><label>Connecting user ID (the only account this server accepts):
-				<input type="number" name="bt_mcp_connecting_user" value="<?php echo esc_attr( (string) $pinned ); ?>" min="1" /></label></p>
-				<p><label>Admin user ID (the only account allowed dangerous tools; must hold manage_options):
-				<input type="number" name="bt_mcp_admin_user" value="<?php echo esc_attr( (string) $admin_pin ); ?>" min="1" /></label></p>
-				<p><label>Application Password UUID (optional; empty = any Application Password of the connecting user):
-				<input type="text" name="bt_mcp_app_password_uuid" value="<?php echo esc_attr( $uuid_pin ); ?>" size="40" /></label></p>
-				<p><input type="submit" name="bt_mcp_save" class="button button-primary" value="Save" /></p>
-			</form>
-			<?php if ( $mail_replaced ) : ?>
-				<div class="notice notice-warning"><p><?php echo esc_html__( 'A plugin has replaced WordPress\'s wp_mail() function. Second Shift\'s email hold listens inside core\'s wp_mail(), so it cannot hold or review email on this site.', 'bt-mcp' ); ?></p></div>
-			<?php endif; ?>
-			<h2><?php esc_html_e( 'Mode', 'bt-mcp' ); ?></h2>
-			<?php $bt_mcp_locked = BT_MCP_Capabilities::mode_locked(); $bt_mcp_mode = BT_MCP_Capabilities::mode(); $bt_mcp_has_backup = self::yolo_backup_provider_active(); ?>
-			<form method="post">
-				<?php wp_nonce_field( 'bt_mcp_save_mode' ); ?>
-				<?php if ( $bt_mcp_locked ) : ?><p><strong><?php esc_html_e( 'The mode is pinned by BT_MCP_MODE in wp-config.php.', 'bt-mcp' ); ?></strong></p><?php endif; ?>
-				<p><label><input type="radio" name="bt_mcp_mode" value="smart" <?php checked( 'smart', $bt_mcp_mode ); ?> <?php disabled( $bt_mcp_locked ); ?> /> Smart (default): everything runs except truly destructive calls, which park for your morning approval.</label><br />
-				<label><input type="radio" name="bt_mcp_mode" value="safe" <?php checked( 'safe', $bt_mcp_mode ); ?> <?php disabled( $bt_mcp_locked ); ?> /> Safe: every dangerous call, and every call Smart would park, asks for approval first.</label><br />
-				<label><input type="radio" name="bt_mcp_mode" value="yolo" <?php checked( 'yolo', $bt_mcp_mode ); ?> <?php disabled( $bt_mcp_locked ); ?> /> YOLO (opt-in): runs nearly everything; the stop list still asks for your approval.</label></p>
-				<?php self::yolo_backup_fields( $bt_mcp_has_backup, $bt_mcp_locked ); ?>
-				<p>YOLO replaces the old full-autonomy checkbox: it runs nearly everything, and the stop list still waits.<?php echo $mail_replaced ? ' ' . esc_html__( 'Warning: a plugin has replaced wp_mail(), so Second Shift cannot hold outgoing email on this site.', 'bt-mcp' ) : ''; ?></p>
-				<p>The audit log and the before-state ledger record every write in every mode.</p>
-				<p><?php esc_html_e( 'The 7 a.m. email runs on WordPress cron, so a quiet site may get it late.', 'bt-mcp' ); ?></p>
-				<p><label>Parked calls expire after (hours, 12-168):
-				<input type="number" name="bt_mcp_queue_expiry_hours" value="<?php echo esc_attr( (string) BT_MCP_Queue::expiry_hours() ); ?>" min="12" max="168" /></label></p>
-				<p><label>Before-update snapshot window in minutes (0 = off; Smart then uses 1440): plugin and theme updates wait for a finished snapshot this recent.
-				<input type="number" name="bt_mcp_snapshot_before_update" value="<?php echo esc_attr( (string) (int) get_option( 'bt_mcp_snapshot_before_update', 0 ) ); ?>" min="0" max="1440" /></label></p>
-				<p><input type="submit" name="bt_mcp_save_mode" class="button" value="Save mode" /></p>
-			</form>
-			<?php if ( $bt_mcp_locked && 'yolo' === $bt_mcp_mode ) : ?>
-				<h3><?php esc_html_e( 'Confirm backup for YOLO', 'bt-mcp' ); ?></h3>
-				<p><?php esc_html_e( 'The mode is locked on YOLO. Risky changes wait until you confirm a backup here.', 'bt-mcp' ); ?></p>
-				<form method="post">
-					<?php wp_nonce_field( 'bt_mcp_confirm_yolo_backup' ); ?>
-					<?php self::yolo_backup_fields( $bt_mcp_has_backup, false, true ); ?>
-					<p><input type="submit" name="bt_mcp_confirm_yolo_backup" class="button" value="<?php esc_attr_e( 'Confirm backup for YOLO', 'bt-mcp' ); ?>" /></p>
-				</form>
-			<?php endif; ?>
-			<?php self::yolo_switches_section(); ?>
-			<?php self::extra_switches_section(); ?>
-			<h2>Abilities bridge</h2>
-			<form method="post">
-				<?php wp_nonce_field( 'bt_mcp_save_bridge' ); ?>
-				<p><label><input type="checkbox" name="bt_mcp_abilities_bridge" value="1" <?php checked( '0' !== (string) get_option( 'bt_mcp_abilities_bridge', '1' ) ); ?> /> On: abilities other plugins register with WordPress can be listed and run through wp_list_abilities, wp_get_ability and wp_run_ability. Each ability's own permission check always applies. Destructive and unannotated abilities need the admin user and your approval in Smart and Safe.</label></p>
-				<p><input type="submit" name="bt_mcp_save_bridge" class="button" value="Save bridge" /></p>
-			</form>
-			<?php self::policy_section(); ?>
-			<h2>Access presets (free)</h2>
-			<p>Every user gets everything their WordPress role allows — presets only name the seat, they never widen access. Templates mirror roles: <code>admin</code>, <code>editor</code>, <code>author</code>, <code>contributor</code>, <code>subscriber</code>. Any account with <code>manage_options</code> may assign, with the are-you-sure box ticked; revoking a seat always needs the box too.</p>
-			<p><strong>Credential scope:</strong> bind a seat to one Application Password and that password is capped at the seat's scope — <code>read</code> (catalog reads only), <code>content</code> (posts, pages, media, taxonomy, comments, blocks, revisions, meta, search) or <code>full</code>. Scope is applied on top of the capability gates, so it can only narrow access. An unbound password keeps full access. Create one Application Password per client (Users → Profile) and bind each one here.</p>
-			<table class="widefat striped">
-				<thead><tr><th>Seat</th><th>User</th><th>Preset</th><th>Scope</th><th>Credential</th><th>Created by</th><th>Created</th><th></th></tr></thead><tbody>
-				<?php foreach ( BT_MCP_Presets::list_seats() as $seat ) : ?>
-					<tr><td><?php echo esc_html( (string) $seat['id'] ); ?></td>
-					<td><?php echo esc_html( (string) $seat['user_id'] ); ?></td>
-					<td><?php echo esc_html( (string) $seat['preset'] ); ?></td>
-					<td><code><?php echo esc_html( BT_MCP_Presets::scope_for_preset( (string) $seat['preset'] ) ); ?></code></td>
-					<td>
-						<?php $bt_mcp_bound = isset( $seat['app_password_uuid'] ) ? (string) $seat['app_password_uuid'] : ''; ?>
-						<?php echo '' !== $bt_mcp_bound ? esc_html( 'bound ' . BT_MCP_Presets::mask_uuid( $bt_mcp_bound ) ) : esc_html( 'unbound' ); ?>
-						<form method="post" style="margin-top:4px">
-							<?php wp_nonce_field( 'bt_mcp_preset_bind' ); ?>
-							<input type="hidden" name="bt_mcp_preset_seat" value="<?php echo esc_attr( (string) $seat['id'] ); ?>" />
-							<input type="text" name="bt_mcp_preset_uuid" value="" size="36" placeholder="Application Password UUID (blank = unbind)" />
-							<label><input type="checkbox" name="bt_mcp_preset_bind_confirm" value="1" /> are-you-sure</label>
-							<input type="submit" name="bt_mcp_preset_bind" class="button" value="Bind" />
-						</form>
-					</td>
-					<td><?php echo esc_html( (string) $seat['created_by'] ); ?></td>
-					<td><?php echo esc_html( (string) $seat['created_at'] ); ?></td>
-					<td><form method="post" style="display:inline">
-						<?php wp_nonce_field( 'bt_mcp_preset_revoke' ); ?>
-						<input type="hidden" name="bt_mcp_preset_seat" value="<?php echo esc_attr( (string) $seat['id'] ); ?>" />
-						<label><input type="checkbox" name="bt_mcp_preset_revoke_confirm" value="1" /> are-you-sure</label>
-						<input type="submit" name="bt_mcp_preset_revoke" class="button" value="Revoke" />
-					</form></td></tr>
-				<?php endforeach; ?>
-				</tbody></table>
-			<form method="post">
-				<?php wp_nonce_field( 'bt_mcp_preset_assign' ); ?>
-				<p><label>User ID: <input type="number" name="bt_mcp_preset_user" min="1" /></label>
-				<label>Preset: <select name="bt_mcp_preset">
-					<?php foreach ( BT_MCP_Presets::preset_ids() as $bt_mcp_preset ) : ?>
-						<option value="<?php echo esc_attr( $bt_mcp_preset ); ?>"><?php echo esc_html( $bt_mcp_preset ); ?></option>
-					<?php endforeach; ?>
-				</select></label>
-				<label><input type="checkbox" name="bt_mcp_preset_confirm" value="1" /> are-you-sure: I want to seat this user</label></p>
-				<p><input type="submit" name="bt_mcp_preset_assign" class="button" value="Assign preset" /></p>
-			</form>
-			<?php $card = self::snapshot_card(); ?>
-			<div class="card"><h2><?php echo esc_html( $card['title'] ); ?></h2><p><?php echo esc_html( $card['body'] ); ?></p></div>
-			<h2>Recent audit (latest 20)</h2>
-			<table class="widefat striped">
-			<thead><tr><th>Time</th><th>User</th><th>Tool</th><th>Target</th><th>Result</th><th>Detail</th></tr></thead><tbody>
-			<?php foreach ( BT_MCP_Audit::recent( 20 ) as $row ) : ?>
-				<tr><td><?php echo esc_html( (string) $row['logged_at'] ); ?></td>
-				<td><?php echo esc_html( (string) $row['user_id'] ); ?></td>
-				<td><?php echo esc_html( (string) $row['tool_name'] ); ?></td>
-				<td><?php echo esc_html( isset( $row['target'] ) ? (string) $row['target'] : '' ); ?></td>
-				<td><?php echo esc_html( (string) $row['result'] ); ?></td>
-				<td><?php echo esc_html( (string) $row['detail'] ); ?></td></tr>
-			<?php endforeach; ?>
-			</tbody></table>
-		</div>
-		<?php
+		echo '<div class="wrap bt-mcp-wrap">';
+		BT_MCP_Admin_Screen::render();
+		echo '</div>';
 	}
 }

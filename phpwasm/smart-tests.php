@@ -741,12 +741,13 @@ function test_autonomy_retired() {
 	eq( BT_MCP_Queue::noted(), array(), 'no check-in rows are written' );
 	// The checkbox and notice are gone; the settings screen says YOLO replaces it.
 	$admin = isset( $GLOBALS['plugin_sources'] ) ? (string) $GLOBALS['plugin_sources']['includes/admin/class-bt-mcp-admin.php'] : '';
+	$screen = isset( $GLOBALS['plugin_sources'] ) && isset( $GLOBALS['plugin_sources']['includes/admin/class-bt-mcp-admin-screen.php'] ) ? (string) $GLOBALS['plugin_sources']['includes/admin/class-bt-mcp-admin-screen.php'] : '';
 	$appr  = isset( $GLOBALS['plugin_sources'] ) ? (string) $GLOBALS['plugin_sources']['includes/admin/class-bt-mcp-admin-approvals.php'] : '';
 	$inst  = isset( $GLOBALS['plugin_sources'] ) ? (string) $GLOBALS['plugin_sources']['includes/tools/class-bt-mcp-handlers-plugins-install.php'] : '';
 	$caps  = isset( $GLOBALS['plugin_sources'] ) ? (string) $GLOBALS['plugin_sources']['includes/class-bt-mcp-capabilities.php'] : '';
 	$life  = isset( $GLOBALS['plugin_sources'] ) ? (string) $GLOBALS['plugin_sources']['includes/class-bt-mcp-lifecycle.php'] : '';
 	ok( $admin !== '' && false === strpos( $admin, 'name="bt_mcp_admin_autonomy"' ), 'settings screen has no autonomy checkbox' );
-	ok( $admin !== '' && false !== strpos( $admin, 'YOLO replaces the old full-autonomy checkbox' ), 'settings screen says YOLO replaces autonomy' );
+	ok( $screen !== '' && false !== strpos( $screen, 'YOLO replaces the old full-autonomy checkbox' ), 'settings screen says YOLO replaces autonomy' );
 	ok( $appr !== '' && false === strpos( $appr, 'owner autonomy' ), 'approvals screen has no autonomy notice' );
 	ok( $inst !== '' && false === strpos( $inst, 'admin_autonomy' ), 'plugin delete has no autonomy check' );
 	ok( $caps !== '' && false === strpos( $caps, 'admin_autonomy' ), 'capabilities has no autonomy flag' );
@@ -1345,7 +1346,7 @@ function test_queue() {
 	code( BT_MCP_Admin_Approvals::issue_token( $sd['approval_id'] ), 'bt_mcp_approval_not_pending', 'safe: owner gets no token for a closed row' );
 	$GLOBALS['user_id'] = $was;
 	// The approvals screen source shows the token once from a transient, never in a URL.
-	$scr = $GLOBALS['plugin_sources']['includes/admin/class-bt-mcp-admin-approvals.php'];
+	$scr = $GLOBALS['plugin_sources']['includes/admin/class-bt-mcp-admin-screen.php'] . $GLOBALS['plugin_sources']['includes/admin/class-bt-mcp-admin-approvals.php'];
 	ok( ! preg_match( '/add_query_arg\([^;]*approval_token/', $scr ) && false !== strpos( $scr, 'delete_transient' ), 'screen: token shown once, never in the redirect URL' );
 
 	// Queue unavailable: refuse (503), never run, never hand out a token.

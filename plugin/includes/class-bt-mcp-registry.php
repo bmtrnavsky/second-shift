@@ -1386,6 +1386,14 @@ public static function search_tools( $args ) {
 		// retry needs a fresh token from the owner.
 		if ( $undo_id > 0 ) {
 			BT_MCP_Undo::link( $undo_id, $result );
+			$no_change = is_array( $result ) && isset( $result['changed'] ) && false === $result['changed'];
+			if ( ! is_wp_error( $result ) && ! $no_change && ! BT_MCP_Risk::is_preview( $name, $handler_args ) ) {
+				try {
+					BT_MCP_Undo::record_after( $undo_id, $name, $handler_args );
+				} catch ( Throwable $e ) {
+					// The fingerprint is only for the owner's one-click undo.
+				}
+			}
 		}
 		if ( $open_row ) {
 			// The claimed row is consumed: final steps close it; a non-final

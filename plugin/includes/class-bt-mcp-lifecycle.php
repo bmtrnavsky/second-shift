@@ -159,6 +159,11 @@ class BT_MCP_Lifecycle {
 			delete_option( $option );
 		}
 
+		// Per-user look choice saved by the settings screen.
+		if ( function_exists( 'delete_metadata' ) ) {
+			delete_metadata( 'user', 0, 'bt_mcp_look', '', true );
+		}
+
 		foreach ( self::OPTION_PREFIXES as $prefix ) {
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- uninstall deletes our own dynamic option rows; the prefix is a constant escaped with esc_like().
 			$wpdb->query( $wpdb->prepare( "DELETE FROM {$wpdb->options} WHERE option_name LIKE %s", $wpdb->esc_like( $prefix ) . '%' ) );

@@ -68,7 +68,9 @@ require_once BT_MCP_DIR . 'includes/class-bt-mcp-registry.php';
 require_once BT_MCP_DIR . 'includes/class-bt-mcp-server.php';
 
 if ( is_admin() ) {
+	require_once BT_MCP_DIR . 'includes/class-bt-mcp-activity.php';
 	require_once BT_MCP_DIR . 'includes/admin/class-bt-mcp-admin.php';
+	require_once BT_MCP_DIR . 'includes/admin/class-bt-mcp-admin-screen.php';
 	require_once BT_MCP_DIR . 'includes/admin/class-bt-mcp-admin-approvals.php';
 }
 
@@ -98,9 +100,15 @@ function bt_mcp_upgrade_schema() {
 	}
 	$has_scope = BT_MCP_Queue::has_scope_column();
 	$has_type  = method_exists( 'BT_MCP_Queue', 'has_type_column' ) && BT_MCP_Queue::has_type_column();
-	$target    = $has_scope && $has_type ? '7' : ( $has_scope ? '6' : '5' );
-	if ( '7' !== $target ) {
-		BT_MCP_Audit::log( 'bt-mcp/schema', array( 'version' => $target ), 'error', 'upgrade incomplete: pending queue scope/type column missing' );
+	$has_after = method_exists( 'BT_MCP_Undo', 'has_after_sha_column' ) && BT_MCP_Undo::has_after_sha_column();
+	$target    = '7';
+	if ( $has_scope && $has_type && $has_after ) {
+		$target = '8';
+	} elseif ( ! $has_scope || ! $has_type ) {
+		$target = $has_scope ? '6' : '5';
+	}
+	if ( '8' !== $target ) {
+		BT_MCP_Audit::log( 'bt-mcp/schema', array( 'version' => $target ), 'error', 'upgrade incomplete: pending queue scope/type or undo after-state column missing' );
 	}
 	update_option( 'bt_mcp_db_version', $target );
 }
@@ -136,12 +144,14 @@ function bt_mcp_boot() {
 	// Schema upgrade (v2: audit `target`; v3: undo + pending tables; v5:
 	// undo restore_hint LONGTEXT; v6: pending queue keeps credential scope;
 	// v7: pending queue row type for held emails); dbDelta is idempotent.
-	if ( '7' !== (string) get_option( 'bt_mcp_db_version', '1' ) ) {
+	if ( '8' !== (string) get_option( 'bt_mcp_db_version', '1' ) ) {
 		bt_mcp_upgrade_schema();
 	}
 	BT_MCP_Server::init();
 	if ( is_admin() ) {
 		BT_MCP_Admin::init();
+		BT_MCP_Admin_Screen::init();
+		BT_MCP_Activity::init();
 		BT_MCP_Admin_Approvals::init();
 		BT_MCP_Onboarding::init();
 	}

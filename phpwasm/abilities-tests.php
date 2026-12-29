@@ -2390,7 +2390,8 @@ function test_ability_policy() {
 		ok( in_array( $crow['default_action'], array( 'run', 'wait' ), true ), 'catalog default action valid: ' . $cname );
 	}
 	$admin = isset( $GLOBALS['plugin_sources']['includes/admin/class-bt-mcp-admin.php'] ) ? $GLOBALS['plugin_sources']['includes/admin/class-bt-mcp-admin.php'] : '';
-	foreach ( array( 'Actions from other plugins', "This can't give an app more access than its password allows.", 'Changed since you chose.', 'bt_mcp_save_ability_policy', 'bt_mcp_ability_policy_all[', 'bt_mcp_ability_policy_confirm[', 'Set all to' ) as $needle ) {
+	$admin .= isset( $GLOBALS['plugin_sources']['includes/admin/class-bt-mcp-admin-screen.php'] ) ? $GLOBALS['plugin_sources']['includes/admin/class-bt-mcp-admin-screen.php'] : '';
+	foreach ( array( 'What your agent can do with other plugins', "This can't give an app more access than its password allows.", 'Changed since you chose.', 'bt_mcp_save_ability_policy', 'bt_mcp_ability_policy_all[', 'bt_mcp_ability_policy_confirm[', 'Set all to' ) as $needle ) {
 		ok( false !== strpos( $admin, $needle ), 'settings screen has: ' . $needle );
 	}
 	ok( false === strpos( $admin, '<script' ), 'policy screen needs no JavaScript' );

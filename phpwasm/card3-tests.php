@@ -120,7 +120,8 @@ function test_yolo_ack() {
 
 	// Nonce and form fields exist in the settings screen source.
 	$src = (string) $GLOBALS['plugin_sources']['includes/admin/class-bt-mcp-admin.php'];
-	ok( false !== strpos( $src, "wp_nonce_field( 'bt_mcp_confirm_yolo_backup' )" ), 'confirm button form has a nonce field' );
+	$screen = (string) $GLOBALS['plugin_sources']['includes/admin/class-bt-mcp-admin-screen.php'];
+	ok( false !== strpos( $src . $screen, "wp_nonce_field( 'bt_mcp_confirm_yolo_backup' )" ), 'confirm button form has a nonce field' );
 	ok( false !== strpos( $src, "check_admin_referer( 'bt_mcp_confirm_yolo_backup' )" ), 'confirm button POST checks the nonce' );
 }
 
@@ -658,6 +659,7 @@ function test_morning_report_delivery() {
 
 function test_settings_screen() {
 	$admin = (string) $GLOBALS['plugin_sources']['includes/admin/class-bt-mcp-admin.php'];
+	$screen = (string) $GLOBALS['plugin_sources']['includes/admin/class-bt-mcp-admin-screen.php'];
 	$life  = (string) $GLOBALS['plugin_sources']['includes/class-bt-mcp-lifecycle.php'];
 	$keep  = (string) $GLOBALS['plugin_sources']['includes/tools/class-bt-mcp-handlers-snapshots-write.php'];
 	ok( false !== strpos( $admin, 'Install UpdraftPlus' ), 'settings screen offers Install UpdraftPlus' );
@@ -665,8 +667,8 @@ function test_settings_screen() {
 	ok( false !== strpos( $admin, "I have a backup, and I understand some changes can't be undone" ), 'settings screen has the second confirm box' );
 	ok( false !== strpos( $admin, 'name="bt_mcp_yolo_backup" value="provider"' ), 'settings form posts the provider choice' );
 	ok( false !== strpos( $admin, 'name="bt_mcp_yolo_backup" value="owner_confirmed"' ), 'settings form posts the owner choice' );
-	ok( false !== strpos( $admin, 'Confirm backup for YOLO' ), 'settings screen has the separate confirm button' );
-	ok( false !== strpos( $admin, 'The 7 a.m. email runs on WordPress cron, so a quiet site may get it late.' ), 'settings screen warns the morning email may be late' );
+	ok( false !== strpos( $screen, 'Confirm backup for YOLO' ), 'settings screen has the separate confirm button' );
+	ok( false !== strpos( $screen, 'The 7 a.m. email runs on WordPress cron, so a quiet site may get it late.' ), 'settings screen warns the morning email may be late' );
 	foreach ( array( 'bt_mcp_yolo_backup', 'bt_mcp_yolo_backup_used', 'bt_mcp_last_morning_report', 'bt_mcp_change_lock' ) as $opt ) {
 		ok( false !== strpos( $life, "'" . $opt . "'" ), 'lifecycle uninstall removes ' . $opt );
 		ok( false !== strpos( $keep, "'" . $opt . "'" ), 'restore keeps ' . $opt );

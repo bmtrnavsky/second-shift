@@ -1,0 +1,451 @@
+<?php
+/**
+ * Activity list and the owner's one-click undo.
+ *
+ * The Activity tab shows what the agent ran, what was rolled back and
+ * what is still waiting. A change can be put back in one click when the
+ * ledger row has an after-change fingerprint and the item still matches
+ * it; the undo runs the same site check as a change made by the agent.
+ *
+ * @package BT_MCP
+ * @license GPL-2.0-or-later
+ */
+
+if ( ! defined( 'ABSPATH' ) ) {
+	exit;
+}
+
+class BT_MCP_Activity {
+
+	const ACTION = 'bt_mcp_activity_undo';
+
+	/**
+	 * Hook the one-click undo handler.
+	 */
+	public static function init() {
+		add_action( 'admin_post_' . self::ACTION, array( __CLASS__, 'handle_post' ) );
+	}
+
+	/**
+	 * Tools whose change the Activity tab can put back in one click.
+	 *
+	 * @return string[]
+	 */
+	public static function undoable_tools() {
+		return array(
+			'wp_activate_plugin',
+			'wp_deactivate_plugin',
+			'wp_switch_theme',
+			'wp_install_theme',
+			'wp_activate_snippet',
+			'wp_deactivate_snippet',
+			'wp_update_template',
+			'wp_update_global_styles',
+			'wp_update_custom_css',
+			'wp_update_theme_mod',
+			'wp_delete_theme_mod',
+			'wp_update_permalink_structure',
+			'wp_update_site_settings',
+		);
+	}
+
+	/**
+	 * Rows for the Activity tab, newest first, filtered by state.
+	 *
+	 * @param string $filter all, done, rolled_back or waiting.
+	 * @param int    $limit  Maximum rows.
+	 * @return array
+	 */
+	public static function rows( $filter = 'all', $limit = 60 ) {
+		$out = array();
+		if ( 'all' === $filter || 'waiting' === $filter ) {
+			foreach ( BT_MCP_Queue::pending() as $row ) {
+				$out[] = self::waiting_row( $row );
+			}
+		}
+		if ( 'waiting' !== $filter ) {
+			foreach ( BT_MCP_Audit::recent( 120 ) as $row ) {
+				$item = self::audit_row( $row );
+				if ( null !== $item ) {
+					$out[] = $item;
+				}
+			}
+		}
+		if ( in_array( $filter, array( 'done', 'rolled_back' ), true ) ) {
+			$out = array_values( array_filter( $out, static function ( $r ) use ( $filter ) {
+				return $r['state_key'] === $filter;
+			} ) );
+		}
+		usort( $out, static function ( $a, $b ) {
+			return $b['sort'] <=> $a['sort'];
+		} );
+		return array_slice( $out, 0, max( 1, (int) $limit ) );
+	}
+
+	/**
+	 * One waiting row from the approval queue.
+	 *
+	 * @param array $row Queue row.
+	 * @return array
+	 */
+	private static function waiting_row( $row ) {
+		$is_email = isset( $row['type'] ) && 'email' === $row['type'];
+		$created  = (string) $row['created_at'];
+		return array(
+			'state'     => __( 'Waiting', 'bt-mcp' ),
+			'state_key' => 'waiting',
+			'time'      => self::site_time( $created, true ),
+			'sort'      => (int) strtotime( $created . ' UTC' ),
+			'what'      => $is_email ? __( 'Waiting to send an email', 'bt-mcp' ) : self::what( (string) $row['tool_name'] ),
+			'more'      => (string) $row['reason'],
+			'undo'      => __( 'Not run yet', 'bt-mcp' ),
+			'undo_id'   => 0,
+		);
+	}
+
+	/**
+	 * One audit row turned into an Activity row, or null for internal rows.
+	 *
+	 * @param array $row Audit row.
+	 * @return array|null
+	 */
+	private static function audit_row( $row ) {
+		$tool = (string) $row['tool_name'];
+		if ( '' === $tool || 0 === strpos( $tool, 'bt-mcp/' ) || 'attempt' === (string) $row['result'] ) {
+			return null;
+		}
+		$rolled = 'error' === (string) $row['result'] && ( false !== strpos( (string) $row['detail'], 'bt_mcp_change_reverted' ) || false !== strpos( (string) $row['detail'], 'bt_mcp_update_rolled_back' ) );
+		if ( 'ok' !== (string) $row['result'] && ! $rolled ) {
+			return null;
+		}
+		$item = array(
+			'state'     => $rolled ? __( 'Rolled back', 'bt-mcp' ) : __( 'Done', 'bt-mcp' ),
+			'state_key' => $rolled ? 'rolled_back' : 'done',
+			'time'      => self::site_time( (string) $row['logged_at'], false ),
+			'sort'      => (int) strtotime( (string) $row['logged_at'] ),
+			'what'      => self::what( $tool ),
+			'more'      => (string) $row['target'],
+			'undo'      => $rolled ? __( 'Already fixed', 'bt-mcp' ) : self::undo_note( $tool ),
+			'undo_id'   => 0,
+		);
+		if ( $rolled ) {
+			return $item;
+		}
+		if ( preg_match( '/\bundo=(\d+)/', (string) $row['detail'], $m ) ) {
+			$undo = BT_MCP_Undo::row( (int) $m[1] );
+			if ( $undo ) {
+				$item = self::with_undo( $item, $undo );
+			}
+		}
+		return $item;
+	}
+
+	/**
+	 * Fill undo fields from the ledger row.
+	 *
+	 * @param array $item Activity row.
+	 * @param array $undo Ledger row.
+	 * @return array
+	 */
+	private static function with_undo( $item, $undo ) {
+		if ( 'undone' === (string) $undo['status'] ) {
+			$item['state']     = __( 'Undone', 'bt-mcp' );
+			$item['state_key'] = 'undone';
+			$item['undo']      = __( 'Put back', 'bt-mcp' );
+			return $item;
+		}
+		$tool = (string) $undo['tool_name'];
+		if ( in_array( $tool, self::undoable_tools(), true ) && '' !== (string) $undo['after_sha'] ) {
+			$state = json_decode( (string) $undo['state'], true );
+			if ( is_array( $state ) && ! self::has_redacted( $state ) && null !== self::recipe_for( $tool, $state ) ) {
+				$item['undo_id'] = (int) $undo['id'];
+				$item['undo']    = '';
+				return $item;
+			}
+		}
+		$hint = self::hint_text( $undo );
+		if ( '' !== $hint ) {
+			$item['undo'] = $hint;
+		}
+		return $item;
+	}
+
+	/**
+	 * Whether saved state carries a masked secret, so it must not be
+	 * written back as if it were the real value.
+	 *
+	 * @param mixed $state State.
+	 * @return bool
+	 */
+	private static function has_redacted( $state ) {
+		$json = wp_json_encode( $state );
+		return false !== strpos( (string) $json, BT_MCP_Undo::MASK );
+	}
+
+	/**
+	 * Short manual note from the ledger restore hint.
+	 *
+	 * @param array $undo Ledger row.
+	 * @return string
+	 */
+	private static function hint_text( $undo ) {
+		$hint = json_decode( (string) $undo['restore_hint'], true );
+		if ( ! is_array( $hint ) ) {
+			return __( "Can't be undone here", 'bt-mcp' );
+		}
+		if ( isset( $hint['note'] ) && '' !== (string) $hint['note'] ) {
+			return (string) $hint['note'];
+		}
+		return __( 'Undo by hand', 'bt-mcp' );
+	}
+
+	/**
+	 * Where a row without one-click undo points the owner.
+	 *
+	 * @param string $tool Tool.
+	 * @return string
+	 */
+	private static function undo_note( $tool ) {
+		$catalog = bt_mcp_get_tool_catalog();
+		$domain  = isset( $catalog[ $tool ]['domain'] ) ? (string) $catalog[ $tool ]['domain'] : '';
+		if ( in_array( $domain, array( 'posts', 'pages' ), true ) ) {
+			return __( 'See post revisions', 'bt-mcp' );
+		}
+		return __( "Can't be undone here", 'bt-mcp' );
+	}
+
+	/**
+	 * Plain action text for a tool.
+	 *
+	 * @param string $tool Tool.
+	 * @return string
+	 */
+	public static function what( $tool ) {
+		$labels = array(
+			'wp_run_ability'          => __( 'Used an action from another plugin', 'bt-mcp' ),
+			'wp_activate_plugin'      => __( 'Turned on a plugin', 'bt-mcp' ),
+			'wp_deactivate_plugin'    => __( 'Turned off a plugin', 'bt-mcp' ),
+			'wp_switch_theme'         => __( 'Switched the theme', 'bt-mcp' ),
+			'wp_install_theme'        => __( 'Installed a theme', 'bt-mcp' ),
+			'wp_activate_snippet'     => __( 'Turned on a snippet', 'bt-mcp' ),
+			'wp_deactivate_snippet'   => __( 'Turned off a snippet', 'bt-mcp' ),
+			'wp_create_snapshot'      => __( 'Backed up the site', 'bt-mcp' ),
+			'wp_update_template'      => __( 'Changed a template', 'bt-mcp' ),
+			'wp_update_global_styles' => __( 'Changed the global styles', 'bt-mcp' ),
+			'wp_update_custom_css'    => __( 'Changed the Additional CSS', 'bt-mcp' ),
+			'wp_update_site_settings' => __( 'Changed site settings', 'bt-mcp' ),
+			'wp_update_permalink_structure' => __( 'Changed the permalinks', 'bt-mcp' ),
+		);
+		if ( isset( $labels[ $tool ] ) ) {
+			return $labels[ $tool ];
+		}
+		$plain = preg_replace( '/^wp_/', '', (string) $tool );
+		return ucfirst( str_replace( '_', ' ', (string) $plain ) );
+	}
+
+	/**
+	 * Site-time display for a stored timestamp.
+	 *
+	 * @param string $stored Stored timestamp (local for audit, UTC for the queue).
+	 * @param bool   $is_utc Whether the stored value is UTC.
+	 * @return string
+	 */
+	private static function site_time( $stored, $is_utc ) {
+		$local = $is_utc ? get_date_from_gmt( (string) $stored ) : (string) $stored;
+		$ts    = strtotime( $local );
+		if ( false === $ts ) {
+			return (string) $stored;
+		}
+		$today = current_time( 'Y-m-d' );
+		$is_today = 0 === strpos( $local, $today );
+		return date( $is_today ? 'g:i A' : 'M j, g:i A', $ts );
+	}
+
+	/**
+	 * Args that re-read the same item, rebuilt from the saved before-state.
+	 *
+	 * @param string $tool  Tool.
+	 * @param array  $state Saved state.
+	 * @return array|null
+	 */
+	private static function args_for( $tool, $state ) {
+		switch ( $tool ) {
+			case 'wp_activate_plugin':
+			case 'wp_deactivate_plugin':
+				return isset( $state['plugin'] ) ? array( 'plugin' => (string) $state['plugin'] ) : null;
+			case 'wp_switch_theme':
+				return isset( $state['target'] ) ? array( 'stylesheet' => (string) $state['target'] ) : null;
+			case 'wp_install_theme':
+				return array();
+			case 'wp_activate_snippet':
+			case 'wp_deactivate_snippet':
+				return isset( $state['id'] ) ? array( 'id' => (int) $state['id'] ) : null;
+			case 'wp_update_template':
+				return isset( $state['id'], $state['type'] ) ? array( 'id' => (string) $state['id'], 'type' => (string) $state['type'] ) : null;
+			case 'wp_update_site_settings':
+				$names = isset( $state['options'] ) && is_array( $state['options'] ) ? array_keys( $state['options'] ) : array();
+				return $names ? array( 'settings' => array_fill_keys( $names, null ) ) : array();
+			default:
+				return in_array( $tool, array( 'wp_update_global_styles', 'wp_update_custom_css', 'wp_update_theme_mod', 'wp_delete_theme_mod', 'wp_update_permalink_structure' ), true ) ? array() : null;
+		}
+	}
+
+	/**
+	 * Undo recipe for one ledger row.
+	 *
+	 * @param string $tool  Tool.
+	 * @param array  $state Saved before-state.
+	 * @return array|null
+	 */
+	private static function recipe_for( $tool, $state ) {
+		switch ( $tool ) {
+			case 'wp_activate_plugin':
+				return isset( $state['plugin'] ) ? array( 'action' => 'plugin_off', 'plugin' => (string) $state['plugin'] ) : null;
+			case 'wp_deactivate_plugin':
+				return isset( $state['plugin'] ) ? array( 'action' => 'plugin_on', 'plugin' => (string) $state['plugin'] ) : null;
+			case 'wp_switch_theme':
+			case 'wp_install_theme':
+				return isset( $state['stylesheet'] ) ? array( 'action' => 'theme_back', 'stylesheet' => (string) $state['stylesheet'] ) : null;
+			case 'wp_activate_snippet':
+				return isset( $state['id'] ) ? array( 'action' => 'snippet_off', 'id' => (int) $state['id'] ) : null;
+			case 'wp_deactivate_snippet':
+				return isset( $state['id'] ) ? array( 'action' => 'snippet_on', 'id' => (int) $state['id'] ) : null;
+			case 'wp_update_template':
+				return ! empty( $state['wp_id'] ) && isset( $state['content'] ) ? array( 'action' => 'template_restore', 'post_id' => (int) $state['wp_id'], 'content' => (string) $state['content'], 'title' => isset( $state['title'] ) ? (string) $state['title'] : '' ) : null;
+			case 'wp_update_global_styles':
+				return empty( $state['post_id'] ) ? null : array( 'action' => 'global_styles_restore', 'post_id' => (int) $state['post_id'], 'content' => isset( $state['content'] ) ? (string) $state['content'] : '' );
+			case 'wp_update_custom_css':
+				return isset( $state['stylesheet'], $state['css'] ) ? array( 'action' => 'custom_css_restore', 'stylesheet' => (string) $state['stylesheet'], 'css' => (string) $state['css'] ) : null;
+			case 'wp_update_theme_mod':
+			case 'wp_delete_theme_mod':
+				return isset( $state['stylesheet'], $state['theme_mods'] ) ? array(
+					'action'  => 'options_restore',
+					'options' => array(
+						array( 'name' => 'theme_mods_' . (string) $state['stylesheet'], 'value' => $state['theme_mods'], 'exists' => true ),
+					),
+				) : null;
+			case 'wp_update_permalink_structure':
+			case 'wp_update_site_settings':
+				return self::options_recipe( $state, 'wp_update_permalink_structure' === $tool );
+			default:
+				return null;
+		}
+	}
+
+	/**
+	 * Options-restore recipe from saved option values.
+	 *
+	 * @param array $state Saved state.
+	 * @param bool  $flush Whether the rewrite rules also need a flush.
+	 * @return array|null
+	 */
+	private static function options_recipe( $state, $flush ) {
+		if ( empty( $state['options'] ) || ! is_array( $state['options'] ) ) {
+			return null;
+		}
+		$entries = array();
+		foreach ( $state['options'] as $name => $value ) {
+			$entries[] = array( 'name' => (string) $name, 'value' => $value, 'exists' => true );
+		}
+		return array( 'action' => 'options_restore', 'options' => $entries, 'flush_rewrite' => (bool) $flush );
+	}
+
+	/**
+	 * Put one agent change back. Refuses when the item changed since the
+	 * agent changed it, or when the row has no after-change fingerprint.
+	 *
+	 * @param int $undo_id Ledger id.
+	 * @return array|WP_Error
+	 */
+	public static function undo( $undo_id ) {
+		if ( ! current_user_can( 'manage_options' ) ) {
+			BT_MCP_Audit::log( 'bt-mcp/admin-undo', array( 'undo' => (int) $undo_id ), 'denied', 'bt_mcp_forbidden' );
+			return new WP_Error( 'bt_mcp_forbidden', __( 'Undoing a change needs manage_options.', 'bt-mcp' ) );
+		}
+		$row = BT_MCP_Undo::row( (int) $undo_id );
+		if ( ! $row ) {
+			return new WP_Error( 'bt_mcp_undo_missing', __( 'That change is no longer in the undo list.', 'bt-mcp' ) );
+		}
+		if ( 'undone' === (string) $row['status'] ) {
+			return new WP_Error( 'bt_mcp_undo_done', __( 'That change was already undone.', 'bt-mcp' ) );
+		}
+		$tool  = (string) $row['tool_name'];
+		$caps  = array(
+			'wp_activate_plugin'            => 'activate_plugins',
+			'wp_deactivate_plugin'          => 'activate_plugins',
+			'wp_switch_theme'               => 'switch_themes',
+			'wp_install_theme'              => 'switch_themes',
+			'wp_update_custom_css'          => 'edit_theme_options',
+			'wp_update_global_styles'       => 'edit_theme_options',
+			'wp_update_theme_mod'           => 'edit_theme_options',
+			'wp_delete_theme_mod'           => 'edit_theme_options',
+			'wp_update_template'            => 'edit_theme_options',
+		);
+		if ( isset( $caps[ $tool ] ) && ! current_user_can( $caps[ $tool ] ) ) {
+			BT_MCP_Audit::log( 'bt-mcp/admin-undo', array( 'undo' => (int) $undo_id ), 'denied', 'bt_mcp_forbidden' );
+			return new WP_Error( 'bt_mcp_forbidden', __( 'Undoing this change needs a higher permission.', 'bt-mcp' ) );
+		}
+		$state = json_decode( (string) $row['state'], true );
+		if ( ! is_array( $state ) || self::has_redacted( $state ) ) {
+			return self::manual_error();
+		}
+		if ( '' === (string) $row['after_sha'] ) {
+			return self::manual_error();
+		}
+		$args   = self::args_for( $tool, $state );
+		$recipe = self::recipe_for( $tool, $state );
+		if ( null === $args || null === $recipe ) {
+			return self::manual_error();
+		}
+		$stale_check = static function () use ( $tool, $args, $row, $undo_id ) {
+			$now = BT_MCP_Undo::capture( $tool, $args );
+			$sha = is_array( $now ) && isset( $now['state_sha'] ) ? (string) $now['state_sha'] : '';
+			if ( '' === $sha || ! hash_equals( (string) $row['after_sha'], $sha ) ) {
+				BT_MCP_Audit::log( 'bt-mcp/admin-undo', array( 'undo' => (int) $undo_id ), 'denied', 'bt_mcp_undo_stale' );
+				return new WP_Error( 'bt_mcp_undo_stale', __( 'This item changed since the agent changed it, so nothing was undone.', 'bt-mcp' ), array( 'status' => 409 ) );
+			}
+			return true;
+		};
+		$result = BT_MCP_Change_Guard::undo_now( $recipe, $stale_check );
+		if ( isset( $result['error'] ) && is_wp_error( $result['error'] ) ) {
+			return $result['error'];
+		}
+		if ( empty( $result['ok'] ) ) {
+			$reason = isset( $result['reason'] ) && '' !== (string) $result['reason'] ? (string) $result['reason'] : __( 'the item could not be put back', 'bt-mcp' );
+			BT_MCP_Audit::log( 'bt-mcp/admin-undo', array( 'undo' => (int) $undo_id ), 'error', $reason );
+			return new WP_Error( 'bt_mcp_undo_failed', sprintf( __( 'Nothing was undone: %s', 'bt-mcp' ), $reason ), array( 'status' => 409 ) );
+		}
+		if ( isset( $result['site'] ) && 'failed' === $result['site'] ) {
+			BT_MCP_Audit::log( 'bt-mcp/admin-undo', array( 'undo' => (int) $undo_id ), 'error', 'site still fails' );
+			return new WP_Error( 'bt_mcp_undo_site_failed', __( 'The change was put back, but the site still fails its check. Fix the site by hand.', 'bt-mcp' ), array( 'status' => 409 ) );
+		}
+		BT_MCP_Undo::mark_undone( (int) $undo_id );
+		$done = isset( $result['done'] ) && is_array( $result['done'] ) ? implode( '; ', $result['done'] ) : '';
+		BT_MCP_Audit::log( 'bt-mcp/admin-undo', array( 'undo' => (int) $undo_id ), 'ok', 'tool=' . $tool . ' ' . $done );
+		return array( 'status' => 'done', 'message' => sprintf( __( 'Undone: %s', 'bt-mcp' ), self::what( $tool ) ) );
+	}
+
+	/**
+	 * Refusal for a row only a person can undo.
+	 *
+	 * @return WP_Error
+	 */
+	private static function manual_error() {
+		return new WP_Error( 'bt_mcp_undo_manual', __( 'This change has no one-click undo. Use the hint beside it.', 'bt-mcp' ), array( 'status' => 409 ) );
+	}
+
+	/**
+	 * admin-post handler: nonce, undo, then back to the Activity tab.
+	 */
+	public static function handle_post() {
+		check_admin_referer( self::ACTION );
+		// phpcs:ignore WordPress.Security.NonceVerification.Missing -- verified by check_admin_referer() above.
+		$id     = isset( $_POST['undo_id'] ) ? absint( wp_unslash( $_POST['undo_id'] ) ) : 0;
+		$result = self::undo( $id );
+		$key    = is_wp_error( $result ) ? $result->get_error_message() : (string) $result['message'];
+		set_transient( 'bt_mcp_activity_msg_' . (int) get_current_user_id(), $key, 5 * MINUTE_IN_SECONDS );
+		set_transient( 'bt_mcp_activity_ok_' . (int) get_current_user_id(), is_wp_error( $result ) ? '0' : '1', 5 * MINUTE_IN_SECONDS );
+		wp_safe_redirect( add_query_arg( array( 'page' => 'bt-mcp', 'tab' => 'activity' ), admin_url( 'options-general.php' ) ) );
+		exit;
+	}
+}

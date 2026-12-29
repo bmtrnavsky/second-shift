@@ -53,6 +53,7 @@ class BT_MCP_Undo {
 			target varchar(190) NOT NULL DEFAULT '',
 			state longtext NOT NULL,
 			state_sha char(64) NOT NULL DEFAULT '',
+			after_sha char(64) NOT NULL DEFAULT '',
 			bytes int(10) unsigned NOT NULL DEFAULT 0,
 			status varchar(20) NOT NULL DEFAULT 'captured',
 			restore_hint longtext NOT NULL,
@@ -353,6 +354,70 @@ class BT_MCP_Undo {
 			return new WP_Error( 'bt_mcp_write_mismatch', 'The undo ledger row did not read back as written. Nothing was changed.', array( 'status' => 500 ) );
 		}
 		return $id;
+	}
+
+	/**
+	 * Whether the ledger has the after-change fingerprint column.
+	 *
+	 * @return bool
+	 */
+	public static function has_after_sha_column() {
+		global $wpdb;
+		$table = self::table();
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name is prefix plus a constant; the column name is a bound value.
+		$col = $wpdb->get_var( $wpdb->prepare( "SHOW COLUMNS FROM {$table} LIKE %s", 'after_sha' ) );
+		return 'after_sha' === $col;
+	}
+
+	/**
+	 * Store the item's fingerprint right after the agent's change, so the
+	 * one-click undo can refuse when the item moved again since.
+	 *
+	 * @param int    $id   Ledger id.
+	 * @param string $sha  Fingerprint after the change.
+	 * @return bool
+	 */
+	public static function set_after( $id, $sha ) {
+		global $wpdb;
+		$sha = substr( (string) $sha, 0, 64 );
+		if ( (int) $id <= 0 || '' === $sha ) {
+			return false;
+		}
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- our table; a write is never cached.
+		$wpdb->update( self::table(), array( 'after_sha' => $sha ), array( 'id' => (int) $id ) );
+		$row = self::row( $id );
+		return $row && hash_equals( $sha, (string) $row['after_sha'] );
+	}
+
+	/**
+	 * Re-run the tool's capture after a successful change and store that
+	 * fingerprint. A missing tool file or an unavailable target just leaves
+	 * the row without a fingerprint, so the screen shows the manual hint.
+	 *
+	 * @param int    $id   Ledger id.
+	 * @param string $tool Tool.
+	 * @param array  $args Args.
+	 */
+	public static function record_after( $id, $tool, $args ) {
+		$capture = self::capture( $tool, $args );
+		if ( is_array( $capture ) && ! empty( $capture['state_sha'] ) ) {
+			self::set_after( $id, (string) $capture['state_sha'] );
+		}
+	}
+
+	/**
+	 * Mark a row as undone by the owner so the list stops offering the
+	 * button.
+	 *
+	 * @param int $id Ledger id.
+	 * @return bool True when the row reads back as undone.
+	 */
+	public static function mark_undone( $id ) {
+		global $wpdb;
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- our table; a write is never cached.
+		$wpdb->update( self::table(), array( 'status' => 'undone' ), array( 'id' => (int) $id ) );
+		$row = self::row( $id );
+		return $row && 'undone' === (string) $row['status'];
 	}
 
 	/**

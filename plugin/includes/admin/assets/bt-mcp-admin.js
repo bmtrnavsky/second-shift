@@ -1,0 +1,98 @@
+/* Second Shift settings screen niceties. Every setting also saves without this file. */
+(function () {
+  var root = document.querySelector('.ss');
+  if (!root) {
+    return;
+  }
+  root.classList.add('js-on');
+
+  var bar = document.getElementById('ss-savebar');
+  var btn = document.getElementById('ss-save-btn');
+  var err = document.getElementById('ss-savebar-err');
+  var yoloWrap = document.getElementById('ss-savebar-yolo');
+  var yoloBox = document.getElementById('ss-savebar-yolo-box');
+  var current = null;
+
+  function modeValue(form) {
+    var picked = form.querySelector('input[name="bt_mcp_mode"]:checked');
+    return picked ? picked.value : '';
+  }
+
+  function showBar(form) {
+    current = form;
+    bar.hidden = false;
+    btn.name = form.dataset.submitName || '';
+    btn.value = '1';
+    var isMode = form.id === 'bt-mcp-mode-form';
+    var switching = isMode && modeValue(form) === 'yolo' && form.dataset.savedMode !== 'yolo';
+    yoloWrap.hidden = !switching;
+    yoloWrap.style.display = switching ? '' : 'none';
+    err.textContent = '';
+  }
+
+  root.querySelectorAll('form.ss-track').forEach(function (form) {
+    form.dataset.savedMode = modeValue(form);
+    form.addEventListener('change', function () {
+      showBar(form);
+      var sw = form.querySelector('.ss-sw:focus');
+      if (sw) {
+        var state = sw.closest('.ss-switch-row').querySelector('.ss-switch-state');
+        if (state) {
+          state.textContent = sw.checked ? 'On' : 'Asks';
+          state.classList.toggle('is-on', sw.checked);
+        }
+      }
+    });
+  });
+
+  if (btn) {
+    btn.addEventListener('click', function () {
+      if (!current) {
+        return;
+      }
+      if (current.dataset.submitName === 'bt_mcp_save_mode' && current.id === 'bt-mcp-mode-form') {
+        var switching = modeValue(current) === 'yolo' && current.dataset.savedMode !== 'yolo';
+        if (switching && !yoloBox.checked) {
+          err.textContent = 'Tick the box first';
+          return;
+        }
+        if (switching && yoloBox.checked) {
+          current.querySelectorAll('input[name="bt_mcp_yolo_owner_confirm"]').forEach(function (box) {
+            box.checked = true;
+          });
+        }
+        if (!switching) {
+          yoloBox.checked = false;
+        }
+        if (switching && !yoloBox.checked) {
+          current.querySelectorAll('input[name="bt_mcp_yolo_owner_confirm"]').forEach(function (box) {
+            box.checked = false;
+          });
+        }
+      }
+      if (typeof current.requestSubmit === 'function') {
+        var named = current.dataset.submitName;
+        var hidden = document.createElement('input');
+        hidden.type = 'hidden';
+        hidden.name = named;
+        hidden.value = '1';
+        current.appendChild(hidden);
+        current.requestSubmit();
+      } else {
+        current.submit();
+      }
+    });
+  }
+
+  var lookForm = document.getElementById('bt-mcp-look-form');
+  if (lookForm) {
+    lookForm.addEventListener('change', function () {
+      var saveLook = lookForm.querySelector('[name="bt_mcp_save_look"]');
+      if (saveLook && typeof lookForm.requestSubmit === 'function') {
+        lookForm.requestSubmit(saveLook);
+      } else {
+        lookForm.submit();
+      }
+    });
+  }
+})();
