@@ -430,6 +430,15 @@ function test_template_guard() {
 	c4b_eq( get_post( 700 )->post_content, 'OLD_TEMPLATE', 'old template is back on the next request' );
 	c4b_eq( get_option( 'bt_mcp_open_change', false ), false, 'template crash recovery clears the marker' );
 	c4b_eq( BT_MCP_Change_Lock::held(), false, 'template crash recovery releases the lock' );
+
+	// Second-part recovery writes posts, so it must run after WordPress has
+	// defined its functionality constants (after plugins_loaded).
+	$boot  = isset( $GLOBALS['plugin_sources']['bt-mcp.php'] ) ? (string) $GLOBALS['plugin_sources']['bt-mcp.php'] : '';
+	$start = strpos( $boot, 'function bt_mcp_boot' );
+	$end   = false === $start ? false : strpos( $boot, "add_action( 'plugins_loaded'", $start );
+	$fn    = ( false === $start || false === $end ) ? '' : substr( $boot, $start, $end - $start );
+	c4b_ok( '' !== $fn && false === strpos( $fn, 'after_load_recovery' ), 'second-part recovery is not on plugins_loaded' );
+	c4b_ok( false !== strpos( $boot, "add_action( 'init', array( 'BT_MCP_Change_Guard', 'after_load_recovery' )" ), 'second-part recovery runs at init' );
 }
 
 function test_blocksy_toggle_guard() {

@@ -35,6 +35,12 @@ that started it dies.
 - An open-change marker (`bt_mcp_open_change`) records what changed, how to undo
   it and when it started. The next request cleans it up only when nobody holds
   the change lock.
+- When that cleanup changes which plugins are active, the current page is
+  reloaded once so WordPress loads the corrected plugin list. WP-CLI requests
+  and non-GET requests skip the reload; the change is saved and the next request
+  loads cleanly.
+- A snippet that breaks the site is switched off again, then the site is
+  checked once more. The result says plainly if the site still fails.
 
 ## Limits
 

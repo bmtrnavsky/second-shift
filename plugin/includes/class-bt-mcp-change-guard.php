@@ -800,27 +800,26 @@ class BT_MCP_Change_Guard {
 	}
 
 	/**
-	 * Drop a plugin from the list WordPress already built to include on this
-	 * request, so an early recovery does not load the plugin it just switched
-	 * off.
+	 * WordPress built this request's plugin include list before any plugin
+	 * loaded, so a recovery that changes who is active only takes full effect
+	 * on a fresh request. Reload once for web requests to deliver that.
 	 *
-	 * @param string $plugin Plugin entry file.
+	 * @param bool $changed Whether the active plugin membership changed.
 	 */
-	private static function skip_current_plugin_load( $plugin ) {
-		$plugin = (string) $plugin;
-		if ( '' === $plugin || ! function_exists( 'wp_get_active_and_valid_plugins' ) || empty( $GLOBALS['plugins'] ) || ! is_array( $GLOBALS['plugins'] ) ) {
+	private static function reload_after_recovery( $changed ) {
+		if ( ! $changed || headers_sent() || defined( 'WP_CLI' ) || empty( $_SERVER['REQUEST_METHOD'] ) || empty( $_SERVER['REQUEST_URI'] ) ) {
 			return;
 		}
-		$needle = '/' . ltrim( str_replace( '\\', '/', $plugin ), '/' );
-		$keep   = array();
-		foreach ( $GLOBALS['plugins'] as $file ) {
-			$norm = str_replace( '\\', '/', (string) $file );
-			if ( substr( $norm, -strlen( $needle ) ) === $needle ) {
-				continue;
-			}
-			$keep[] = $file;
+		if ( function_exists( 'did_action' ) && did_action( 'plugins_loaded' ) ) {
+			return;
 		}
-		$GLOBALS['plugins'] = $keep;
+		$method = isset( $_SERVER['REQUEST_METHOD'] ) ? strtoupper( (string) $_SERVER['REQUEST_METHOD'] ) : 'GET';
+		$uri    = isset( $_SERVER['REQUEST_URI'] ) ? str_replace( array( "\r", "\n" ), '', (string) $_SERVER['REQUEST_URI'] ) : '/';
+		if ( '' === $uri || '/' !== $uri[0] ) {
+			$uri = '/';
+		}
+		header( 'Location: ' . $uri, true, in_array( $method, array( 'GET', 'HEAD' ), true ) ? 302 : 307 );
+		exit;
 	}
 
 	/**
@@ -1016,6 +1015,7 @@ class BT_MCP_Change_Guard {
 		if ( 'snippet' === $marker['type'] && ! defined( 'CODE_SNIPPETS_SAFE_MODE' ) ) {
 			define( 'CODE_SNIPPETS_SAFE_MODE', true );
 		}
+		$membership_changed = false;
 		if ( empty( $marker['first_done'] ) ) {
 			if ( 'change' === $marker['type'] && ! self::early_undo( $marker ) ) {
 				BT_MCP_Change_Lock::release();
@@ -1026,13 +1026,15 @@ class BT_MCP_Change_Guard {
 				BT_MCP_Change_Lock::release();
 				return false;
 			}
+			$active_before = array_values( (array) get_option( 'active_plugins', array() ) );
 			if ( ! self::restore_state( $marker ) ) {
 				BT_MCP_Change_Lock::release();
 				return false;
 			}
-			if ( 'change' === $marker['type'] && isset( $marker['undo']['action'] ) && 'plugin_off' === $marker['undo']['action'] ) {
-				self::skip_current_plugin_load( isset( $marker['undo']['plugin'] ) ? $marker['undo']['plugin'] : '' );
-			}
+			$active_after = array_values( (array) get_option( 'active_plugins', array() ) );
+			sort( $active_before );
+			sort( $active_after );
+			$membership_changed = $active_before !== $active_after;
 		}
 		if ( ! empty( $marker['needs_second'] ) ) {
 			$marker['first_done'] = true;
@@ -1048,6 +1050,7 @@ class BT_MCP_Change_Guard {
 		self::stop_open_change( $before );
 		delete_option( self::MARKER );
 		BT_MCP_Change_Lock::release();
+		self::reload_after_recovery( $membership_changed );
 		return true;
 	}
 

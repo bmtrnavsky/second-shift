@@ -133,7 +133,6 @@ register_deactivation_hook( __FILE__, array( 'BT_MCP_Lifecycle', 'deactivate' ) 
  * Boot after all plugins load so the mcp-adapter (if present) is ready.
  */
 function bt_mcp_boot() {
-	BT_MCP_Change_Guard::after_load_recovery();
 	// Schema upgrade (v2: audit `target`; v3: undo + pending tables; v5:
 	// undo restore_hint LONGTEXT; v6: pending queue keeps credential scope;
 	// v7: pending queue row type for held emails); dbDelta is idempotent.
@@ -148,6 +147,9 @@ function bt_mcp_boot() {
 	}
 }
 add_action( 'plugins_loaded', 'bt_mcp_boot' );
+// Second-part recovery writes posts, which needs the functionality constants
+// (WordPress defines those after plugins_loaded). Init is the first hook after.
+add_action( 'init', array( 'BT_MCP_Change_Guard', 'after_load_recovery' ), -9999 );
 
 /**
  * Cron runner for a scheduled headless restore (wp_restore_snapshot). The

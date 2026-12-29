@@ -1246,6 +1246,7 @@ function bt_mcp_handle_wp_activate_snippet( $args ) {
 		BT_MCP_Change_Guard::cancel_change( $guard );
 		return new WP_Error( 'bt_mcp_snippet_invalid', wp_strip_all_tags( (string) $result ) . ' Nothing was changed.', array( 'status' => 409 ) );
 	}
+	BT_MCP_Change_Guard::maybe_kill( 'after_change' );
 	$read = BT_MCP_Snippets_Adapter::fresh( $id );
 	if ( ! $read || empty( $read->active ) ) {
 		BT_MCP_Change_Guard::cancel_change( $guard );
@@ -1279,24 +1280,34 @@ function bt_mcp_handle_wp_activate_snippet( $args ) {
 	}
 	if ( 'failed' === $cmp['state'] ) {
 		BT_MCP_Snippets_Adapter::deactivate( $id );
-		$back = BT_MCP_Snippets_Adapter::fresh( $id );
-		$off  = $back && empty( $back->active );
+		$back  = BT_MCP_Snippets_Adapter::fresh( $id );
+		$off   = $back && empty( $back->active );
+		$still = true;
 		if ( $off ) {
+			$recheck = BT_MCP_Site_Check::after( $guard['before'], $guard['targets'] );
+			$rc      = BT_MCP_Site_Check::compare( $guard['before'], $recheck );
+			$still   = 'failed' === $rc['state'];
 			BT_MCP_Change_Guard::cancel_change( $guard );
 		} else {
 			// Leave the marker open so the next request tries to switch it off.
 			BT_MCP_Change_Guard::abandon_change();
 		}
+		if ( ! $off ) {
+			$message = sprintf( 'Snippet %d broke the site after activation and could NOT be switched off. Deactivate it in the Snippets screen or with ?snippets-safe-mode=1 now.', $id );
+		} elseif ( $still ) {
+			$message = sprintf( 'Snippet %d broke the site after activation. It was switched off again (verified), but the site still fails. Fix the site by hand; do not activate the same snippet again.', $id );
+		} else {
+			$message = sprintf( 'Snippet %d broke the site after activation, so it was switched off again (verified). Fix the code, then activate again.', $id );
+		}
 		return new WP_Error(
 			'bt_mcp_snippet_health_failed',
-			$off
-				? sprintf( 'Snippet %d broke the site after activation, so it was switched off again (verified). Fix the code, then activate again.', $id )
-				: sprintf( 'Snippet %d broke the site after activation and could NOT be switched off. Deactivate it in the Snippets screen or with ?snippets-safe-mode=1 now.', $id ),
+			$message,
 			array(
-				'status'      => 500,
-				'id'          => $id,
-				'rolled_back' => $off,
-				'checks'      => BT_MCP_Site_Check::checks_from_snapshot( $after ),
+				'status'       => 500,
+				'id'           => $id,
+				'rolled_back'  => $off,
+				'still_broken' => $still,
+				'checks'       => BT_MCP_Site_Check::checks_from_snapshot( $after ),
 			)
 		);
 	}
