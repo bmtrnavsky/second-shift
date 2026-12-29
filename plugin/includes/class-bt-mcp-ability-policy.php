@@ -330,6 +330,25 @@ function bt_mcp_ability_category_order_add_note( $input ) {
 }
 
 /**
+ * Conditional category for woocommerce/settings-update: email settings groups
+ * (email, email_*) go to email because they can switch on or rewrite store
+ * emails; other groups are settings. Unknown input is treated as email.
+ *
+ * @param mixed $input Ability input.
+ * @return string
+ */
+function bt_mcp_ability_category_wc_settings_update( $input ) {
+	if ( ! is_array( $input ) || ! isset( $input['group'] ) || ! is_string( $input['group'] ) || '' === trim( $input['group'] ) ) {
+		return 'email';
+	}
+	$group = strtolower( trim( $input['group'] ) );
+	if ( 'email' === $group || 0 === strpos( $group, 'email_' ) ) {
+		return 'email';
+	}
+	return 'settings';
+}
+
+/**
  * Fingerprint of the ability's annotations and input schema. A Run choice
  * falls back to Ask when this changes.
  *

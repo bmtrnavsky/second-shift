@@ -51,6 +51,37 @@ class BT_MCP_Activity {
 	}
 
 	/**
+	 * Abilities callable via wp_run_ability that really have one-click undo.
+	 *
+	 * @return string[]
+	 */
+	public static function undoable_abilities() {
+		return array(
+			'wpcode/set-snippet-status',
+		);
+	}
+
+	/**
+	 * Whether a specific tool call (including wp_run_ability's target ability)
+	 * has one-click undo on the Activity tab.
+	 *
+	 * @param string     $tool Tool name.
+	 * @param array|null $args Call arguments when available.
+	 * @return bool
+	 */
+	public static function is_undoable_call( $tool, $args = null ) {
+		$tool = (string) $tool;
+		if ( ! in_array( $tool, self::undoable_tools(), true ) ) {
+			return false;
+		}
+		if ( 'wp_run_ability' === $tool ) {
+			$ability = is_array( $args ) && isset( $args['ability'] ) && is_string( $args['ability'] ) ? $args['ability'] : '';
+			return in_array( $ability, self::undoable_abilities(), true );
+		}
+		return true;
+	}
+
+	/**
 	 * Rows for the Activity tab, newest first, filtered by state.
 	 *
 	 * @param string $filter    all, done, rolled_back or waiting.
@@ -432,7 +463,7 @@ class BT_MCP_Activity {
 			case 'wp_update_site_settings':
 				return self::options_recipe( $state, 'wp_update_permalink_structure' === $tool );
 			case 'wp_run_ability':
-				if ( isset( $state['ability'], $state['id'] ) && 'wpcode/set-snippet-status' === (string) $state['ability'] && (int) $state['id'] > 0 && isset( $state['active'] ) && is_bool( $state['active'] ) ) {
+				if ( isset( $state['ability'], $state['id'] ) && in_array( (string) $state['ability'], self::undoable_abilities(), true ) && (int) $state['id'] > 0 && isset( $state['active'] ) && is_bool( $state['active'] ) ) {
 					return array(
 						'action' => $state['active'] ? 'wpcode_on' : 'wpcode_off',
 						'id'     => (int) $state['id'],

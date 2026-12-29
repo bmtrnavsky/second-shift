@@ -870,7 +870,7 @@ class BT_MCP_Admin_Screen {
 				<dt><?php esc_html_e( 'When', 'bt-mcp' ); ?></dt>
 				<dd><?php echo esc_html( self::utc_time( (string) $row['created_at'] ) ); ?></dd>
 				<dt><?php esc_html_e( 'Undo', 'bt-mcp' ); ?></dt>
-				<dd><?php echo esc_html( self::approval_undo( (string) $row['tool_name'] ) ); ?></dd>
+				<dd><?php echo esc_html( self::approval_undo( (string) $row['tool_name'], $args ) ); ?></dd>
 			</dl>
 			<div class="ss-detail-box"><?php echo esc_html( $detail ); ?></div>
 			<?php if ( ! is_wp_error( $can ) ) : ?>
@@ -1002,11 +1002,12 @@ class BT_MCP_Admin_Screen {
 	/**
 	 * Plain undo line for a waiting call.
 	 *
-	 * @param string $tool Tool.
+	 * @param string     $tool Tool.
+	 * @param array|null $args Decrypted call args.
 	 * @return string
 	 */
-	private static function approval_undo( $tool ) {
-		if ( in_array( $tool, BT_MCP_Activity::undoable_tools(), true ) ) {
+	private static function approval_undo( $tool, $args = null ) {
+		if ( BT_MCP_Activity::is_undoable_call( $tool, $args ) ) {
 			return __( 'Can be undone after it runs', 'bt-mcp' );
 		}
 		return __( "Can't be undone", 'bt-mcp' );

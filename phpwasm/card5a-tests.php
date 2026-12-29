@@ -909,5 +909,83 @@ function test_screen_truth_fixes() {
 	$upg_ov = ob_get_clean();
 	c5_ok( false !== strpos( $upg_ov, 'YOLO replaces the old full-autonomy checkbox' ), 'upgraded site shows YOLO replaces autonomy note' );
 	delete_option( 'bt_mcp_upgraded_from_legacy' );
+
+	// Follow-up: Approvals Undo line checks the ability, not only the tool name.
+	c5_ok( true === BT_MCP_Activity::is_undoable_call( 'wp_run_ability', array( 'ability' => 'wpcode/set-snippet-status' ) ), 'wpcode/set-snippet-status is undoable' );
+	c5_ok( false === BT_MCP_Activity::is_undoable_call( 'wp_run_ability', array( 'ability' => 'woocommerce/order-update-status' ) ), 'woocommerce/order-update-status is not undoable' );
+	c5_ok( false === BT_MCP_Activity::is_undoable_call( 'wp_run_ability', array( 'ability' => 'ninjaforms/add-action' ) ), 'ninjaforms/add-action is not undoable' );
+	c5_ok( false === BT_MCP_Activity::is_undoable_call( 'wp_run_ability', null ), 'wp_run_ability with unreadable args is not undoable' );
+	c5_ok( true === BT_MCP_Activity::is_undoable_call( 'wp_switch_theme', array() ), 'built-in undoable tool stays undoable' );
+	c5_ok( false === BT_MCP_Activity::is_undoable_call( 'wp_delete_user', array() ), 'built-in non-undoable tool stays non-undoable' );
+
+	// Render the real Approvals tab for both wp_run_ability cases.
+	c5_reset();
+	set_transient( 'bt_mcp_screen_health', array( 'site' => 'ok', 'at' => time() ), 300 );
+	$future = gmdate( 'Y-m-d H:i:s', time() + 3600 );
+	$now    = gmdate( 'Y-m-d H:i:s' );
+	$GLOBALS['tables']['wp_bt_mcp_pending'] = array(
+		1 => array(
+			'id'           => 1,
+			'approval_id'  => 'ap_wpcode_undo',
+			'type'         => 'call',
+			'status'       => 'pending',
+			'user_id'      => 1,
+			'tool_name'    => 'wp_run_ability',
+			'target'       => 'wpcode/set-snippet-status',
+			'reason'       => 'Switch snippet status.',
+			'args_enc'     => BT_MCP_Queue::encrypt( array( 'ability' => 'wpcode/set-snippet-status', 'input' => array( 'id' => 5, 'active' => true ), 'dry_run' => false ) ),
+			'created_at'   => $now,
+			'expires_at'   => $future,
+		),
+	);
+	$_GET = array( 'page' => 'bt-mcp', 'tab' => 'approvals' );
+	ob_start();
+	BT_MCP_Admin_Screen::render();
+	$undo_yes = ob_get_clean();
+	c5_ok( false !== strpos( $undo_yes, 'Can be undone after it runs' ), 'Approvals card for wpcode/set-snippet-status says it can be undone' );
+	c5_ok( false === strpos( $undo_yes, 'Can&#039;t be undone' ), 'Approvals card for wpcode/set-snippet-status does not say cannot be undone' );
+
+	$GLOBALS['tables']['wp_bt_mcp_pending'] = array(
+		2 => array(
+			'id'           => 2,
+			'approval_id'  => 'ap_wc_noundo',
+			'type'         => 'call',
+			'status'       => 'pending',
+			'user_id'      => 1,
+			'tool_name'    => 'wp_run_ability',
+			'target'       => 'woocommerce/order-update-status',
+			'reason'       => 'Update order status.',
+			'args_enc'     => BT_MCP_Queue::encrypt( array( 'ability' => 'woocommerce/order-update-status', 'input' => array( 'id' => 42, 'status' => 'completed' ), 'dry_run' => false ) ),
+			'created_at'   => $now,
+			'expires_at'   => $future,
+		),
+	);
+	ob_start();
+	BT_MCP_Admin_Screen::render();
+	$undo_no = ob_get_clean();
+	c5_ok( false !== strpos( $undo_no, 'Can&#039;t be undone' ), 'Approvals card for woocommerce/order-update-status says it cannot be undone' );
+	c5_ok( false === strpos( $undo_no, 'Can be undone after it runs' ), 'Approvals card for woocommerce/order-update-status does not claim one-click undo' );
+
+	$GLOBALS['tables']['wp_bt_mcp_pending'] = array(
+		3 => array(
+			'id'           => 3,
+			'approval_id'  => 'ap_corrupt_noundo',
+			'type'         => 'call',
+			'status'       => 'pending',
+			'user_id'      => 1,
+			'tool_name'    => 'wp_run_ability',
+			'target'       => 'unknown/ability',
+			'reason'       => 'Unreadable args.',
+			'args_enc'     => 'not-valid-ciphertext',
+			'created_at'   => $now,
+			'expires_at'   => $future,
+		),
+	);
+	ob_start();
+	BT_MCP_Admin_Screen::render();
+	$undo_corrupt = ob_get_clean();
+	c5_ok( false !== strpos( $undo_corrupt, 'Can&#039;t be undone' ), 'Approvals card for wp_run_ability with unreadable args says it cannot be undone' );
+	c5_ok( false === strpos( $undo_corrupt, 'Can be undone after it runs' ), 'Approvals card with unreadable args does not claim one-click undo' );
+	$GLOBALS['tables']['wp_bt_mcp_pending'] = array();
 	$_GET = array();
 }

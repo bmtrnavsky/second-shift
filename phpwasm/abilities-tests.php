@@ -1582,7 +1582,10 @@ function test_ability_policy() {
 	}
 	eq( bt_mcp_ability_action_category( 'woocommerce/order-update', 'Update order', '', 'destructive', null ), 'money', 'table override: order-update is money' );
 	eq( bt_mcp_ability_action_category( 'woocommerce/order-send-email', 'Send order email', '', 'additive', null ), 'email', 'table override: order-send-email is email' );
-	eq( bt_mcp_ability_action_category( 'woocommerce/settings-update', 'Update settings', '', 'destructive', null ), 'settings', 'table override: settings-update is settings' );
+	eq( bt_mcp_ability_action_category( 'woocommerce/settings-update', 'Update settings', '', 'destructive', null ), 'email', 'conditional table: settings-update unknown input is stricter email' );
+	eq( bt_mcp_ability_action_category( 'woocommerce/settings-update', 'Update settings', '', 'destructive', array( 'group' => 'email_new_order' ) ), 'email', 'conditional table: settings-update email_new_order group is email' );
+	eq( bt_mcp_ability_action_category( 'woocommerce/settings-update', 'Update settings', '', 'destructive', array( 'group' => 'email' ) ), 'email', 'conditional table: settings-update email group is email' );
+	eq( bt_mcp_ability_action_category( 'woocommerce/settings-update', 'Update settings', '', 'destructive', array( 'group' => 'general' ) ), 'settings', 'conditional table: settings-update general group is settings' );
 	eq( bt_mcp_ability_action_category( 'woocommerce/product-update', 'Update product', '', 'destructive', null ), 'content', 'table override: product-update is content' );
 	eq( bt_mcp_ability_action_category( 'woocommerce/order-add-note', 'Add order note', '', 'additive', array( 'customer_note' => true ) ), 'email', 'conditional table: customer note is email' );
 	eq( bt_mcp_ability_action_category( 'woocommerce/order-add-note', 'Add order note', '', 'additive', array( 'customer_note' => false ) ), 'content', 'conditional table: private note is content' );
@@ -2437,6 +2440,21 @@ function test_ability_policy() {
 	eq( bt_mcp_ability_keyword_category( 'tools/do-it', 'Manage Member', 'Promotes a subscriber to administrator role.' ), 'users', 'real user promotion phrase in description stays users' );
 	eq( bt_mcp_ability_action_category( 'woocommerce/order-delete', 'Delete order', 'Move an order to the trash.', 'destructive' ), 'money', 'woocommerce/order-delete is money in shipped table' );
 	eq( bt_mcp_ability_action_category( 'ninjaforms/get-plugin-settings', 'Get Plugin Settings', 'Retrieve global plugin settings.', 'additive' ), 'read', 'ninjaforms/get-plugin-settings is read in shipped table' );
+
+	// Follow-up: Ninja Forms email-capable actions & WPCode headers/footers.
+	foreach ( array( 'ninjaforms/add-action', 'ninjaforms/update-action', 'ninjaforms/create-form', 'ninjaforms/import-form', 'ninjaforms/duplicate-form', 'ninjaforms/process-submission' ) as $nf_email ) {
+		eq( bt_mcp_ability_action_category( $nf_email, 'Ninja Action', 'Manages a form or action.', 'additive', null ), 'email', $nf_email . ' is email in shipped table' );
+		foreach ( array( 'safe', 'smart', 'yolo' ) as $m ) {
+			eq( bt_mcp_ability_default_action( 'email', 'additive', $m ), 'wait', $nf_email . ' defaults to Ask in ' . $m );
+		}
+	}
+	// Non-email Ninja Forms write actions stay content/settings (not inflated to email).
+	eq( bt_mcp_ability_action_category( 'ninjaforms/add-field', 'Add Field', 'Inserts a form field.', 'additive', null ), 'content', 'ninjaforms/add-field stays content' );
+	eq( bt_mcp_ability_action_category( 'ninjaforms/delete-action', 'Delete Action', 'Deletes an action from a form.', 'destructive', null ), 'content', 'ninjaforms/delete-action stays content' );
+	eq( bt_mcp_ability_action_category( 'ninjaforms/embed-form', 'Embed Form', 'Embeds a form into a page.', 'additive', null ), 'content', 'ninjaforms/embed-form stays content' );
+	// WPCode site-wide header/body/footer code injection must be code, not content.
+	eq( bt_mcp_ability_action_category( 'wpcode/update-headers-footers', 'Update Headers & Footers', 'Adds to or replaces the site-wide header, body and footer code.', 'destructive', null ), 'code', 'wpcode/update-headers-footers is code in shipped table' );
+	eq( bt_mcp_ability_default_action( 'code', 'destructive', 'smart' ), 'wait', 'wpcode/update-headers-footers defaults to Ask in smart' );
 
 	pa_unregister_all();
 	abilities_reset();
