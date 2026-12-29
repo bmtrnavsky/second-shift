@@ -894,10 +894,12 @@ function bt_mcp_handle_wp_run_ability( $args ) {
 	$guard      = null;
 	$category   = bt_mcp_ability_policy_category( $ability, is_array( $prep['input'] ) ? $prep['input'] : array() );
 	if ( in_array( $category, array( 'settings', 'code' ), true ) && class_exists( 'BT_MCP_Ability_Owner' ) ) {
-		$undo = BT_MCP_Ability_Owner::undo_for( $name, is_array( $prep['input'] ) ? $prep['input'] : array() );
-		$opts = array( 'target' => $name );
-		if ( isset( $undo['action'] ) && 'wpcode_off' === $undo['action'] ) {
-			$opts['needs_second'] = true;
+		$input = is_array( $prep['input'] ) ? $prep['input'] : array();
+		$undo  = BT_MCP_Ability_Owner::undo_for( $name, $input );
+		$opts  = array( 'target' => $name, 'needs_second' => true );
+		if ( isset( $undo['action'] ) && 'wpcode_off' === $undo['action'] && array_key_exists( 'active', $input ) && ! $input['active'] ) {
+			// Switching a snippet off is a repair, not a change to guard.
+			$opts['repair'] = true;
 		}
 		$guard = BT_MCP_Change_Guard::begin_change( 'wp_run_ability', $undo, $opts );
 		if ( is_wp_error( $guard ) ) {

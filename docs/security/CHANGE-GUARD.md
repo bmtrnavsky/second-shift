@@ -39,6 +39,9 @@ that started it dies.
   reloaded once so WordPress loads the corrected plugin list. WP-CLI requests
   and non-GET requests skip the reload; the change is saved and the next request
   loads cleanly.
+- After cleanup, the home page is checked once more. The audit row says whether
+  the site recovered or still fails, so the morning email puts a still-broken
+  site at the top.
 - A snippet that breaks the site is switched off again, then the site is
   checked once more. The result says plainly if the site still fails.
 
@@ -46,7 +49,7 @@ that started it dies.
 
 - Must-use plugins, and network-wide plugins on multisite, load before ordinary
   plugins. Second Shift does not change or recover those, and refuses to update
-  a network-active plugin over MCP.
+  or deactivate a network-active plugin over MCP.
 - Second Shift and the MCP Adapter are never updated or switched off through
   MCP.
 - Putting files back or switching a plugin off does not undo database changes a

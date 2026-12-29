@@ -1232,6 +1232,20 @@ public static function search_tools( $args ) {
 			if ( is_array( $capture ) ) {
 				$stored = BT_MCP_Undo::store( $attempt_id, $name, $handler_args, $capture );
 				if ( is_wp_error( $stored ) && 'bt_mcp_write_mismatch' === $stored->get_error_code() ) {
+					$needs_before = 'yolo' === $mode && ! $human && ! $accept_l1 && class_exists( 'BT_MCP_Change_Guard' ) && BT_MCP_Change_Guard::requires_before_state( $name );
+					if ( $needs_before ) {
+						self::release( $approval, $open_row );
+						return self::park_call(
+							$name,
+							$handler_args,
+							array(
+								'verdict' => 'park',
+								'rule'    => 'L1',
+								'reason'  => 'The before-state could not be saved (' . $stored->get_error_code() . '), so the call waits in YOLO too: there would be nothing to put back if it broke the site.',
+							),
+							$attempt_id
+						);
+					}
 					self::release( $approval, $open_row );
 					BT_MCP_Audit::finish( $attempt_id, $name, $tool_args, 'error', 'bt_mcp_write_mismatch undo' );
 					return self::with_mode( $stored );
@@ -1329,6 +1343,23 @@ public static function search_tools( $args ) {
 		}
 		self::$approved_call = false;
 		$held_emails = $hold_started ? BT_MCP_Mail_Hold::finish() : 0;
+		if (
+			'yolo' === $mode && ! $human && ! $accept_l1 && is_wp_error( $result )
+			&& 'bt_mcp_change_marker_failed' === $result->get_error_code()
+			&& class_exists( 'BT_MCP_Change_Guard' ) && BT_MCP_Change_Guard::requires_before_state( $name )
+		) {
+			self::release( $approval, $open_row );
+			return self::park_call(
+				$name,
+				$handler_args,
+				array(
+					'verdict' => 'park',
+					'rule'    => 'L1',
+					'reason'  => 'The before-state could not be saved (the open-change marker could not be written), so the call waits in YOLO too: there would be nothing to put back if it broke the site.',
+				),
+				$attempt_id
+			);
+		}
 		if ( $held_emails > 0 && is_array( $result ) ) {
 			$result['held_emails'] = $held_emails;
 		}

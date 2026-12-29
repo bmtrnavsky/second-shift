@@ -810,15 +810,18 @@ class BT_MCP_Change_Guard {
 		if ( ! $changed || headers_sent() || defined( 'WP_CLI' ) || empty( $_SERVER['REQUEST_METHOD'] ) || empty( $_SERVER['REQUEST_URI'] ) ) {
 			return;
 		}
+		if ( ! in_array( strtoupper( (string) $_SERVER['REQUEST_METHOD'] ), array( 'GET', 'HEAD' ), true ) ) {
+			return;
+		}
 		if ( function_exists( 'did_action' ) && did_action( 'plugins_loaded' ) ) {
 			return;
 		}
-		$method = isset( $_SERVER['REQUEST_METHOD'] ) ? strtoupper( (string) $_SERVER['REQUEST_METHOD'] ) : 'GET';
-		$uri    = isset( $_SERVER['REQUEST_URI'] ) ? str_replace( array( "\r", "\n" ), '', (string) $_SERVER['REQUEST_URI'] ) : '/';
-		if ( '' === $uri || '/' !== $uri[0] ) {
+		$uri = str_replace( array( "\r", "\n" ), '', (string) $_SERVER['REQUEST_URI'] );
+		// Only a path on this site; never a scheme-relative or off-site target.
+		if ( '' === $uri || '/' !== $uri[0] || '/' === substr( $uri, 1, 1 ) || '\\' === substr( $uri, 1, 1 ) ) {
 			$uri = '/';
 		}
-		header( 'Location: ' . $uri, true, in_array( $method, array( 'GET', 'HEAD' ), true ) ? 302 : 307 );
+		header( 'Location: ' . $uri, true, 302 );
 		exit;
 	}
 
@@ -1106,11 +1109,36 @@ class BT_MCP_Change_Guard {
 			BT_MCP_Change_Lock::release();
 			return;
 		}
+		if ( 'change' === ( isset( $marker['type'] ) ? $marker['type'] : '' ) ) {
+			$still = self::recovery_outcome();
+			$undo  = isset( $marker['undo'] ) && is_array( $marker['undo'] ) ? $marker['undo'] : array();
+			if ( $still && ! empty( $undo['reactivate_if_still'] ) && ! empty( $undo['plugin'] ) ) {
+				self::undo_plugin_on( array( 'plugin' => (string) $undo['plugin'] ) );
+			}
+			$tool = isset( $marker['tool'] ) ? (string) $marker['tool'] : '';
+			if ( '' !== $tool && class_exists( 'BT_MCP_Audit' ) ) {
+				$target = isset( $marker['target'] ) ? (string) $marker['target'] : '';
+				BT_MCP_Audit::log( $tool, array( 'id' => $target ), 'error', 'bt_mcp_change_reverted recovery' . ( $still ? ' still_broken=1' : '' ) );
+			}
+		}
 		$before = isset( $marker['before_active_plugins'] ) && is_array( $marker['before_active_plugins'] ) ? $marker['before_active_plugins'] : null;
 		self::stop_open_change( $before );
 		do_action( 'bt_mcp_finish_open_change', $marker );
 		delete_option( self::MARKER );
 		BT_MCP_Change_Lock::release();
+	}
+
+	/**
+	 * Whether the home page still fails after an interrupted change was undone.
+	 *
+	 * @return bool
+	 */
+	private static function recovery_outcome() {
+		if ( ! class_exists( 'BT_MCP_Site_Check' ) || ! function_exists( 'home_url' ) ) {
+			return false;
+		}
+		$snap = BT_MCP_Site_Check::snapshot( array( 'home' => home_url( '/' ) ) );
+		return BT_MCP_Site_Check::is_broken( $snap );
 	}
 
 	/**
@@ -1167,14 +1195,15 @@ class BT_MCP_Change_Guard {
 	 * @return array Undo recipe for options_restore.
 	 */
 	public static function options_recipe( $names, $flush = false ) {
-		$entries = array();
+		$entries  = array();
+		$missing  = new stdClass();
 		foreach ( (array) $names as $name ) {
 			$name = (string) $name;
 			if ( '' === $name ) {
 				continue;
 			}
-			$raw    = get_option( $name, '__bt_mcp_missing__' );
-			$exists = '__bt_mcp_missing__' !== $raw;
+			$raw    = get_option( $name, $missing );
+			$exists = $raw !== $missing;
 			$entries[] = array(
 				'name'   => $name,
 				'value'  => $exists ? $raw : null,
@@ -1544,6 +1573,7 @@ class BT_MCP_Change_Guard {
 	 */
 	private static function restore_options( $undo ) {
 		$options = isset( $undo['options'] ) && is_array( $undo['options'] ) ? $undo['options'] : array();
+		$missing = new stdClass();
 		foreach ( $options as $entry ) {
 			$name = isset( $entry['name'] ) ? (string) $entry['name'] : '';
 			if ( '' === $name ) {
@@ -1552,13 +1582,13 @@ class BT_MCP_Change_Guard {
 			if ( ! empty( $entry['exists'] ) ) {
 				$value = isset( $entry['value'] ) ? $entry['value'] : null;
 				update_option( $name, $value );
-				$back = get_option( $name, '__bt_mcp_missing__' );
+				$back = get_option( $name, $missing );
 				if ( maybe_serialize( $back ) !== maybe_serialize( $value ) ) {
 					return false;
 				}
 			} else {
 				delete_option( $name );
-				if ( '__bt_mcp_missing__' !== get_option( $name, '__bt_mcp_missing__' ) ) {
+				if ( $missing !== get_option( $name, $missing ) ) {
 					return false;
 				}
 			}

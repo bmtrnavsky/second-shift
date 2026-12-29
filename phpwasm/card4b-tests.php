@@ -345,6 +345,17 @@ function test_plugin_deactivate_guard() {
 	c4b_noerr( $r, 'deactivating the bad plugin is allowed on an already broken site' );
 	c4b_eq( $r['health'], 'ok', 'repaired site reports healthy' );
 	c4b_ok( ! is_plugin_active( 'breaks/breaks.php' ), 'bad plugin is off' );
+
+	// Network-active plugin on multisite is left alone.
+	c4b_reset();
+	$GLOBALS['is_multisite'] = true;
+	$GLOBALS['network_active']['hello-dolly/hello.php'] = true;
+	$GLOBALS['active_plugins'] = array( 'hello-dolly/hello.php' );
+	$r = bt_mcp_handle_wp_deactivate_plugin( array( 'plugin' => 'hello-dolly/hello.php' ) );
+	c4b_code( $r, 'bt_mcp_network_unsupported', 'a network-active plugin refuses deactivation' );
+	c4b_ok( is_plugin_active( 'hello-dolly/hello.php' ), 'network-active plugin stays active' );
+	$GLOBALS['is_multisite'] = false;
+	unset( $GLOBALS['network_active']['hello-dolly/hello.php'] );
 }
 
 function test_theme_switch_guard() {
@@ -430,6 +441,27 @@ function test_template_guard() {
 	c4b_eq( get_post( 700 )->post_content, 'OLD_TEMPLATE', 'old template is back on the next request' );
 	c4b_eq( get_option( 'bt_mcp_open_change', false ), false, 'template crash recovery clears the marker' );
 	c4b_eq( BT_MCP_Change_Lock::held(), false, 'template crash recovery releases the lock' );
+	$last = end( $GLOBALS['audit_rows'] );
+	c4b_ok( is_array( $last ) && false !== strpos( (string) $last['detail'], 'bt_mcp_change_reverted recovery' ), 'template recovery records its outcome' );
+
+	// Recovery that leaves the site broken says so on the audit row.
+	$setup();
+	$kill = static function ( $value, $point ) {
+		return 'after_change' === $point ? 'kill' : $value;
+	};
+	add_filter( 'bt_mcp_test_change_failure', $kill, 10, 2 );
+	try {
+		bt_mcp_handle_wp_update_template( array( 'id' => 'blocksy//home', 'content' => 'BREAKS_SITE blocks' ) );
+	} catch ( RuntimeException $e ) {
+		// Expected kill.
+	}
+	remove_filter( 'bt_mcp_test_change_failure', $kill, 10 );
+	BT_MCP_Change_Guard::early_recovery();
+	$GLOBALS['c4b_site_down'] = true;
+	BT_MCP_Change_Guard::after_load_recovery();
+	$GLOBALS['c4b_site_down'] = false;
+	$last = end( $GLOBALS['audit_rows'] );
+	c4b_ok( is_array( $last ) && false !== strpos( (string) $last['detail'], 'still_broken=1' ), 'still-broken recovery is recorded for the morning email' );
 
 	// Second-part recovery writes posts, so it must run after WordPress has
 	// defined its functionality constants (after plugins_loaded).
@@ -497,6 +529,14 @@ function test_css_theme_mod_settings_guard() {
 	c4b_eq( get_option( 'permalink_structure' ), '/%postname%/', 'old permalink structure is back' );
 	c4b_eq( $GLOBALS['wp_rewrite']->last, '/%postname%/', 'live rewrite object is put back before flushing' );
 
+	// A stored option whose value looks like the old missing sentinel is still present.
+	c4b_reset();
+	update_option( 'c4b_sentinel', '__bt_mcp_missing__' );
+	$recipe = BT_MCP_Change_Guard::options_recipe( array( 'c4b_sentinel' ) );
+	c4b_eq( $recipe['options'][0]['exists'], true, 'a real option value is not mistaken for a missing row' );
+	c4b_eq( $recipe['options'][0]['value'], '__bt_mcp_missing__', 'the stored sentinel text is kept' );
+	delete_option( 'c4b_sentinel' );
+
 	// Already broken home: CSS/settings refuse; turning a plugin off is allowed.
 	c4b_reset();
 	$GLOBALS['c4b_site_down'] = true;
@@ -549,6 +589,27 @@ function test_ability_change_guard() {
 	$GLOBALS['active_plugins'] = array( 'acme-tools/acme-tools.php', 'acme-tools/second.php' );
 	c4b_eq( BT_MCP_Ability_Owner::undo_for( 'acme-tools/change-setting', array() ), array( 'action' => 'none', 'ability' => true, 'reason' => 'the owning plugin could not be matched to one active plugin entry file' ), 'two active entry files make the owner unproven' );
 
+	// A network-active sibling in the same folder also makes the owner unproven.
+	c4b_reset();
+	$GLOBALS['is_multisite'] = true;
+	$GLOBALS['plugins']['acme-tools/second.php'] = array( 'Name' => 'Acme Second', 'Version' => '1.0', 'RequiresPlugins' => '' );
+	$GLOBALS['site_options']['active_sitewide_plugins'] = array( 'acme-tools/second.php' => time() );
+	$GLOBALS['network_active']['acme-tools/second.php'] = true;
+	$GLOBALS['active_plugins'] = array( 'acme-tools/acme-tools.php' );
+	c4b_eq( BT_MCP_Ability_Owner::undo_for( 'acme-tools/change-setting', array() ), array( 'action' => 'none', 'ability' => true, 'reason' => 'the owning plugin could not be matched to one active plugin entry file' ), 'a network-active sibling makes the owner unproven' );
+	$GLOBALS['is_multisite'] = false;
+	unset( $GLOBALS['site_options']['active_sitewide_plugins'], $GLOBALS['network_active']['acme-tools/second.php'] );
+
+	// WPCode snippet switched off on an already broken site: repair is allowed.
+	c4b_reset();
+	update_option( 'c2_wpcode_snippets', array( 5 => array( 'code' => 'echo 1;', 'code_type' => 'php', 'active' => true ) ) );
+	$GLOBALS['c4b_wpcode_breaks'] = true;
+	$r = bt_mcp_handle_wp_run_ability( array( 'ability' => 'wpcode/set-snippet-status', 'input' => array( 'id' => 5, 'active' => false ), 'dry_run' => false ) );
+	c4b_noerr( $r, 'switching a WPCode snippet off is allowed on an already broken site' );
+	$saved = get_option( 'c2_wpcode_snippets', array() );
+	c4b_ok( empty( $saved[5]['active'] ), 'WPCode snippet is switched off on a broken site' );
+	$GLOBALS['c4b_wpcode_breaks'] = false;
+
 	// WPCode snippet: switched off through WPCode's own status ability.
 	c4b_reset();
 	update_option( 'c2_wpcode_snippets', array( 5 => array( 'code' => 'echo 1;', 'code_type' => 'php', 'active' => false ) ) );
@@ -583,10 +644,57 @@ function test_yolo_l1_before_state() {
 	c4b_noerr( $r, 'YOLO plugin activation still runs when undo capture is too large' );
 	c4b_ok( is_plugin_active( 'hello-dolly/hello.php' ), 'YOLO activation changed the plugin state' );
 	unset( $GLOBALS['tables']['wp_bt_mcp_undo'][900] );
+
+	// Ledger read-back mismatch follows the same L1 rule.
+	c4b_reset();
+	c4b_write_plugin( 'hello-dolly/hello.php', "<?php\n/* Plugin Name: Hello Dolly */\n// Version: 1.7.2\n" );
+	bt_mcp_test_add_post( 700, array( 'post_name' => 'home', 'post_title' => 'Home', 'post_type' => 'wp_template', 'post_status' => 'publish' ) );
+	$GLOBALS['posts'][700]->post_content = 'OLD_TEMPLATE';
+	$tpl = new stdClass();
+	$tpl->id = 'blocksy//home';
+	$tpl->wp_id = 700;
+	$tpl->title = 'Home';
+	$tpl->content = 'OLD_TEMPLATE';
+	$tpl->source = 'custom';
+	$GLOBALS['c4b_block_templates'] = array( 'blocksy//home' => $tpl );
+	$GLOBALS['c4b_template_post'] = 700;
+	update_option( 'bt_mcp_mode', 'yolo' );
+	update_option( 'bt_mcp_yolo_ack', array( 'user_id' => 1, 'time' => time(), 'backup' => 'owner_confirmed' ) );
+	$GLOBALS['table_mangle']['wp_bt_mcp_undo'] = 'state';
+	$r = c4b_run( 'wp_update_template', array( 'id' => 'blocksy//home', 'content' => 'NEW_TEMPLATE' ) );
+	unset( $GLOBALS['table_mangle']['wp_bt_mcp_undo'] );
+	c4b_code( $r, 'bt_mcp_approval_pending', 'YOLO template change parks when the ledger write mismatches' );
+	c4b_eq( c4b_data( $r, 'rule' ), 'L1', 'ledger write mismatch parks under L1' );
+	c4b_eq( get_post( 700 )->post_content, 'OLD_TEMPLATE', 'mismatch park changed nothing' );
+
+	// Marker write failure uses the failure switch and also parks under L1.
+	c4b_reset();
+	bt_mcp_test_add_post( 700, array( 'post_name' => 'home', 'post_title' => 'Home', 'post_type' => 'wp_template', 'post_status' => 'publish' ) );
+	$GLOBALS['posts'][700]->post_content = 'OLD_TEMPLATE';
+	$tpl = new stdClass();
+	$tpl->id = 'blocksy//home';
+	$tpl->wp_id = 700;
+	$tpl->title = 'Home';
+	$tpl->content = 'OLD_TEMPLATE';
+	$tpl->source = 'custom';
+	$GLOBALS['c4b_block_templates'] = array( 'blocksy//home' => $tpl );
+	$GLOBALS['c4b_template_post'] = 700;
+	update_option( 'bt_mcp_mode', 'yolo' );
+	update_option( 'bt_mcp_yolo_ack', array( 'user_id' => 1, 'time' => time(), 'backup' => 'owner_confirmed' ) );
+	$fail = static function ( $value, $point ) {
+		return 'marker' === $point ? 'marker' : $value;
+	};
+	add_filter( 'bt_mcp_test_change_failure', $fail, 10, 2 );
+	$r = c4b_run( 'wp_update_template', array( 'id' => 'blocksy//home', 'content' => 'NEW_TEMPLATE' ) );
+	remove_filter( 'bt_mcp_test_change_failure', $fail, 10 );
+	c4b_code( $r, 'bt_mcp_approval_pending', 'YOLO template change parks when the marker cannot be written' );
+	c4b_eq( c4b_data( $r, 'rule' ), 'L1', 'marker write failure parks under L1' );
+	c4b_eq( get_post( 700 )->post_content, 'OLD_TEMPLATE', 'marker failure park changed nothing' );
 }
 
 function test_morning_report_site_state() {
 	c4b_reset();
+	BT_MCP_Audit::log( 'wp_activate_plugin', array(), 'ok', 'undo=1 health=unknown' );
 	BT_MCP_Audit::log( 'wp_run_ability', array(), 'error', 'bt_mcp_change_reverted undo=1 still_broken=1' );
 	BT_MCP_Audit::log( 'wp_activate_plugin', array(), 'attempt', '' );
 	BT_MCP_Audit::log( 'wp_update_plugin', array(), 'error', 'bt_mcp_update_rolled_back home failed' );
@@ -595,6 +703,9 @@ function test_morning_report_site_state() {
 	c4b_ok( false !== strpos( $body, '(site still broken)' ), 'morning email marks a site that is still broken' );
 	c4b_ok( false !== strpos( $body, '(unfinished; check the site)' ), 'morning email lists an unfinished attempt row' );
 	$b = strpos( $body, '(site still broken)' );
+	$u = strpos( $body, '(site health unknown)' );
+	$o = strpos( $body, '(unfinished; check the site)' );
 	$r = strpos( $body, 'bt_mcp_update_rolled_back' );
 	c4b_ok( false !== $b && false !== $r && $b < $r, 'still-broken row is at the top of the rolled-back section' );
+	c4b_ok( false !== $b && false !== $u && false !== $o && $b < $u && $u < $o, 'still-broken precedes unknown and unfinished rows' );
 }

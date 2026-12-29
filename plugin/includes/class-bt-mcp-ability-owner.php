@@ -130,11 +130,15 @@ class BT_MCP_Ability_Owner {
 		if ( ! function_exists( 'get_plugins' ) && defined( 'ABSPATH' ) && file_exists( ABSPATH . 'wp-admin/includes/plugin.php' ) ) {
 			require_once ABSPATH . 'wp-admin/includes/plugin.php';
 		}
-		$all    = function_exists( 'get_plugins' ) ? (array) get_plugins() : array();
-		$active = (array) get_option( 'active_plugins', array() );
-		$hits   = array();
+		$all     = function_exists( 'get_plugins' ) ? (array) get_plugins() : array();
+		$active  = (array) get_option( 'active_plugins', array() );
+		$network = array();
+		if ( function_exists( 'is_multisite' ) && is_multisite() && function_exists( 'get_site_option' ) ) {
+			$network = array_keys( (array) get_site_option( 'active_sitewide_plugins', array() ) );
+		}
+		$hits    = array();
 		foreach ( array_keys( $all ) as $file ) {
-			if ( $slug === strtok( (string) $file, '/' ) && in_array( (string) $file, $active, true ) ) {
+			if ( $slug === strtok( (string) $file, '/' ) && ( in_array( (string) $file, $active, true ) || in_array( (string) $file, $network, true ) ) ) {
 				$hits[] = (string) $file;
 			}
 		}

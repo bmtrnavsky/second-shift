@@ -5072,6 +5072,9 @@ function bt_mcp_handle_wp_deactivate_plugin( $args ) {
 	if ( ! current_user_can( 'activate_plugin', $plugin ) ) {
 		return new WP_Error( 'bt_mcp_forbidden', 'You cannot deactivate this plugin.', array( 'status' => 403 ) );
 	}
+	if ( is_multisite() && function_exists( 'is_plugin_active_for_network' ) && is_plugin_active_for_network( $plugin ) ) {
+		return new WP_Error( 'bt_mcp_network_unsupported', 'Refusing to deactivate a network-active plugin: Second Shift does not change network-wide plugins. Deactivate it in wp-admin Network Admin -> Plugins.', array( 'status' => 403 ) );
+	}
 	$header = bt_mcp_plugins_header( $plugin );
 	if ( is_wp_error( $header ) ) {
 		return $header;
@@ -12510,15 +12513,18 @@ class BT_MCP_Change_Guard {
 		if ( ! $changed || headers_sent() || defined( 'WP_CLI' ) || empty( $_SERVER['REQUEST_METHOD'] ) || empty( $_SERVER['REQUEST_URI'] ) ) {
 			return;
 		}
+		if ( ! in_array( strtoupper( (string) $_SERVER['REQUEST_METHOD'] ), array( 'GET', 'HEAD' ), true ) ) {
+			return;
+		}
 		if ( function_exists( 'did_action' ) && did_action( 'plugins_loaded' ) ) {
 			return;
 		}
-		$method = isset( $_SERVER['REQUEST_METHOD'] ) ? strtoupper( (string) $_SERVER['REQUEST_METHOD'] ) : 'GET';
-		$uri    = isset( $_SERVER['REQUEST_URI'] ) ? str_replace( array( "\r", "\n" ), '', (string) $_SERVER['REQUEST_URI'] ) : '/';
-		if ( '' === $uri || '/' !== $uri[0] ) {
+		$uri = str_replace( array( "\r", "\n" ), '', (string) $_SERVER['REQUEST_URI'] );
+		// Only a path on this site; never a scheme-relative or off-site target.
+		if ( '' === $uri || '/' !== $uri[0] || '/' === substr( $uri, 1, 1 ) || '\\' === substr( $uri, 1, 1 ) ) {
 			$uri = '/';
 		}
-		header( 'Location: ' . $uri, true, in_array( $method, array( 'GET', 'HEAD' ), true ) ? 302 : 307 );
+		header( 'Location: ' . $uri, true, 302 );
 		exit;
 	}
 
@@ -12806,11 +12812,36 @@ class BT_MCP_Change_Guard {
 			BT_MCP_Change_Lock::release();
 			return;
 		}
+		if ( 'change' === ( isset( $marker['type'] ) ? $marker['type'] : '' ) ) {
+			$still = self::recovery_outcome();
+			$undo  = isset( $marker['undo'] ) && is_array( $marker['undo'] ) ? $marker['undo'] : array();
+			if ( $still && ! empty( $undo['reactivate_if_still'] ) && ! empty( $undo['plugin'] ) ) {
+				self::undo_plugin_on( array( 'plugin' => (string) $undo['plugin'] ) );
+			}
+			$tool = isset( $marker['tool'] ) ? (string) $marker['tool'] : '';
+			if ( '' !== $tool && class_exists( 'BT_MCP_Audit' ) ) {
+				$target = isset( $marker['target'] ) ? (string) $marker['target'] : '';
+				BT_MCP_Audit::log( $tool, array( 'id' => $target ), 'error', 'bt_mcp_change_reverted recovery' . ( $still ? ' still_broken=1' : '' ) );
+			}
+		}
 		$before = isset( $marker['before_active_plugins'] ) && is_array( $marker['before_active_plugins'] ) ? $marker['before_active_plugins'] : null;
 		self::stop_open_change( $before );
 		do_action( 'bt_mcp_finish_open_change', $marker );
 		delete_option( self::MARKER );
 		BT_MCP_Change_Lock::release();
+	}
+
+	/**
+	 * Whether the home page still fails after an interrupted change was undone.
+	 *
+	 * @return bool
+	 */
+	private static function recovery_outcome() {
+		if ( ! class_exists( 'BT_MCP_Site_Check' ) || ! function_exists( 'home_url' ) ) {
+			return false;
+		}
+		$snap = BT_MCP_Site_Check::snapshot( array( 'home' => home_url( '/' ) ) );
+		return BT_MCP_Site_Check::is_broken( $snap );
 	}
 
 	/**
@@ -12867,14 +12898,15 @@ class BT_MCP_Change_Guard {
 	 * @return array Undo recipe for options_restore.
 	 */
 	public static function options_recipe( $names, $flush = false ) {
-		$entries = array();
+		$entries  = array();
+		$missing  = new stdClass();
 		foreach ( (array) $names as $name ) {
 			$name = (string) $name;
 			if ( '' === $name ) {
 				continue;
 			}
-			$raw    = get_option( $name, '__bt_mcp_missing__' );
-			$exists = '__bt_mcp_missing__' !== $raw;
+			$raw    = get_option( $name, $missing );
+			$exists = $raw !== $missing;
 			$entries[] = array(
 				'name'   => $name,
 				'value'  => $exists ? $raw : null,
@@ -13244,6 +13276,7 @@ class BT_MCP_Change_Guard {
 	 */
 	private static function restore_options( $undo ) {
 		$options = isset( $undo['options'] ) && is_array( $undo['options'] ) ? $undo['options'] : array();
+		$missing = new stdClass();
 		foreach ( $options as $entry ) {
 			$name = isset( $entry['name'] ) ? (string) $entry['name'] : '';
 			if ( '' === $name ) {
@@ -13252,13 +13285,13 @@ class BT_MCP_Change_Guard {
 			if ( ! empty( $entry['exists'] ) ) {
 				$value = isset( $entry['value'] ) ? $entry['value'] : null;
 				update_option( $name, $value );
-				$back = get_option( $name, '__bt_mcp_missing__' );
+				$back = get_option( $name, $missing );
 				if ( maybe_serialize( $back ) !== maybe_serialize( $value ) ) {
 					return false;
 				}
 			} else {
 				delete_option( $name );
-				if ( '__bt_mcp_missing__' !== get_option( $name, '__bt_mcp_missing__' ) ) {
+				if ( $missing !== get_option( $name, $missing ) ) {
 					return false;
 				}
 			}
@@ -14059,7 +14092,9 @@ class BT_MCP_Morning_Report {
 	 * @return string[]
 	 */
 	private static function failed_lines( $rows ) {
+		$still   = array();
 		$unknown = array();
+		$open    = array();
 		$lines   = array();
 		foreach ( $rows as $row ) {
 			$tool   = isset( $row['tool_name'] ) ? (string) $row['tool_name'] : '';
@@ -14070,24 +14105,24 @@ class BT_MCP_Morning_Report {
 			}
 			$rolled     = false !== strpos( $detail, 'bt_mcp_update_rolled_back' ) || false !== strpos( $detail, 'bt_mcp_change_reverted' );
 			$is_unknown = false !== strpos( $detail, 'health=unknown' );
-			$still      = false !== strpos( $detail, 'still_broken=1' );
-			$open       = 'attempt' === $result;
-			if ( 'error' !== $result && ! $rolled && ! $is_unknown && ! $still && ! $open ) {
+			$is_still   = false !== strpos( $detail, 'still_broken=1' );
+			$is_open    = 'attempt' === $result;
+			if ( 'error' !== $result && ! $rolled && ! $is_unknown && ! $is_still && ! $is_open ) {
 				continue;
 			}
 			$code = strtok( trim( $detail ), ' ' );
 			$line = '- ' . $tool . ' on ' . self::target_text( (string) $row['target'] ) . ' at ' . (string) $row['logged_at'] . ' site time' . ( '' !== $code && false !== $code ? ': ' . $code : '' );
-			if ( $is_unknown ) {
+			if ( $is_still ) {
+				$still[] = $line . ' (site still broken)';
+			} elseif ( $is_unknown ) {
 				$unknown[] = $line . ' (site health unknown)';
-			} elseif ( $still ) {
-				$unknown[] = $line . ' (site still broken)';
-			} elseif ( $open ) {
-				$unknown[] = $line . ' (unfinished; check the site)';
+			} elseif ( $is_open ) {
+				$open[] = $line . ' (unfinished; check the site)';
 			} else {
 				$lines[] = $line;
 			}
 		}
-		return array_merge( $unknown, $lines );
+		return array_merge( $still, $unknown, $open, $lines );
 	}
 
 	/**
@@ -20466,6 +20501,20 @@ public static function search_tools( $args ) {
 			if ( is_array( $capture ) ) {
 				$stored = BT_MCP_Undo::store( $attempt_id, $name, $handler_args, $capture );
 				if ( is_wp_error( $stored ) && 'bt_mcp_write_mismatch' === $stored->get_error_code() ) {
+					$needs_before = 'yolo' === $mode && ! $human && ! $accept_l1 && class_exists( 'BT_MCP_Change_Guard' ) && BT_MCP_Change_Guard::requires_before_state( $name );
+					if ( $needs_before ) {
+						self::release( $approval, $open_row );
+						return self::park_call(
+							$name,
+							$handler_args,
+							array(
+								'verdict' => 'park',
+								'rule'    => 'L1',
+								'reason'  => 'The before-state could not be saved (' . $stored->get_error_code() . '), so the call waits in YOLO too: there would be nothing to put back if it broke the site.',
+							),
+							$attempt_id
+						);
+					}
 					self::release( $approval, $open_row );
 					BT_MCP_Audit::finish( $attempt_id, $name, $tool_args, 'error', 'bt_mcp_write_mismatch undo' );
 					return self::with_mode( $stored );
@@ -20563,6 +20612,23 @@ public static function search_tools( $args ) {
 		}
 		self::$approved_call = false;
 		$held_emails = $hold_started ? BT_MCP_Mail_Hold::finish() : 0;
+		if (
+			'yolo' === $mode && ! $human && ! $accept_l1 && is_wp_error( $result )
+			&& 'bt_mcp_change_marker_failed' === $result->get_error_code()
+			&& class_exists( 'BT_MCP_Change_Guard' ) && BT_MCP_Change_Guard::requires_before_state( $name )
+		) {
+			self::release( $approval, $open_row );
+			return self::park_call(
+				$name,
+				$handler_args,
+				array(
+					'verdict' => 'park',
+					'rule'    => 'L1',
+					'reason'  => 'The before-state could not be saved (the open-change marker could not be written), so the call waits in YOLO too: there would be nothing to put back if it broke the site.',
+				),
+				$attempt_id
+			);
+		}
 		if ( $held_emails > 0 && is_array( $result ) ) {
 			$result['held_emails'] = $held_emails;
 		}

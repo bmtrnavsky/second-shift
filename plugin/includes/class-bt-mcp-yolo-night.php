@@ -594,7 +594,9 @@ class BT_MCP_Morning_Report {
 	 * @return string[]
 	 */
 	private static function failed_lines( $rows ) {
+		$still   = array();
 		$unknown = array();
+		$open    = array();
 		$lines   = array();
 		foreach ( $rows as $row ) {
 			$tool   = isset( $row['tool_name'] ) ? (string) $row['tool_name'] : '';
@@ -605,24 +607,24 @@ class BT_MCP_Morning_Report {
 			}
 			$rolled     = false !== strpos( $detail, 'bt_mcp_update_rolled_back' ) || false !== strpos( $detail, 'bt_mcp_change_reverted' );
 			$is_unknown = false !== strpos( $detail, 'health=unknown' );
-			$still      = false !== strpos( $detail, 'still_broken=1' );
-			$open       = 'attempt' === $result;
-			if ( 'error' !== $result && ! $rolled && ! $is_unknown && ! $still && ! $open ) {
+			$is_still   = false !== strpos( $detail, 'still_broken=1' );
+			$is_open    = 'attempt' === $result;
+			if ( 'error' !== $result && ! $rolled && ! $is_unknown && ! $is_still && ! $is_open ) {
 				continue;
 			}
 			$code = strtok( trim( $detail ), ' ' );
 			$line = '- ' . $tool . ' on ' . self::target_text( (string) $row['target'] ) . ' at ' . (string) $row['logged_at'] . ' site time' . ( '' !== $code && false !== $code ? ': ' . $code : '' );
-			if ( $is_unknown ) {
+			if ( $is_still ) {
+				$still[] = $line . ' (site still broken)';
+			} elseif ( $is_unknown ) {
 				$unknown[] = $line . ' (site health unknown)';
-			} elseif ( $still ) {
-				$unknown[] = $line . ' (site still broken)';
-			} elseif ( $open ) {
-				$unknown[] = $line . ' (unfinished; check the site)';
+			} elseif ( $is_open ) {
+				$open[] = $line . ' (unfinished; check the site)';
 			} else {
 				$lines[] = $line;
 			}
 		}
-		return array_merge( $unknown, $lines );
+		return array_merge( $still, $unknown, $open, $lines );
 	}
 
 	/**

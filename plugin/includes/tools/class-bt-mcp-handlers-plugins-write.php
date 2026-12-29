@@ -214,6 +214,9 @@ function bt_mcp_handle_wp_deactivate_plugin( $args ) {
 	if ( ! current_user_can( 'activate_plugin', $plugin ) ) {
 		return new WP_Error( 'bt_mcp_forbidden', 'You cannot deactivate this plugin.', array( 'status' => 403 ) );
 	}
+	if ( is_multisite() && function_exists( 'is_plugin_active_for_network' ) && is_plugin_active_for_network( $plugin ) ) {
+		return new WP_Error( 'bt_mcp_network_unsupported', 'Refusing to deactivate a network-active plugin: Second Shift does not change network-wide plugins. Deactivate it in wp-admin Network Admin -> Plugins.', array( 'status' => 403 ) );
+	}
 	$header = bt_mcp_plugins_header( $plugin );
 	if ( is_wp_error( $header ) ) {
 		return $header;
