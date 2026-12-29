@@ -70,6 +70,8 @@ function c5_reset() {
 	update_option( 'bt_mcp_admin_user', 1 );
 	update_option( 'bt_mcp_connecting_user', 1 );
 	$GLOBALS['roles']['administrator'] = array( 'name' => 'Administrator', 'capabilities' => array( 'read' => true, 'manage_options' => true ) );
+	$GLOBALS['caps']['edit_post']      = true;
+	$GLOBALS['caps']['edit_css']       = true;
 }
 
 /**
@@ -235,18 +237,27 @@ function test_look_save() {
 
 function test_timing_hours_save() {
 	c5_reset();
+	update_option( 'bt_mcp_mode', 'smart' );
 	$_POST = array(
-		'bt_mcp_save_mode'             => '1',
-		'bt_mcp_mode'                  => 'smart',
-		'bt_mcp_snapshot_hours'        => '2',
-		'bt_mcp_queue_expiry_hours'    => '48',
+		'bt_mcp_save_mode'          => '1',
+		'bt_mcp_timing_only'        => '1',
+		'bt_mcp_snapshot_hours'     => '2',
+		'bt_mcp_queue_expiry_hours' => '48',
 	);
 	BT_MCP_Admin::save();
 	c5_eq( (int) get_option( 'bt_mcp_snapshot_before_update', 0 ), 120, 'saving the backup window in hours stores minutes' );
+	c5_eq( get_option( 'bt_mcp_mode' ), 'smart', 'saving timing leaves the mode alone' );
 	$_POST = array();
 	c5_eq( BT_MCP_Admin_Screen::window_display( 120 ), array( 'unit' => 'hours', 'value' => 2 ), 'whole hours display as hours' );
 	c5_eq( BT_MCP_Admin_Screen::window_display( 90 ), array( 'unit' => 'minutes', 'value' => 90 ), 'a part-hour value displays in minutes' );
 	c5_eq( BT_MCP_Admin_Screen::window_display( 0 ), array( 'unit' => 'hours', 'value' => 0 ), 'zero displays as 0 hours' );
+
+	// The mode form no longer carries timing fields, so a stale tab cannot restore them.
+	$_POST = array( 'bt_mcp_save_mode' => '1', 'bt_mcp_mode' => 'smart', 'bt_mcp_queue_expiry_hours' => '12', 'bt_mcp_snapshot_before_update' => '5' );
+	BT_MCP_Admin::save();
+	c5_eq( (int) get_option( 'bt_mcp_snapshot_before_update', 0 ), 120, 'the mode form does not overwrite the backup window' );
+	c5_eq( (int) BT_MCP_Queue::expiry_hours(), 48, 'the mode form does not overwrite the approval expiry' );
+	$_POST = array();
 }
 
 function test_old_approvals_address() {
@@ -276,6 +287,10 @@ function test_render_screen() {
 	c5_ok( false !== strpos( $out, 'bt_mcp_save_mode' ), 'a real mode form Save button exists without JavaScript' );
 	c5_ok( false !== strpos( $out, 'WordPress has the Abilities API' ), 'connection check lists the Abilities API diagnostic' );
 	c5_ok( false !== strpos( $out, 'cannot be confirmed here' ), 'the authorization check does not claim a pass it cannot confirm' );
+	$formpos = strpos( $out, 'id="bt-mcp-extras-form"' );
+	$hidpos  = strpos( $out, 'name="bt_mcp_extra_switches[snippet_email]"' );
+	c5_ok( false !== $formpos && false !== $hidpos && $hidpos > $formpos, 'hidden snippet switches post inside the extras form' );
+	c5_ok( false === strpos( $out, 'name="bt_mcp_snapshot_before_update"' ), 'the mode form carries no stale timing field' );
 	c5_ok( false === stripos( $out, 'preflight' ), 'no preflight jargon outside Advanced' );
 	c5_ok( false === strpos( $out, 'UUID' ), 'no UUID jargon on Overview' );
 	c5_ok( false === stripos( $out, 'park' ), 'no park jargon on Overview' );
@@ -360,6 +375,65 @@ function test_activity_rollback_and_hints() {
 		}
 	}
 	c5_ok( null !== $plug && false === strpos( $plug['undo'], '(B7)' ) && false !== strpos( $plug['undo'], 'snapshot' ), 'an Activity ledger hint hides the rule code' );
+
+	// A snippet health failure that was not switched off or left the site broken is not "Already fixed".
+	BT_MCP_Audit::log( 'wp_activate_snippet', array( 'id' => 4 ), 'error', 'bt_mcp_snippet_health_failed still_broken=1' );
+	BT_MCP_Audit::log( 'wp_activate_snippet', array( 'id' => 5 ), 'error', 'bt_mcp_snippet_health_failed rolled_back=0' );
+	$needs = 0;
+	foreach ( BT_MCP_Activity::rows( 'all' ) as $row ) {
+		if ( 'wp_activate_snippet' === $row['tool'] && 'failed' === $row['state_key'] && 'Needs a look' === $row['state'] ) {
+			++$needs;
+		}
+	}
+	c5_ok( $needs >= 2, 'a snippet that stayed broken or was not switched off says Needs a look' );
+
+	$GLOBALS['tables']['wp_bt_mcp_undo'][90] = array(
+		'id'           => 90,
+		'tool_name'    => 'wp_switch_theme',
+		'state'        => '{}',
+		'after_sha'    => '',
+		'status'       => 'linked',
+		'state_sha'    => '',
+		'restore_hint' => wp_json_encode( array( 'tool' => 'wp_switch_theme', 'args' => array( 'stylesheet' => 'blocksy' ) ) ),
+	);
+	BT_MCP_Audit::log( 'wp_switch_theme', array( 'stylesheet' => 'blocksy' ), 'ok', 'undo=90' );
+	$theme = null;
+	foreach ( BT_MCP_Activity::rows( 'done' ) as $row ) {
+		if ( 'wp_switch_theme' === $row['tool'] ) {
+			$theme = $row;
+			break;
+		}
+	}
+	c5_ok( null !== $theme && false !== strpos( $theme['undo'], 'Appearance' ), 'an older theme-switch row says how to switch back' );
+}
+
+function test_undo_permission_parity() {
+	c5_reset();
+	$GLOBALS['caps']['edit_css'] = false;
+	$GLOBALS['tables']['wp_bt_mcp_undo'][91] = array(
+		'id'           => 91,
+		'tool_name'    => 'wp_update_custom_css',
+		'state'        => wp_json_encode( array( 'stylesheet' => 'blocksy', 'css' => 'body{}' ) ),
+		'after_sha'    => str_repeat( 'a', 64 ),
+		'status'       => 'linked',
+		'state_sha'    => '',
+		'restore_hint' => '{}',
+	);
+	c5_code( BT_MCP_Activity::undo( 91 ), 'bt_mcp_forbidden', 'undoing CSS needs the edit_css capability' );
+	$GLOBALS['caps']['edit_css'] = true;
+
+	$GLOBALS['caps']['edit_post'] = false;
+	$GLOBALS['tables']['wp_bt_mcp_undo'][92] = array(
+		'id'           => 92,
+		'tool_name'    => 'wp_update_template',
+		'state'        => wp_json_encode( array( 'wp_id' => 55, 'content' => 'old', 'title' => 'Home' ) ),
+		'after_sha'    => str_repeat( 'b', 64 ),
+		'status'       => 'linked',
+		'state_sha'    => '',
+		'restore_hint' => '{}',
+	);
+	c5_code( BT_MCP_Activity::undo( 92 ), 'bt_mcp_forbidden', 'undoing a template needs edit_post on the template' );
+	$GLOBALS['caps']['edit_post'] = true;
 }
 
 function test_activity_undo_deletes_absent_option() {
@@ -379,6 +453,7 @@ function test_last_night_counts_changes_only() {
 	c5_reset();
 	BT_MCP_Audit::log( 'wp_get_post', array( 'id' => 1 ), 'ok', '' );
 	BT_MCP_Audit::log( 'wp_update_post', array( 'id' => 1 ), 'ok', '' );
+	BT_MCP_Audit::log( 'wp_update_post', array( 'id' => 2 ), 'ok', 'undo=none no_change=1' );
 	$_GET = array( 'page' => 'bt-mcp', 'tab' => 'overview' );
 	set_transient( 'bt_mcp_screen_health', array( 'site' => 'ok', 'at' => time() ), 300 );
 	ob_start();

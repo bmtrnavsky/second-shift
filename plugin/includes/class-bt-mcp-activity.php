@@ -115,22 +115,33 @@ class BT_MCP_Activity {
 		if ( '' === $tool || 0 === strpos( $tool, 'bt-mcp/' ) || 'attempt' === (string) $row['result'] ) {
 			return null;
 		}
-		$rolled = 'error' === (string) $row['result'] && ( false !== strpos( (string) $row['detail'], 'bt_mcp_change_reverted' ) || false !== strpos( (string) $row['detail'], 'bt_mcp_update_rolled_back' ) || false !== strpos( (string) $row['detail'], 'bt_mcp_snippet_health_failed' ) );
-		if ( 'ok' !== (string) $row['result'] && ! $rolled ) {
+		$detail  = (string) $row['detail'];
+		$snippet = false !== strpos( $detail, 'bt_mcp_snippet_health_failed' );
+		$flipped = false !== strpos( $detail, 'still_broken=1' ) || false !== strpos( $detail, 'rolled_back=0' );
+		$rolled  = 'error' === (string) $row['result'] && (
+			false !== strpos( $detail, 'bt_mcp_change_reverted' )
+			|| false !== strpos( $detail, 'bt_mcp_update_rolled_back' )
+			|| ( $snippet && ! $flipped )
+		);
+		$failed = 'error' === (string) $row['result'] && ! $rolled && ( $snippet || false !== strpos( $detail, 'still_broken=1' ) );
+		if ( 'ok' !== (string) $row['result'] && ! $rolled && ! $failed ) {
 			return null;
 		}
+		$state      = $rolled ? __( 'Rolled back', 'bt-mcp' ) : ( $failed ? __( 'Needs a look', 'bt-mcp' ) : __( 'Done', 'bt-mcp' ) );
+		$state_key  = $rolled ? 'rolled_back' : ( $failed ? 'failed' : 'done' );
 		$item = array(
-			'state'     => $rolled ? __( 'Rolled back', 'bt-mcp' ) : __( 'Done', 'bt-mcp' ),
-			'state_key' => $rolled ? 'rolled_back' : 'done',
+			'state'     => $state,
+			'state_key' => $state_key,
 			'time'      => self::site_time( (string) $row['logged_at'], false ),
-			'sort'      => (int) strtotime( (string) $row['logged_at'] ),
+			'sort'      => self::stored_local_ts( (string) $row['logged_at'] ),
 			'what'      => self::what( $tool ),
 			'more'      => (string) $row['target'],
-			'undo'      => $rolled ? __( 'Already fixed', 'bt-mcp' ) : self::undo_note( $tool ),
+			'undo'      => $rolled ? __( 'Already fixed', 'bt-mcp' ) : ( $failed ? __( 'Fix it by hand', 'bt-mcp' ) : self::undo_note( $tool ) ),
 			'undo_id'   => 0,
 			'tool'      => $tool,
+			'noop'      => false !== strpos( $detail, 'no_change=1' ),
 		);
-		if ( $rolled ) {
+		if ( $rolled || $failed ) {
 			return $item;
 		}
 		if ( preg_match( '/\bundo=(\d+)/', (string) $row['detail'], $m ) ) {
@@ -201,7 +212,25 @@ class BT_MCP_Activity {
 			// Rule codes belong to Advanced, not the Activity list.
 			return trim( (string) preg_replace( '/\s*\([A-Z]\d+\)/', '', (string) $hint['note'] ) );
 		}
+		$tool = isset( $hint['tool'] ) ? (string) $hint['tool'] : '';
+		if ( 'wp_switch_theme' === $tool ) {
+			return __( 'Switch back under Appearance → Themes.', 'bt-mcp' );
+		}
+		if ( in_array( $tool, array( 'wp_activate_plugin', 'wp_deactivate_plugin' ), true ) ) {
+			return __( 'Turn it on or off under Plugins.', 'bt-mcp' );
+		}
 		return __( 'Undo by hand', 'bt-mcp' );
+	}
+
+	/**
+	 * UTC timestamp for a stored site-local MySQL datetime.
+	 *
+	 * @param string $local Site-local datetime.
+	 * @return int
+	 */
+	private static function stored_local_ts( $local ) {
+		$ts = strtotime( (string) $local . ' ' . wp_timezone_string() );
+		return false === $ts ? (int) strtotime( (string) $local ) : (int) $ts;
 	}
 
 	/**
@@ -292,7 +321,8 @@ class BT_MCP_Activity {
 			case 'wp_switch_theme':
 				return isset( $state['target'] ) ? array( 'stylesheet' => (string) $state['target'] ) : null;
 			case 'wp_install_theme':
-				return array();
+				// The install capture only records state when activation was requested.
+				return array( 'activate' => true );
 			case 'wp_activate_snippet':
 			case 'wp_deactivate_snippet':
 				return isset( $state['id'] ) ? array( 'id' => (int) $state['id'] ) : null;
@@ -409,6 +439,17 @@ class BT_MCP_Activity {
 		$state = json_decode( (string) $row['state'], true );
 		if ( ! is_array( $state ) || self::has_redacted( $state ) ) {
 			return self::manual_error();
+		}
+		if ( 'wp_update_custom_css' === $tool && ! current_user_can( 'edit_css' ) ) {
+			BT_MCP_Audit::log( 'bt-mcp/admin-undo', array( 'undo' => (int) $undo_id ), 'denied', 'bt_mcp_forbidden' );
+			return new WP_Error( 'bt_mcp_forbidden', __( 'Undoing this change needs a higher permission.', 'bt-mcp' ) );
+		}
+		if ( in_array( $tool, array( 'wp_update_template', 'wp_update_global_styles' ), true ) ) {
+			$post_id = isset( $state['wp_id'] ) ? (int) $state['wp_id'] : ( isset( $state['post_id'] ) ? (int) $state['post_id'] : 0 );
+			if ( $post_id <= 0 || ! current_user_can( 'edit_post', $post_id ) ) {
+				BT_MCP_Audit::log( 'bt-mcp/admin-undo', array( 'undo' => (int) $undo_id ), 'denied', 'bt_mcp_forbidden' );
+				return new WP_Error( 'bt_mcp_forbidden', __( 'Undoing this change needs a higher permission.', 'bt-mcp' ) );
+			}
 		}
 		if ( '' === (string) $row['after_sha'] ) {
 			return self::manual_error();

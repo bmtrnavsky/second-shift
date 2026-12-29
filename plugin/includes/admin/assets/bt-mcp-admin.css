@@ -1,39 +1,109 @@
 /* Second Shift settings screen. Loaded only on that screen. */
-/* Colors live on the screen wrapper so nothing else in wp-admin changes. */
-.ss {
+/* Each palette value is set once here; the look classes only point the
+   screen's own semantic variables at one column or the other. */
+body.bt-mcp-screen {
+	--d-page: #0F1216;
+	--d-card: #151C25;
+	--d-soft: #1F2837;
+	--d-ink: #EDF2F8;
+	--d-mut: #ACB7C6;
+	--d-line: rgba(255, 255, 255, .1);
+	--d-box: #303B4B;
+	--d-edge: #667892;
+	--d-fld: #74839A;
+	--d-lead: #6EA8FF;
+	--d-onlead: #0F1216;
+	--d-leadh: #8FBCFF;
+	--d-leadtx: #6EA8FF;
+	--d-ask: #3DC4B6;
+	--d-onask: #0F1216;
+	--d-inv: #EDF2F8;
+	--d-oninv: #0F1216;
+	--d-head: #151C25;
+	--d-hchip: #26303F;
+	--d-hmut: #ACB7C6;
+	--d-hacc: #3DC4B6;
+	--d-hln: #667892;
+	--d-night: #1A2230;
+	--d-askbg: #14302F;
+	--d-askln: #2A6660;
+	--d-warnbg: #2F2815;
+	--d-warnln: #83692B;
+	--d-warntx: #F2D184;
+	--d-okbg: #182844;
+	--d-okt: #A9CBFF;
+	--d-grey: #273242;
+	--d-off: #64748A;
+	--l-page: #F0F0F1;
+	--l-card: #FFFFFF;
+	--l-soft: #F2F5F8;
+	--l-ink: #10161D;
+	--l-mut: #4A5665;
+	--l-line: #DCE3EA;
+	--l-box: #C3C9D0;
+	--l-edge: #75828F;
+	--l-fld: #75828F;
+	--l-lead: #2559D6;
+	--l-onlead: #fff;
+	--l-leadh: #1B45AD;
+	--l-leadtx: #2559D6;
+	--l-ask: #0B6E64;
+	--l-onask: #fff;
+	--l-inv: #10161D;
+	--l-oninv: #fff;
+	--l-head: #3A4B66;
+	--l-hchip: #4C5F7D;
+	--l-hmut: #DCE4EF;
+	--l-hacc: #7BE0D4;
+	--l-hln: #93A4BF;
+	--l-night: #0F1216;
+	--l-askbg: #DDF3EF;
+	--l-askln: #7CC4BA;
+	--l-warnbg: #FFF1CC;
+	--l-warnln: #D3A233;
+	--l-warntx: #614300;
+	--l-okbg: #E4EDFF;
+	--l-okt: #1B3F95;
+	--l-grey: #E6EBF0;
+	--l-off: #6B7885;
+}
+body.bt-mcp-screen.bt-mcp-look-dark {
 	color-scheme: dark;
-	--page: #0F1216;
-	--card: #151C25;
-	--soft: #1F2837;
-	--ink: #EDF2F8;
-	--mut: #ACB7C6;
-	--line: rgba(255, 255, 255, .1);
-	--box: #303B4B;
-	--edge: #667892;
-	--fld: #74839A;
-	--lead: #6EA8FF;
-	--onlead: #0F1216;
-	--leadh: #8FBCFF;
-	--leadtx: #6EA8FF;
-	--ask: #3DC4B6;
-	--onask: #0F1216;
-	--inv: #EDF2F8;
-	--oninv: #0F1216;
-	--head: #151C25;
-	--hchip: #26303F;
-	--hmut: #ACB7C6;
-	--hacc: #3DC4B6;
-	--hln: #667892;
-	--night: #1A2230;
-	--askbg: #14302F;
-	--askln: #2A6660;
-	--warnbg: #2F2815;
-	--warnln: #83692B;
-	--warntx: #F2D184;
-	--okbg: #182844;
-	--okt: #A9CBFF;
-	--grey: #273242;
-	--off: #64748A;
+	--page: var(--d-page); --card: var(--d-card); --soft: var(--d-soft); --ink: var(--d-ink);
+	--mut: var(--d-mut); --line: var(--d-line); --box: var(--d-box); --edge: var(--d-edge);
+	--fld: var(--d-fld); --lead: var(--d-lead); --onlead: var(--d-onlead); --leadh: var(--d-leadh);
+	--leadtx: var(--d-leadtx); --ask: var(--d-ask); --onask: var(--d-onask); --inv: var(--d-inv);
+	--oninv: var(--d-oninv); --head: var(--d-head); --hchip: var(--d-hchip); --hmut: var(--d-hmut);
+	--hacc: var(--d-hacc); --hln: var(--d-hln); --night: var(--d-night); --askbg: var(--d-askbg);
+	--askln: var(--d-askln); --warnbg: var(--d-warnbg); --warnln: var(--d-warnln); --warntx: var(--d-warntx);
+	--okbg: var(--d-okbg); --okt: var(--d-okt); --grey: var(--d-grey); --off: var(--d-off);
+}
+body.bt-mcp-screen.bt-mcp-look-light,
+body.bt-mcp-screen.bt-mcp-look-auto {
+	color-scheme: light;
+	--page: var(--l-page); --card: var(--l-card); --soft: var(--l-soft); --ink: var(--l-ink);
+	--mut: var(--l-mut); --line: var(--l-line); --box: var(--l-box); --edge: var(--l-edge);
+	--fld: var(--l-fld); --lead: var(--l-lead); --onlead: var(--l-onlead); --leadh: var(--l-leadh);
+	--leadtx: var(--l-leadtx); --ask: var(--l-ask); --onask: var(--l-onask); --inv: var(--l-inv);
+	--oninv: var(--l-oninv); --head: var(--l-head); --hchip: var(--l-hchip); --hmut: var(--l-hmut);
+	--hacc: var(--l-hacc); --hln: var(--l-hln); --night: var(--l-night); --askbg: var(--l-askbg);
+	--askln: var(--l-askln); --warnbg: var(--l-warnbg); --warnln: var(--l-warnln); --warntx: var(--l-warntx);
+	--okbg: var(--l-okbg); --okt: var(--l-okt); --grey: var(--l-grey); --off: var(--l-off);
+}
+@media (prefers-color-scheme: dark) {
+	body.bt-mcp-screen.bt-mcp-look-auto {
+		color-scheme: dark;
+		--page: var(--d-page); --card: var(--d-card); --soft: var(--d-soft); --ink: var(--d-ink);
+		--mut: var(--d-mut); --line: var(--d-line); --box: var(--d-box); --edge: var(--d-edge);
+		--fld: var(--d-fld); --lead: var(--d-lead); --onlead: var(--d-onlead); --leadh: var(--d-leadh);
+		--leadtx: var(--d-leadtx); --ask: var(--d-ask); --onask: var(--d-onask); --inv: var(--d-inv);
+		--oninv: var(--d-oninv); --head: var(--d-head); --hchip: var(--d-hchip); --hmut: var(--d-hmut);
+		--hacc: var(--d-hacc); --hln: var(--d-hln); --night: var(--d-night); --askbg: var(--d-askbg);
+		--askln: var(--d-askln); --warnbg: var(--d-warnbg); --warnln: var(--d-warnln); --warntx: var(--d-warntx);
+		--okbg: var(--d-okbg); --okt: var(--d-okt); --grey: var(--d-grey); --off: var(--d-off);
+	}
+}
+.ss {
 	min-height: calc(100vh - 32px);
 	background: var(--page);
 	color: var(--ink);
@@ -42,180 +112,22 @@
 	line-height: 1.5;
 	padding-bottom: 48px;
 }
-.ss[data-look=light] {
-	color-scheme: light;
-	--page: #F0F0F1;
-	--card: #FFFFFF;
-	--soft: #F2F5F8;
-	--ink: #10161D;
-	--mut: #4A5665;
-	--line: #DCE3EA;
-	--box: #C3C9D0;
-	--edge: #75828F;
-	--fld: #75828F;
-	--lead: #2559D6;
-	--onlead: #fff;
-	--leadh: #1B45AD;
-	--leadtx: #2559D6;
-	--ask: #0B6E64;
-	--onask: #fff;
-	--inv: #10161D;
-	--oninv: #fff;
-	--head: #3A4B66;
-	--hchip: #4C5F7D;
-	--hmut: #DCE4EF;
-	--hacc: #7BE0D4;
-	--hln: #93A4BF;
-	--night: #0F1216;
-	--askbg: #DDF3EF;
-	--askln: #7CC4BA;
-	--warnbg: #FFF1CC;
-	--warnln: #D3A233;
-	--warntx: #614300;
-	--okbg: #E4EDFF;
-	--okt: #1B3F95;
-	--grey: #E6EBF0;
-	--off: #6B7885;
-}
-@media (prefers-color-scheme: dark) {
-	.ss[data-look=auto] {
-		color-scheme: dark;
-		--page: #0F1216;
-		--card: #151C25;
-		--soft: #1F2837;
-		--ink: #EDF2F8;
-		--mut: #ACB7C6;
-		--line: rgba(255, 255, 255, .1);
-		--box: #303B4B;
-		--edge: #667892;
-		--fld: #74839A;
-		--lead: #6EA8FF;
-		--onlead: #0F1216;
-		--leadh: #8FBCFF;
-		--leadtx: #6EA8FF;
-		--ask: #3DC4B6;
-		--onask: #0F1216;
-		--inv: #EDF2F8;
-		--oninv: #0F1216;
-		--head: #151C25;
-		--hchip: #26303F;
-		--hmut: #ACB7C6;
-		--hacc: #3DC4B6;
-		--hln: #667892;
-		--night: #1A2230;
-		--askbg: #14302F;
-		--askln: #2A6660;
-		--warnbg: #2F2815;
-		--warnln: #83692B;
-		--warntx: #F2D184;
-		--okbg: #182844;
-		--okt: #A9CBFF;
-		--grey: #273242;
-		--off: #64748A;
-	}
-}
-.ss[data-look=auto] {
-	color-scheme: light;
-	--page: #F0F0F1;
-	--card: #FFFFFF;
-	--soft: #F2F5F8;
-	--ink: #10161D;
-	--mut: #4A5665;
-	--line: #DCE3EA;
-	--box: #C3C9D0;
-	--edge: #75828F;
-	--fld: #75828F;
-	--lead: #2559D6;
-	--onlead: #fff;
-	--leadh: #1B45AD;
-	--leadtx: #2559D6;
-	--ask: #0B6E64;
-	--onask: #fff;
-	--inv: #10161D;
-	--oninv: #fff;
-	--head: #3A4B66;
-	--hchip: #4C5F7D;
-	--hmut: #DCE4EF;
-	--hacc: #7BE0D4;
-	--hln: #93A4BF;
-	--night: #0F1216;
-	--askbg: #DDF3EF;
-	--askln: #7CC4BA;
-	--warnbg: #FFF1CC;
-	--warnln: #D3A233;
-	--warntx: #614300;
-	--okbg: #E4EDFF;
-	--okt: #1B3F95;
-	--grey: #E6EBF0;
-	--off: #6B7885;
-}
-@media (prefers-color-scheme: dark) {
-	.ss[data-look=auto] {
-		color-scheme: dark;
-		--page: #0F1216;
-		--card: #151C25;
-		--soft: #1F2837;
-		--ink: #EDF2F8;
-		--mut: #ACB7C6;
-		--line: rgba(255, 255, 255, .1);
-		--box: #303B4B;
-		--edge: #667892;
-		--fld: #74839A;
-		--lead: #6EA8FF;
-		--onlead: #0F1216;
-		--leadh: #8FBCFF;
-		--leadtx: #6EA8FF;
-		--ask: #3DC4B6;
-		--onask: #0F1216;
-		--inv: #EDF2F8;
-		--oninv: #0F1216;
-		--head: #151C25;
-		--hchip: #26303F;
-		--hmut: #ACB7C6;
-		--hacc: #3DC4B6;
-		--hln: #667892;
-		--night: #1A2230;
-		--askbg: #14302F;
-		--askln: #2A6660;
-		--warnbg: #2F2815;
-		--warnln: #83692B;
-		--warntx: #F2D184;
-		--okbg: #182844;
-		--okt: #A9CBFF;
-		--grey: #273242;
-		--off: #64748A;
-	}
-}
 
 /* Full-bleed background on this screen only, including behind the footer. */
 body.bt-mcp-screen #wpwrap,
 body.bt-mcp-screen #wpcontent,
 body.bt-mcp-screen #wpbody,
-body.bt-mcp-screen #wpbody-content { background: #0F1216; }
-body.bt-mcp-screen.bt-mcp-look-light #wpwrap,
-body.bt-mcp-screen.bt-mcp-look-light #wpcontent,
-body.bt-mcp-screen.bt-mcp-look-light #wpbody,
-body.bt-mcp-screen.bt-mcp-look-light #wpbody-content { background: #F0F0F1; }
-@media (prefers-color-scheme: light) {
-	body.bt-mcp-screen.bt-mcp-look-auto #wpwrap,
-	body.bt-mcp-screen.bt-mcp-look-auto #wpcontent,
-	body.bt-mcp-screen.bt-mcp-look-auto #wpbody,
-	body.bt-mcp-screen.bt-mcp-look-auto #wpbody-content { background: #F0F0F1; }
-}
+body.bt-mcp-screen #wpbody-content { background: var(--page); }
 body.bt-mcp-screen #wpcontent { padding-left: 0; }
 body.bt-mcp-screen #wpbody-content { padding-bottom: 0; }
-body.bt-mcp-screen #wpfooter { color: #ACB7C6; }
-@media (prefers-color-scheme: light) {
-	body.bt-mcp-screen.bt-mcp-look-auto #wpfooter { color: #4A5665; }
-}
-body.bt-mcp-screen.bt-mcp-look-light #wpfooter { color: #4A5665; }
+body.bt-mcp-screen #wpfooter { color: var(--mut); }
 body.bt-mcp-screen .wrap.bt-mcp-wrap { margin: 0; max-width: none; }
 body.bt-mcp-screen #wpbody-content > .notice { margin: 0 20px 12px; }
 
 .ss button, .ss input, .ss select { font: inherit; box-sizing: border-box; }
 .ss button { cursor: pointer; }
 .ss h1, .ss h2, .ss h3 { font-weight: 600; }
-.ss :focus-visible, .ss label:has(.hid:focus-visible), .ss label:has(.sw:focus-visible) { outline: 2px solid #6EA8FF; outline-offset: 2px; }
+.ss :focus-visible, .ss label:has(input:focus-visible) { outline: 2px solid #6EA8FF; outline-offset: 2px; }
 
 .ss .ss-inner { max-width: 1120px; margin: 0 auto; padding: 24px 20px 0; box-sizing: border-box; }
 .ss-header { background: var(--head); color: #fff; }
@@ -228,7 +140,7 @@ body.bt-mcp-screen #wpbody-content > .notice { margin: 0 20px 12px; }
 
 .ss-looks { display: inline-flex; margin-top: 16px; border: 1px solid var(--hln); border-radius: 2px; overflow: hidden; font-size: 14px; }
 .ss-looks label { display: flex; align-items: center; min-height: 40px; padding: 0 16px; cursor: pointer; font-weight: 600; background: transparent; color: #fff; }
-.ss-looks label.is-on { background: #6EA8FF; color: #0F1216; }
+.ss-looks label.is-on { background: #6EA8FF; color: #0F1216; box-shadow: inset 0 0 0 2px currentColor; }
 .ss-looks input { position: absolute; opacity: 0; width: 1px; height: 1px; }
 
 .ss-tabs { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 20px; }
@@ -312,6 +224,8 @@ body.bt-mcp-screen .ss-tab:hover { background: transparent; color: #fff; }
 .ss .button:disabled, .ss .button[disabled] { opacity: .55; cursor: not-allowed; }
 .ss .button-link { min-height: 0; }
 .ss-link { color: var(--leadtx); }
+.ss .ss-look-save { color: #fff; border-color: var(--hln); background: transparent; }
+.ss .ss-look-save:hover, .ss .ss-look-save:focus { color: #fff; border-color: #fff; background: rgba(255, 255, 255, .12); }
 
 .ss .regular-text, .ss .small-text, .ss select, .ss input[type=number], .ss input[type=text], .ss input[type=url] {
 	min-height: 40px; border: 1px solid var(--fld); border-radius: 2px; padding: 0 12px;
@@ -329,6 +243,7 @@ body.bt-mcp-screen .ss-tab:hover { background: transparent; color: #fff; }
 .ss-seg-group { display: inline-flex; border: 1px solid var(--edge); border-radius: 2px; overflow: hidden; }
 .ss-seg-group label { display: flex; align-items: center; min-height: 40px; padding: 0 18px; cursor: pointer; font-weight: 600; background: var(--card); color: var(--ink); }
 .ss-seg-group label input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.ss-seg-group label.is-on { box-shadow: inset 0 0 0 2px currentColor; }
 .ss-seg-group label.is-run.is-on { background: var(--lead); color: var(--onlead); }
 .ss-seg-group label.is-ask.is-on { background: var(--ask); color: var(--onask); }
 .ss-seg-group label.is-block.is-on { background: var(--inv); color: var(--oninv); }
@@ -371,7 +286,7 @@ body.bt-mcp-screen .ss-tab:hover { background: transparent; color: #fff; }
 .ss-log-what { flex: 1 1 280px; min-width: 0; }
 .ss-log-what strong { display: block; font-weight: 600; font-size: 14px; }
 .ss-log-state { flex: 0 0 104px; font-size: 14px; font-weight: 600; text-align: center; border-radius: 2px; padding: 4px 0; background: var(--okbg); color: var(--okt); }
-.ss-log-state.is-rolled_back { background: var(--warnbg); color: var(--warntx); }
+.ss-log-state.is-rolled_back, .ss-log-state.is-failed { background: var(--warnbg); color: var(--warntx); }
 .ss-log-state.is-waiting { background: var(--askbg); color: var(--ink); }
 .ss-log-state.is-undone { background: var(--grey); color: var(--ink); }
 .ss-log-undo { flex: 0 0 124px; }

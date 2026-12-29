@@ -708,7 +708,7 @@ class BT_MCP_Queue {
 			return new WP_Error( $fresh->get_error_code(), $fresh->get_error_message() . ' Nothing was changed.', array( 'status' => 409 ) );
 		}
 		if ( ! in_array( (string) $row['before_sha'], $fresh, true ) ) {
-			return new WP_Error( 'bt_mcp_approval_stale', 'The target changed since the call was parked. The owner must confirm it again on the approvals screen; this token stays used.', array( 'status' => 409 ) );
+			return new WP_Error( 'bt_mcp_approval_stale', 'The target changed since the call was held. The owner must confirm it again on the Approvals tab; this code stays used.', array( 'status' => 409 ) );
 		}
 		return null;
 	}
@@ -916,7 +916,7 @@ class BT_MCP_Queue {
 		$row = self::get( $approval_id );
 		if ( ! $row ) {
 			BT_MCP_Audit::log( 'bt-mcp/queue-approve', array( 'id' => (string) $approval_id ), 'error', 'bt_mcp_approval_not_found' );
-			return new WP_Error( 'bt_mcp_approval_not_found', 'No such parked call.', array( 'status' => 404 ) );
+			return new WP_Error( 'bt_mcp_approval_not_found', 'No such waiting call.', array( 'status' => 404 ) );
 		}
 		$retry = 'failed' === $row['status'] && (int) $row['attempts'] < 2 && '' !== (string) $row['args_enc'];
 		if ( ! in_array( $row['status'], array( 'pending', 'stale' ), true ) && ! $retry ) {
@@ -934,7 +934,7 @@ class BT_MCP_Queue {
 				)
 			);
 			BT_MCP_Audit::log( 'bt-mcp/queue-approve', array( 'id' => (string) $approval_id ), 'error', 'key_rotated' );
-			return new WP_Error( 'bt_mcp_key_rotated', 'The stored arguments can no longer be decrypted (the auth salt changed). The call has to be parked again.', array( 'status' => 409 ) );
+			return new WP_Error( 'bt_mcp_key_rotated', 'The stored arguments can no longer be decrypted (the auth salt changed). The call has to be sent again.', array( 'status' => 409 ) );
 		}
 		$fresh = self::row_target_shas( $row, $args );
 		if ( is_wp_error( $fresh ) ) {
@@ -944,7 +944,7 @@ class BT_MCP_Queue {
 		if ( ! in_array( (string) $row['before_sha'], $fresh, true ) && ! $confirm_stale ) {
 			self::update( (int) $row['id'], array( 'status' => 'stale' ) );
 			BT_MCP_Audit::log( 'bt-mcp/queue-approve', array( 'id' => (string) $approval_id ), 'denied', 'bt_mcp_approval_stale' );
-			return new WP_Error( 'bt_mcp_approval_stale', 'The target changed since the call was parked. Review the fresh before-state and confirm again to run it anyway.', array( 'status' => 409 ) );
+			return new WP_Error( 'bt_mcp_approval_stale', 'The target changed since the call was held. Review the fresh before-state and confirm again to run it anyway.', array( 'status' => 409 ) );
 		}
 		$approver = (int) get_current_user_id();
 		// Pending -> executing in one conditional UPDATE: the read above

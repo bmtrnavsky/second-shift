@@ -197,7 +197,7 @@ class BT_MCP_Admin_Approvals {
 		if ( ! in_array( (string) $row['before_sha'], $fresh, true ) ) {
 			BT_MCP_Queue::mark_stale( (string) $approval_id );
 			BT_MCP_Audit::log( 'bt-mcp/queue-token', array( 'id' => (string) $approval_id, 'tool' => $row['tool_name'] ), 'denied', 'bt_mcp_approval_stale' );
-			return new WP_Error( 'bt_mcp_approval_stale', 'The target changed since the call was parked. Review the fresh before-state and approve on screen (confirming the change) instead of issuing a token.', array( 'status' => 409 ) );
+			return new WP_Error( 'bt_mcp_approval_stale', 'The target changed since the call was held. Review the fresh before-state and approve on screen (confirming the change) instead of issuing a one-time code.', array( 'status' => 409 ) );
 		}
 		$issued = BT_MCP_Capabilities::issue_approval( (int) $row['user_id'], (string) $row['tool_name'], $args );
 		BT_MCP_Audit::log( 'bt-mcp/queue-token', array( 'id' => (string) $approval_id, 'tool' => $row['tool_name'] ), is_wp_error( $issued ) ? 'error' : 'ok', 'approval=' . $row['approval_id'] . ' rule=' . $row['rule'] );

@@ -271,11 +271,19 @@ class BT_MCP_Admin_Screen {
 	 * Sticky save bar, shown by the script when a tracked form changed.
 	 */
 	private static function render_savebar() {
+		$has_backup = BT_MCP_Admin::yolo_backup_provider_active();
+		$confirm    = $has_backup ? 'bt_mcp_yolo_confirm' : 'bt_mcp_yolo_owner_confirm';
 		?>
 		<div class="ss-savebar" id="ss-savebar" hidden>
 			<label id="ss-savebar-yolo" hidden>
-				<input type="checkbox" id="ss-savebar-yolo-box" form="bt-mcp-mode-form" name="bt_mcp_yolo_confirm" value="1" />
-				<span><?php esc_html_e( "Turn on YOLO. I have a backup, and I know some changes can't be undone.", 'bt-mcp' ); ?></span>
+				<input type="checkbox" id="ss-savebar-yolo-box" form="bt-mcp-mode-form" name="<?php echo esc_attr( $confirm ); ?>" value="1" />
+				<span>
+					<?php
+					echo esc_html( $has_backup
+						? __( "Turn on YOLO. I have a backup, and I know some changes can't be undone.", 'bt-mcp' )
+						: __( "Turn on YOLO. I made a full backup of my site's files and database from my web host (WordPress's export is not a full backup), and I know some changes can't be undone.", 'bt-mcp' ) );
+					?>
+				</span>
 			</label>
 			<span class="ss-savebar-text" id="ss-savebar-text"><?php esc_html_e( 'You have unsaved changes', 'bt-mcp' ); ?></span>
 			<span class="ss-savebar-err" id="ss-savebar-err" aria-live="polite"></span>
@@ -358,8 +366,6 @@ class BT_MCP_Admin_Screen {
 			<?php endif; ?>
 			<form method="post" id="bt-mcp-mode-form" class="ss-track" data-submit-name="bt_mcp_save_mode">
 				<?php wp_nonce_field( 'bt_mcp_save_mode' ); ?>
-				<input type="hidden" name="bt_mcp_queue_expiry_hours" value="<?php echo esc_attr( (string) BT_MCP_Queue::expiry_hours() ); ?>" />
-				<input type="hidden" name="bt_mcp_snapshot_before_update" value="<?php echo esc_attr( (string) (int) get_option( 'bt_mcp_snapshot_before_update', 0 ) ); ?>" />
 				<div class="ss-modes" role="radiogroup" aria-labelledby="mode-h">
 					<?php foreach ( $modes as $key => $info ) : ?>
 						<label class="ss-mode<?php echo $mode === $key ? ' is-on' : ''; ?>">
@@ -492,11 +498,6 @@ class BT_MCP_Admin_Screen {
 		if ( 'yolo' === $mode ) {
 			$rows['snippet_email'] = array( __( 'Let snippets send email', 'bt-mcp' ), __( 'A snippet can keep sending for as long as it is on', 'bt-mcp' ) );
 			$rows['snippet_files'] = array( __( 'Let snippets write files', 'bt-mcp' ), __( 'A file can hold code that Second Shift never checks', 'bt-mcp' ) );
-		} else {
-			// Hidden outside YOLO: post the current value so saving this form keeps it.
-			foreach ( array( 'snippet_email', 'snippet_files' ) as $hidden_key ) {
-				echo '<input type="hidden" name="bt_mcp_extra_switches[' . esc_attr( $hidden_key ) . ']" value="' . ( ! empty( $all[ $hidden_key ] ) ? '1' : '0' ) . '" />';
-			}
 		}
 		?>
 		<section class="card ss-card" aria-labelledby="more-h">
@@ -504,6 +505,12 @@ class BT_MCP_Admin_Screen {
 			<p class="ss-note"><?php esc_html_e( 'These start off. Turn one on if you want your agent to need less from you.', 'bt-mcp' ); ?></p>
 			<form method="post" id="bt-mcp-extras-form" class="ss-track" data-submit-name="bt_mcp_save_extra_switches">
 				<?php wp_nonce_field( 'bt_mcp_save_extra_switches' ); ?>
+				<?php if ( 'yolo' !== $mode ) : ?>
+					<?php // Hidden outside YOLO: post the current values so saving this form keeps them. ?>
+					<?php foreach ( array( 'snippet_email', 'snippet_files' ) as $hidden_key ) : ?>
+						<input type="hidden" name="bt_mcp_extra_switches[<?php echo esc_attr( $hidden_key ); ?>]" value="<?php echo ! empty( $all[ $hidden_key ] ) ? '1' : '0'; ?>" />
+					<?php endforeach; ?>
+				<?php endif; ?>
 				<?php foreach ( $rows as $key => $info ) : ?>
 					<?php $on = ! empty( $all[ $key ] ); ?>
 					<label class="ss-switch-row">
@@ -559,7 +566,7 @@ class BT_MCP_Admin_Screen {
 		$rolled  = 0;
 		$lines   = array();
 		foreach ( $rows as $row ) {
-			if ( $row['sort'] < $since ) {
+			if ( $row['sort'] < $since || ! empty( $row['noop'] ) ) {
 				continue;
 			}
 			$tool   = isset( $row['tool'] ) ? (string) $row['tool'] : '';
@@ -606,7 +613,7 @@ class BT_MCP_Admin_Screen {
 		$checks = BT_MCP_Admin::preflight();
 		$rows   = array(
 			array( 'adapter', __( 'The MCP Adapter is on and up to date', 'bt-mcp' ), __( 'Install and activate the MCP Adapter plugin.', 'bt-mcp' ) ),
-			array( 'own_server', __( 'Your agent can sign in', 'bt-mcp' ), __( 'Activate the MCP Adapter and set permalinks to a pretty option.', 'bt-mcp' ) ),
+			array( 'own_server', __( 'The connection address is registered', 'bt-mcp' ), __( 'Activate the MCP Adapter and set permalinks to a pretty option.', 'bt-mcp' ) ),
 			array( 'auth_header', __( "Your web host isn't blocking the agent", 'bt-mcp' ), __( 'Ask your host to pass the Authorization header, or add the rewrite rule in the connect guide.', 'bt-mcp' ), __( "No sign-in request on this page, so this cannot be confirmed here. Connect once with an Application Password to check it.", 'bt-mcp' ) ),
 			array( 'connecting_user', __( 'A WordPress account can connect', 'bt-mcp' ), __( 'Choose the account that may connect under Advanced.', 'bt-mcp' ) ),
 			array( 'abilities', __( 'WordPress has the Abilities API', 'bt-mcp' ), __( 'Upgrade WordPress so the Abilities API exists.', 'bt-mcp' ) ),
@@ -1181,7 +1188,6 @@ class BT_MCP_Admin_Screen {
 	 * Timing and bridge card.
 	 */
 	private static function adv_timing_card() {
-		$mode    = BT_MCP_Capabilities::mode();
 		$window  = self::window_display( (int) get_option( 'bt_mcp_snapshot_before_update', 0 ) );
 		$bridge  = '0' !== (string) get_option( 'bt_mcp_abilities_bridge', '1' );
 		?>
@@ -1189,8 +1195,7 @@ class BT_MCP_Admin_Screen {
 			<h3 class="ss-h3"><?php esc_html_e( 'Timing', 'bt-mcp' ); ?></h3>
 			<form method="post" class="ss-track" data-submit-name="bt_mcp_save_mode">
 				<?php wp_nonce_field( 'bt_mcp_save_mode' ); ?>
-				<input type="hidden" name="bt_mcp_mode" value="<?php echo esc_attr( $mode ); ?>" />
-				<?php self::timing_hidden_confirm( $mode ); ?>
+				<input type="hidden" name="bt_mcp_timing_only" value="1" />
 				<label class="ss-form-row">
 					<span><?php esc_html_e( 'Drop unanswered approvals after', 'bt-mcp' ); ?></span>
 					<span class="ss-inline"><input class="small-text" type="number" name="bt_mcp_queue_expiry_hours" value="<?php echo esc_attr( (string) BT_MCP_Queue::expiry_hours() ); ?>" min="12" max="168" /> <?php esc_html_e( 'hours', 'bt-mcp' ); ?></span>
@@ -1224,24 +1229,6 @@ class BT_MCP_Admin_Screen {
 			</form>
 		</section>
 		<?php
-	}
-
-	/**
-	 * Hidden YOLO confirm fields for the timing form so saving timing does
-	 * not re-ask for a confirmation the owner already gave.
-	 *
-	 * @param string $mode Current mode.
-	 */
-	private static function timing_hidden_confirm( $mode ) {
-		if ( 'yolo' !== $mode ) {
-			return;
-		}
-		$ack = BT_MCP_Yolo_Night::backup_ack();
-		echo '<input type="hidden" name="bt_mcp_yolo_confirm" value="1" />';
-		echo '<input type="hidden" name="bt_mcp_yolo_backup" value="' . esc_attr( $ack ) . '" />';
-		if ( 'owner_confirmed' === $ack ) {
-			echo '<input type="hidden" name="bt_mcp_yolo_owner_confirm" value="1" />';
-		}
 	}
 
 	/**

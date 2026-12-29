@@ -1241,7 +1241,7 @@ public static function search_tools( $args ) {
 							array(
 								'verdict' => 'park',
 								'rule'    => 'L1',
-								'reason'  => 'The before-state could not be saved (' . $stored->get_error_code() . '), so the call waits in YOLO too: there would be nothing to put back if it broke the site.',
+								'reason'  => 'The before-state could not be saved, so the call waits in YOLO too: there would be nothing to put back if it broke the site.',
 							),
 							$attempt_id
 						);
@@ -1266,7 +1266,7 @@ public static function search_tools( $args ) {
 						array(
 							'verdict' => 'park',
 							'rule'    => 'L1',
-							'reason'  => 'The before-state could not be captured (' . $capture->get_error_code() . '), so the call waits in YOLO too: there would be nothing to put back if it broke the site.',
+							'reason'  => 'The before-state could not be captured, so the call waits in YOLO too: there would be nothing to put back if it broke the site.',
 						),
 						$attempt_id
 					);
@@ -1278,7 +1278,7 @@ public static function search_tools( $args ) {
 							$smart_park = array(
 								'verdict' => 'park',
 								'rule'    => 'L1',
-								'reason'  => 'The before-state could not be captured (' . $capture->get_error_code() . '), so Smart waits rather than running without undo data.',
+								'reason'  => 'The before-state could not be captured, so Smart waits rather than running without undo data.',
 							);
 						}
 						if ( ! $human && '' === $yolo_backup ) {
@@ -1303,7 +1303,7 @@ public static function search_tools( $args ) {
 						array(
 							'verdict' => 'park',
 							'rule'    => 'L1',
-							'reason'  => 'The before-state could not be captured (' . $capture->get_error_code() . '), so the call waits rather than running without undo data.',
+							'reason'  => 'The before-state could not be captured, so the call waits rather than running without undo data.',
 						),
 						$attempt_id
 					);
@@ -1381,12 +1381,16 @@ public static function search_tools( $args ) {
 			);
 		}
 		$not_final = is_array( $result ) && isset( $result['approval_final'] ) && false === $result['approval_final'];
+		$no_change = false;
+		if ( is_array( $result ) && array_key_exists( 'changed', $result ) ) {
+			$changed   = $result['changed'];
+			$no_change = false === $changed || 0 === $changed || array() === $changed;
+		}
 		// A consumed token stays consumed, even when the call failed or was
 		// a non-final step: single-use tokens are never re-armed, so the
 		// retry needs a fresh token from the owner.
 		if ( $undo_id > 0 ) {
 			BT_MCP_Undo::link( $undo_id, $result );
-			$no_change = is_array( $result ) && isset( $result['changed'] ) && false === $result['changed'];
 			if ( ! is_wp_error( $result ) && ! $no_change && ! BT_MCP_Risk::is_preview( $name, $handler_args ) ) {
 				try {
 					BT_MCP_Undo::record_after( $undo_id, $name, $handler_args );
@@ -1411,8 +1415,11 @@ public static function search_tools( $args ) {
 			if ( is_array( $error_data ) && ! empty( $error_data['still_broken'] ) ) {
 				$still_tail = ' still_broken=1';
 			}
+			if ( is_array( $error_data ) && array_key_exists( 'rolled_back', $error_data ) && empty( $error_data['rolled_back'] ) ) {
+				$still_tail .= ' rolled_back=0';
+			}
 		}
-		$tail = ( $undo_id > 0 ? 'undo=' . $undo_id : $undo_note ) . ( '' !== $yolo_backup ? ' backup=' . $yolo_backup : '' ) . $health_tail . $still_tail;
+		$tail = ( $undo_id > 0 ? 'undo=' . $undo_id : $undo_note ) . ( '' !== $yolo_backup ? ' backup=' . $yolo_backup : '' ) . $health_tail . $still_tail . ( $no_change ? ' no_change=1' : '' );
 		if ( is_wp_error( $result ) ) {
 			self::close( $attempt_id, $name, $tool_args, 'error', trim( $result->get_error_code() . ' ' . $tail ) );
 			return self::with_mode( $result );

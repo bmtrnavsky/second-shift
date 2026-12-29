@@ -32,7 +32,7 @@
 
   root.querySelectorAll('form.ss-track').forEach(function (form) {
     form.dataset.savedMode = modeValue(form);
-    form.addEventListener('change', function () {
+    form.addEventListener('change', function (e) {
       showBar(form);
       var sw = form.querySelector('.ss-sw:focus');
       if (sw) {
@@ -41,6 +41,13 @@
           state.textContent = sw.checked ? 'On' : 'Asks';
           state.classList.toggle('is-on', sw.checked);
         }
+      }
+      var group = e.target && e.target.closest ? e.target.closest('.ss-seg-group') : null;
+      if (group) {
+        group.querySelectorAll('label').forEach(function (label) {
+          var input = label.querySelector('input[type="radio"]');
+          label.classList.toggle('is-on', !!(input && input.checked));
+        });
       }
     });
   });
@@ -56,18 +63,8 @@
           err.textContent = 'Tick the box first';
           return;
         }
-        if (switching && yoloBox.checked) {
-          current.querySelectorAll('input[name="bt_mcp_yolo_owner_confirm"]').forEach(function (box) {
-            box.checked = true;
-          });
-        }
         if (!switching) {
           yoloBox.checked = false;
-        }
-        if (switching && !yoloBox.checked) {
-          current.querySelectorAll('input[name="bt_mcp_yolo_owner_confirm"]').forEach(function (box) {
-            box.checked = false;
-          });
         }
       }
       if (typeof current.requestSubmit === 'function') {

@@ -214,19 +214,30 @@ class BT_MCP_Admin {
 		if ( isset( $_POST['bt_mcp_save_mode'] ) && current_user_can( 'manage_options' ) ) {
 			check_admin_referer( 'bt_mcp_save_mode' );
 			// phpcs:disable WordPress.Security.NonceVerification.Missing -- verified by check_admin_referer() above.
-			$mode   = isset( $_POST['bt_mcp_mode'] ) ? sanitize_key( wp_unslash( $_POST['bt_mcp_mode'] ) ) : '';
-			$hours  = isset( $_POST['bt_mcp_snapshot_hours'] ) ? trim( (string) sanitize_text_field( wp_unslash( $_POST['bt_mcp_snapshot_hours'] ) ) ) : null;
+			$timing_only = ! empty( $_POST['bt_mcp_timing_only'] );
+			$hours       = isset( $_POST['bt_mcp_snapshot_hours'] ) ? trim( (string) sanitize_text_field( wp_unslash( $_POST['bt_mcp_snapshot_hours'] ) ) ) : null;
 			if ( null !== $hours ) {
 				$window = preg_match( '/^\d+$/', $hours ) ? (string) ( (int) $hours * 60 ) : $hours;
 			} else {
-				$window = isset( $_POST['bt_mcp_snapshot_before_update'] ) ? sanitize_text_field( wp_unslash( $_POST['bt_mcp_snapshot_before_update'] ) ) : '0';
+				$window = isset( $_POST['bt_mcp_snapshot_before_update'] ) ? sanitize_text_field( wp_unslash( $_POST['bt_mcp_snapshot_before_update'] ) ) : (string) (int) get_option( 'bt_mcp_snapshot_before_update', 0 );
 			}
-			$yolo   = ! empty( $_POST['bt_mcp_yolo_confirm'] );
 			$expiry = isset( $_POST['bt_mcp_queue_expiry_hours'] ) ? sanitize_text_field( wp_unslash( $_POST['bt_mcp_queue_expiry_hours'] ) ) : null;
+			if ( $timing_only ) {
+				$result = self::apply_timing( $window, null === $expiry ? (string) BT_MCP_Queue::expiry_hours() : $expiry );
+				// phpcs:enable WordPress.Security.NonceVerification.Missing
+				if ( is_wp_error( $result ) ) {
+					add_settings_error( 'bt_mcp', $result->get_error_code(), 'Second Shift MCP timing NOT saved: ' . $result->get_error_message(), 'error' );
+					return;
+				}
+				add_settings_error( 'bt_mcp', 'saved', 'Second Shift MCP timing saved.', 'success' );
+				return;
+			}
+			$mode   = isset( $_POST['bt_mcp_mode'] ) ? sanitize_key( wp_unslash( $_POST['bt_mcp_mode'] ) ) : '';
+			$yolo   = ! empty( $_POST['bt_mcp_yolo_confirm'] );
 			$backup = isset( $_POST['bt_mcp_yolo_backup'] ) ? sanitize_key( wp_unslash( $_POST['bt_mcp_yolo_backup'] ) ) : null;
 			$owner  = ! empty( $_POST['bt_mcp_yolo_owner_confirm'] );
 			// phpcs:enable WordPress.Security.NonceVerification.Missing
-			$result = self::apply_mode( $mode, $window, $yolo, $expiry, $backup, $owner );
+			$result = self::apply_mode( $mode, (int) get_option( 'bt_mcp_snapshot_before_update', 0 ), $yolo, null, $backup, $owner );
 			if ( is_wp_error( $result ) ) {
 				add_settings_error( 'bt_mcp', $result->get_error_code(), 'Second Shift MCP mode NOT saved: ' . $result->get_error_message(), 'error' );
 				return;
@@ -619,6 +630,41 @@ class BT_MCP_Admin {
 			&& BT_MCP_Capabilities::mode() === $mode;
 		BT_MCP_Audit::log( 'bt-mcp/admin-mode', $args, $ok ? 'ok' : 'error', sprintf( 'mode %s->%s window %d->%d%s', $old_mode, $mode, $old_window, (int) $window, $ok ? '' : ' read-back mismatch' ) );
 		return $ok ? true : new WP_Error( 'bt_mcp_write_mismatch', 'The saved mode did not read back as written.' );
+	}
+
+	/**
+	 * Save only the backup window and approval expiry, leaving mode and
+	 * its YOLO acknowledgment untouched.
+	 *
+	 * @param string|int $window Minutes, 0-1440.
+	 * @param string|int $expiry Queue expiry hours, 12-168.
+	 * @return true|WP_Error
+	 */
+	public static function apply_timing( $window, $expiry ) {
+		$args   = array( 'key' => 'bt_mcp_snapshot_before_update' );
+		$window = trim( (string) $window );
+		$expiry = trim( (string) $expiry );
+		if ( ! current_user_can( 'manage_options' ) ) {
+			BT_MCP_Audit::log( 'bt-mcp/admin-timing', $args, 'denied', 'bt_mcp_forbidden' );
+			return new WP_Error( 'bt_mcp_forbidden', 'Saving timing needs manage_options.' );
+		}
+		if ( ! preg_match( '/^\d{1,4}$/', $window ) || (int) $window > 1440 ) {
+			$error = new WP_Error( 'bt_mcp_bad_window', 'The before-update snapshot window must be 0-1440 minutes.' );
+		} elseif ( ! preg_match( '/^\d{1,3}$/', $expiry ) || (int) $expiry < BT_MCP_Queue::MIN_HOURS || (int) $expiry > BT_MCP_Queue::MAX_HOURS ) {
+			$error = new WP_Error( 'bt_mcp_bad_expiry', 'Queue expiry must be 12-168 hours.' );
+		}
+		if ( isset( $error ) ) {
+			BT_MCP_Audit::log( 'bt-mcp/admin-timing', $args, 'denied', $error->get_error_code() );
+			return $error;
+		}
+		$old_window = (int) get_option( 'bt_mcp_snapshot_before_update', 0 );
+		$old_expiry = (int) BT_MCP_Queue::expiry_hours();
+		update_option( 'bt_mcp_snapshot_before_update', (int) $window );
+		update_option( BT_MCP_Queue::EXPIRY_OPTION, (int) $expiry, false );
+		$ok = (int) get_option( 'bt_mcp_snapshot_before_update', 0 ) === (int) $window
+			&& (int) BT_MCP_Queue::expiry_hours() === (int) $expiry;
+		BT_MCP_Audit::log( 'bt-mcp/admin-timing', $args, $ok ? 'ok' : 'error', sprintf( 'window %d->%d expiry %d->%d%s', $old_window, (int) $window, $old_expiry, (int) $expiry, $ok ? '' : ' read-back mismatch' ) );
+		return $ok ? true : new WP_Error( 'bt_mcp_write_mismatch', 'The timing did not read back as written.' );
 	}
 
 	/**

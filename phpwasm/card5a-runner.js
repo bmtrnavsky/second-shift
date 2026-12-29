@@ -87,6 +87,7 @@ const GROUPS = [
   'test_group_run_control',
   'test_activity_rollback_and_hints',
   'test_activity_undo_deletes_absent_option',
+  'test_undo_permission_parity',
   'test_last_night_counts_changes_only',
 ];
 
