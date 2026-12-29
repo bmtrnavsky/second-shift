@@ -453,6 +453,15 @@ class WP_Application_Passwords {
 		}
 		return self::get_user_applications( $user_id );
 	}
+
+	public static function get_user_application_password( $user_id, $uuid ) {
+		foreach ( self::get_user_application_passwords( $user_id ) as $item ) {
+			if ( isset( $item['uuid'] ) && strtolower( (string) $item['uuid'] ) === strtolower( (string) $uuid ) ) {
+				return $item;
+			}
+		}
+		return null;
+	}
 }
 
 function wp_new_user_notification( $user_id, $deprecated = null, $notify = '' ) {

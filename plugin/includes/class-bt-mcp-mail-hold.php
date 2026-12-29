@@ -531,6 +531,10 @@ class BT_MCP_Mail_Hold {
 		if ( ! $row || ( isset( $row['type'] ) && 'email' !== $row['type'] ) || ! in_array( $row['status'], array( 'pending', 'stale' ), true ) ) {
 			return new WP_Error( 'bt_mcp_approval_not_pending', __( 'That held email is not pending.', 'bt-mcp' ), array( 'status' => 409 ) );
 		}
+		$still = BT_MCP_Queue::account_approval_check( $row );
+		if ( is_wp_error( $still ) ) {
+			return $still;
+		}
 		$message = BT_MCP_Queue::decrypt( $row['args_enc'] );
 		if ( ! is_array( $message ) || ! isset( $message['to'] ) ) {
 			BT_MCP_Audit::log( 'bt-mcp/queue-email', array( 'id' => (string) $approval_id ), 'error', 'key_rotated' );

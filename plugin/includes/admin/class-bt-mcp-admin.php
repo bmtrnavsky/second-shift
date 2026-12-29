@@ -19,7 +19,7 @@ class BT_MCP_Admin {
 	}
 
 	public static function menu() {
-		$count = class_exists( 'BT_MCP_Queue' ) ? BT_MCP_Queue::pending_count() : 0;
+		$count = class_exists( 'BT_MCP_Queue' ) ? BT_MCP_Queue::pending_count_for_current_user() : 0;
 		$badge = $count > 0 ? ' <span class="awaiting-mod">' . (int) $count . '</span>' : '';
 		add_options_page( 'Second Shift', 'Second Shift' . $badge, 'manage_options', 'bt-mcp', array( __CLASS__, 'page' ) );
 	}
@@ -30,6 +30,9 @@ class BT_MCP_Admin {
 	 * accepted or refused, leaves an audit row.
 	 */
 	public static function save() {
+		if ( ! self::on_own_screen() ) {
+			return;
+		}
 		if ( isset( $_POST['bt_mcp_account_add'] ) && current_user_can( 'manage_options' ) ) {
 			check_admin_referer( 'bt_mcp_account_add' );
 			// phpcs:disable WordPress.Security.NonceVerification.Missing -- verified by check_admin_referer() above.
@@ -319,6 +322,24 @@ class BT_MCP_Admin {
 	}
 
 	/**
+	 * Whether this request is the Second Shift settings screen. Forms on
+	 * other wp-admin pages do not run the save handlers.
+	 *
+	 * @return bool
+	 */
+	private static function on_own_screen() {
+		global $pagenow;
+		if ( isset( $pagenow ) && 'options-general.php' !== (string) $pagenow ) {
+			return false;
+		}
+		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- page address only.
+		if ( isset( $_GET['page'] ) && 'bt-mcp' !== sanitize_key( wp_unslash( $_GET['page'] ) ) ) {
+			return false;
+		}
+		return true;
+	}
+
+	/**
 	 * Validate the three pins together.
 	 *
 	 * - connecting user: an existing account (any role; Phase 1 pins a stock Editor).
@@ -379,6 +400,26 @@ class BT_MCP_Admin {
 		$old_connecting = (int) get_option( 'bt_mcp_connecting_user', 0 );
 		$old_admin      = (int) get_option( 'bt_mcp_admin_user', 0 );
 		$old_uuid       = (string) get_option( 'bt_mcp_app_password_uuid', '' );
+		if ( class_exists( 'BT_MCP_Accounts' ) ) {
+			// The allowed-account list is changed only by Add account and
+			// Remove (confirm box, read-back, audit). This old form may keep
+			// the same values, never change them.
+			$stored = BT_MCP_Accounts::stored();
+			$entry  = BT_MCP_Accounts::entry_for_user( $pins['connecting'] );
+			$same   = $old_connecting === $pins['connecting']
+				&& $old_uuid === $pins['uuid']
+				&& null !== $entry
+				&& (string) $entry['uuid'] === $pins['uuid']
+				&& ( null === $stored || ( ! empty( $stored[0] ) && (int) $stored[0]['user_id'] === $pins['connecting'] ) );
+			if ( ! $same ) {
+				BT_MCP_Audit::log( 'bt-mcp/admin-pin', $args, 'denied', 'bt_mcp_accounts_managed_list connecting=' . absint( $connecting ) );
+				return new WP_Error( 'bt_mcp_accounts_managed_list', 'The account allowed to connect is set in the allowed accounts list. Use Add account or Remove on the Advanced tab. Nothing was changed.' );
+			}
+		}
+		if ( $old_admin !== $pins['admin'] && $old_admin > 0 && $old_admin !== (int) get_current_user_id() && get_userdata( $old_admin ) ) {
+			BT_MCP_Audit::log( 'bt-mcp/admin-pin', $args, 'denied', 'bt_mcp_owner_only' );
+			return new WP_Error( 'bt_mcp_owner_only', 'Only the current designated admin can change who approves waiting calls. Nothing was changed.' );
+		}
 		update_option( 'bt_mcp_connecting_user', $pins['connecting'] );
 		update_option( 'bt_mcp_admin_user', $pins['admin'] );
 		if ( '' === $pins['uuid'] ) {
@@ -396,9 +437,6 @@ class BT_MCP_Admin {
 			'' === $pins['uuid'] ? 'any' : substr( $pins['uuid'], 0, 8 )
 		);
 		BT_MCP_Audit::log( 'bt-mcp/admin-pin', $args, 'ok', $detail );
-		if ( class_exists( 'BT_MCP_Accounts' ) && method_exists( 'BT_MCP_Accounts', 'sync_first' ) ) {
-			BT_MCP_Accounts::sync_first( $pins['connecting'], $pins['uuid'] );
-		}
 		return true;
 	}
 
@@ -425,6 +463,12 @@ class BT_MCP_Admin {
 			return new WP_Error( 'bt_mcp_admin_lacks_cap', 'The admin user (dangerous tools) must hold manage_options.' );
 		}
 		$old = (int) get_option( 'bt_mcp_admin_user', 0 );
+		if ( $old > 0 && $old !== (int) get_current_user_id() && get_userdata( $old ) ) {
+			// Only the designated admin may hand over the approvals role; a
+			// second administrator on the allow list cannot take it.
+			BT_MCP_Audit::log( 'bt-mcp/admin-pin', $args, 'denied', 'bt_mcp_owner_only' );
+			return new WP_Error( 'bt_mcp_owner_only', 'Only the current designated admin can change who approves waiting calls. Nothing was changed.' );
+		}
 		update_option( 'bt_mcp_admin_user', $admin );
 		$ok = (int) get_option( 'bt_mcp_admin_user', 0 ) === $admin;
 		BT_MCP_Audit::log( 'bt-mcp/admin-pin', $args, $ok ? 'ok' : 'error', sprintf( 'admin %d->%d%s', $old, $admin, $ok ? '' : ' read-back mismatch' ) );

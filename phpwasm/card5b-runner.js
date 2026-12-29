@@ -86,6 +86,15 @@ const GROUPS = [
   'test_activity_isolation',
   'test_morning_report_account',
   'test_render_accounts',
+  'test_approval_code_password_binding',
+  'test_legacy_pending_rows',
+  'test_held_email_password_attribution',
+  'test_legacy_save_and_overview_isolation',
+  'test_approved_continuation_revocation',
+  'test_declined_call_token_not_revived',
+  'test_overview_waiting_count_isolation',
+  'test_failed_retry_and_audit_isolated',
+  'test_account_save_rollback_and_screen',
   'test_uninstall_and_kept_options',
 ];
 

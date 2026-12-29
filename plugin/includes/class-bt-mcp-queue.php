@@ -379,6 +379,26 @@ class BT_MCP_Queue {
 	}
 
 	/**
+	 * Waiting-call count for the current screen viewer: everyone for the
+	 * designated admin, only the viewer's own calls for any other account.
+	 *
+	 * @return int
+	 */
+	public static function pending_count_for_current_user() {
+		$uid = (int) get_current_user_id();
+		if ( $uid > 0 && class_exists( 'BT_MCP_Capabilities' ) && $uid === (int) BT_MCP_Capabilities::admin_user_id() ) {
+			return self::pending_count();
+		}
+		$n = 0;
+		foreach ( self::pending() as $row ) {
+			if ( (int) $row['user_id'] === $uid ) {
+				++$n;
+			}
+		}
+		return $n;
+	}
+
+	/**
 	 * Expire overdue rows (args wiped) and prune rows past retention.
 	 * Approved multi-step rows expire too, and a row left executing past its
 	 * window (a crash mid-run) fails with its args wiped: never replayed.
@@ -728,6 +748,22 @@ class BT_MCP_Queue {
 		if ( ! $row || ( '' !== $rule && $row['rule'] !== $rule ) ) {
 			return null;
 		}
+		if ( class_exists( 'BT_MCP_Accounts' ) && method_exists( 'BT_MCP_Accounts', 'approval_error' ) ) {
+			$still = BT_MCP_Accounts::approval_error( $row );
+			if ( is_wp_error( $still ) ) {
+				self::update(
+					(int) $row['id'],
+					array(
+						'status'     => 'rejected',
+						'args_enc'   => '',
+						'decided_at' => gmdate( 'Y-m-d H:i:s' ),
+						'result'     => substr( 'declined: ' . $still->get_error_code(), 0, 1000 ),
+					)
+				);
+				BT_MCP_Audit::log( 'bt-mcp/queue-approve', array( 'id' => (string) $row['approval_id'], 'tool' => $row['tool_name'] ), 'denied', $still->get_error_code() );
+				return null;
+			}
+		}
 		$table = self::table();
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $table is $wpdb->prefix plus a constant; values are bound by prepare(); a write is never cached.
 		$n = $wpdb->query( $wpdb->prepare( "UPDATE {$table} SET status = 'executing' WHERE id = %d AND status = 'approved'", (int) $row['id'] ) );
@@ -966,14 +1002,21 @@ class BT_MCP_Queue {
 	public static function decline_pending( $user_id, $uuid = '', $result = '' ) {
 		global $wpdb;
 		$table = self::table();
-		$sql   = "UPDATE {$table} SET status = 'rejected', args_enc = '', decided_at = %s, result = %s WHERE user_id = %d AND status IN ('pending','stale')";
-		$args  = array( gmdate( 'Y-m-d H:i:s' ), substr( (string) $result, 0, 1000 ), (int) $user_id );
-		if ( '' !== (string) $uuid ) {
-			$sql   .= ' AND app_password_uuid = %s';
-			$args[] = strtolower( trim( (string) $uuid ) );
+		$sql   = "UPDATE {$table} SET status = 'rejected', args_enc = '', decided_at = %s, result = %s WHERE user_id = %d AND status IN ('pending','stale','approved','failed')";
+		$now   = gmdate( 'Y-m-d H:i:s' );
+		$note  = substr( (string) $result, 0, 1000 );
+		$user  = (int) $user_id;
+		if ( '' === (string) $uuid ) {
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- $table is prefix plus a constant; all values are bound by prepare(); a write is never cached.
+			return (int) $wpdb->query( $wpdb->prepare( $sql, array( $now, $note, $user ) ) );
 		}
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- $table is prefix plus a constant; all values are bound by prepare(); a write is never cached.
-		return (int) $wpdb->query( $wpdb->prepare( $sql, $args ) );
+		$n = (int) $wpdb->query( $wpdb->prepare( $sql . ' AND app_password_uuid = %s', array( $now, $note, $user, strtolower( trim( (string) $uuid ) ) ) ) );
+		// A row with no recorded password (carried over from 1.0.2) cannot
+		// be attributed: a password delete declines it too.
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- $table is prefix plus a constant; all values are bound by prepare(); a write is never cached.
+		$n += (int) $wpdb->query( $wpdb->prepare( $sql . " AND app_password_uuid = ''", array( $now, $note, $user ) ) );
+		return $n;
 	}
 
 	/**
@@ -983,7 +1026,7 @@ class BT_MCP_Queue {
 	 * @param array $row Queue row.
 	 * @return true|WP_Error
 	 */
-	private static function account_approval_check( $row ) {
+	public static function account_approval_check( $row ) {
 		if ( ! class_exists( 'BT_MCP_Accounts' ) || ! method_exists( 'BT_MCP_Accounts', 'approval_error' ) ) {
 			return true;
 		}
@@ -1139,6 +1182,11 @@ class BT_MCP_Queue {
 			// restore the scope the parked call was made under.
 			BT_MCP_Presets::set_scope_override( $scope );
 		}
+		if ( class_exists( 'BT_MCP_Accounts' ) && method_exists( 'BT_MCP_Accounts', 'set_request_uuid' ) ) {
+			// Rows created during the replay (a held email) keep the
+			// password that asked, not the admin screen's blank one.
+			BT_MCP_Accounts::set_request_uuid( isset( $row['app_password_uuid'] ) ? (string) $row['app_password_uuid'] : '' );
+		}
 		try {
 			$result = BT_MCP_Registry::execute_tool(
 				array(
@@ -1147,6 +1195,9 @@ class BT_MCP_Queue {
 				)
 			);
 		} finally {
+			if ( class_exists( 'BT_MCP_Accounts' ) && method_exists( 'BT_MCP_Accounts', 'set_request_uuid' ) ) {
+				BT_MCP_Accounts::set_request_uuid( null );
+			}
 			if ( class_exists( 'BT_MCP_Presets' ) ) {
 				BT_MCP_Presets::set_scope_override( null );
 			}

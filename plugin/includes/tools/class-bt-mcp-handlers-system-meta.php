@@ -157,7 +157,9 @@ function bt_mcp_handle_wp_audit_list( $args ) {
 		$before_id = $parsed;
 	}
 	if ( 0 === $before_id ) {
-		$before_id = BT_MCP_Audit::max_id();
+		// Only the owner gets the global paging cursor; a non-owner stays at
+		// 0 so the newest id of another account is never disclosed.
+		$before_id = $is_admin ? BT_MCP_Audit::max_id() : 0;
 	}
 	if ( $before_id > 0 ) {
 		$filters['before_id'] = $before_id;

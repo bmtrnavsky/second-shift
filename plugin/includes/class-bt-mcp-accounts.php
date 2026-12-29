@@ -22,6 +22,14 @@ class BT_MCP_Accounts {
 	const OPTION = 'bt_mcp_connecting_users';
 
 	/**
+	 * Password UUID to report as the current one, while an approved call is
+	 * replayed from wp-admin. Null means read the request.
+	 *
+	 * @var string|null
+	 */
+	private static $request_uuid = null;
+
+	/**
 	 * Hook the Application Password deletion cleanup.
 	 */
 	public static function init() {
@@ -116,9 +124,19 @@ class BT_MCP_Accounts {
 	public static function save( $list ) {
 		$list = array_values( self::normalize( $list ) );
 		$want = hash( 'sha256', (string) wp_json_encode( $list ) );
+		$old  = get_option( self::OPTION, null );
 		update_option( self::OPTION, $list, false );
 		$back = get_option( self::OPTION, null );
-		return is_array( $back ) && hash_equals( $want, hash( 'sha256', (string) wp_json_encode( self::normalize( $back ) ) ) );
+		if ( is_array( $back ) && hash_equals( $want, hash( 'sha256', (string) wp_json_encode( self::normalize( $back ) ) ) ) ) {
+			return true;
+		}
+		// Read-back did not match: put the previous list back so nothing changed.
+		if ( null === $old ) {
+			delete_option( self::OPTION );
+		} else {
+			update_option( self::OPTION, $old, false );
+		}
+		return false;
 	}
 
 	/**
@@ -162,8 +180,21 @@ class BT_MCP_Accounts {
 	 * @return string
 	 */
 	public static function current_uuid() {
+		if ( null !== self::$request_uuid ) {
+			return self::$request_uuid;
+		}
 		$uuid = function_exists( 'rest_get_authenticated_app_password' ) ? rest_get_authenticated_app_password() : null;
 		return is_string( $uuid ) ? strtolower( trim( $uuid ) ) : '';
+	}
+
+	/**
+	 * Override the request's password UUID while an approved call is replayed
+	 * from wp-admin, where no Application Password authenticates the request.
+	 *
+	 * @param string|null $uuid UUID, or null to go back to the request value.
+	 */
+	public static function set_request_uuid( $uuid ) {
+		self::$request_uuid = null === $uuid ? null : strtolower( trim( (string) $uuid ) );
 	}
 
 	/**
@@ -230,8 +261,19 @@ class BT_MCP_Accounts {
 			return false;
 		}
 		$ok = self::save( $legacy );
-		if ( $ok && class_exists( 'BT_MCP_Audit' ) ) {
-			BT_MCP_Audit::log( 'bt-mcp/admin-accounts', array( 'user_id' => (int) $legacy[0]['user_id'] ), 'ok', 'migrated account=' . (int) $legacy[0]['user_id'] . ' password=' . ( '' !== $legacy[0]['uuid'] ? 'pinned' : 'any' ) );
+		if ( ! $ok ) {
+			return false;
+		}
+		$user_id = (int) $legacy[0]['user_id'];
+		$pending = '';
+		if ( class_exists( 'BT_MCP_Queue' ) && method_exists( 'BT_MCP_Queue', 'decline_pending' ) ) {
+			// 1.0.2 waiting rows never recorded their password, so they
+			// cannot be checked against a deletion or a rotated pin.
+			$n       = BT_MCP_Queue::decline_pending( $user_id, '', 'declined: password not recorded before upgrade' );
+			$pending = ' declined=' . (int) $n;
+		}
+		if ( class_exists( 'BT_MCP_Audit' ) ) {
+			BT_MCP_Audit::log( 'bt-mcp/admin-accounts', array( 'user_id' => $user_id ), 'ok', 'migrated account=' . $user_id . ' password=' . ( '' !== $legacy[0]['uuid'] ? 'pinned' : 'any' ) . $pending );
 		}
 		return $ok;
 	}
@@ -306,11 +348,15 @@ class BT_MCP_Accounts {
 		}
 		$list[] = $entry;
 		$detail = 'add account=' . $user_id . ' password=' . ( '' !== $entry['uuid'] ? 'pinned' : 'any' ) . ' limit=' . ( '' !== $entry['limit'] ? $entry['limit'] : 'none' );
+		$before = self::stored();
 		if ( ! self::save( $list ) ) {
 			BT_MCP_Audit::log( 'bt-mcp/admin-accounts', array( 'user_id' => $user_id ), 'error', $detail . ' read-back mismatch' );
 			return new WP_Error( 'bt_mcp_write_mismatch', 'The account list did not read back as written. Nothing changed.', array( 'status' => 500 ) );
 		}
-		BT_MCP_Audit::log( 'bt-mcp/admin-accounts', array( 'user_id' => $user_id ), 'ok', $detail );
+		if ( ! BT_MCP_Audit::log( 'bt-mcp/admin-accounts', array( 'user_id' => $user_id ), 'ok', $detail ) ) {
+			self::restore_stored( $before );
+			return new WP_Error( 'bt_mcp_audit_failed', 'The audit row could not be written, so the account list was left unchanged. Nothing changed.', array( 'status' => 500 ) );
+		}
 		return $entry;
 	}
 
@@ -373,13 +419,30 @@ class BT_MCP_Accounts {
 		if ( ! $found ) {
 			return new WP_Error( 'bt_mcp_account_missing', 'That account is not on the list. Nothing changed.', array( 'status' => 404 ) );
 		}
+		$before = self::stored();
 		if ( ! self::save( $kept ) ) {
 			BT_MCP_Audit::log( 'bt-mcp/admin-accounts', array( 'user_id' => $user_id ), 'error', 'remove account=' . $user_id . ' read-back mismatch' );
 			return new WP_Error( 'bt_mcp_write_mismatch', 'The account list did not read back as written. Nothing changed.', array( 'status' => 500 ) );
 		}
 		$declined = class_exists( 'BT_MCP_Queue' ) && method_exists( 'BT_MCP_Queue', 'decline_pending' ) ? BT_MCP_Queue::decline_pending( $user_id, '', 'declined: account removed' ) : 0;
-		BT_MCP_Audit::log( 'bt-mcp/admin-accounts', array( 'user_id' => $user_id ), 'ok', 'remove account=' . $user_id . ' declined=' . (int) $declined );
+		if ( ! BT_MCP_Audit::log( 'bt-mcp/admin-accounts', array( 'user_id' => $user_id ), 'ok', 'remove account=' . $user_id . ' declined=' . (int) $declined ) ) {
+			self::restore_stored( $before );
+			return new WP_Error( 'bt_mcp_audit_failed', 'The audit row could not be written, so the account list was left unchanged.', array( 'status' => 500 ) );
+		}
 		return true;
+	}
+
+	/**
+	 * Put back the raw stored list captured before a failed write.
+	 *
+	 * @param array|null $before Stored option value, or null when absent.
+	 */
+	private static function restore_stored( $before ) {
+		if ( null === $before ) {
+			delete_option( self::OPTION );
+		} else {
+			update_option( self::OPTION, $before, false );
+		}
 	}
 
 	/**
@@ -415,10 +478,13 @@ class BT_MCP_Accounts {
 			return new WP_Error( 'bt_mcp_account_removed', 'The account that asked is no longer allowed to connect. Nothing was run.', array( 'status' => 403 ) );
 		}
 		$uuid = isset( $row['app_password_uuid'] ) ? strtolower( trim( (string) $row['app_password_uuid'] ) ) : '';
-		if ( '' !== $entry['uuid'] && ( '' === $uuid || ! hash_equals( $entry['uuid'], $uuid ) ) ) {
+		if ( '' === $uuid ) {
+			return new WP_Error( 'bt_mcp_password_gone', 'The password that asked is not recorded, so the call cannot be approved. Nothing was run.', array( 'status' => 403 ) );
+		}
+		if ( '' !== $entry['uuid'] && ! hash_equals( $entry['uuid'], $uuid ) ) {
 			return new WP_Error( 'bt_mcp_wrong_credential', 'The password that asked is no longer the one allowed for this account. Nothing was run.', array( 'status' => 403 ) );
 		}
-		if ( '' !== $uuid && ! self::password_exists( $user_id, $uuid ) ) {
+		if ( ! self::password_exists( $user_id, $uuid ) ) {
 			return new WP_Error( 'bt_mcp_password_gone', 'The password that asked was deleted. Nothing was run.', array( 'status' => 403 ) );
 		}
 		return true;

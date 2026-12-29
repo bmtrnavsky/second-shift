@@ -88,7 +88,7 @@ class BT_MCP_Admin_Screen {
 	 */
 	public static function render() {
 		$tab     = self::current_tab();
-		$waiting = BT_MCP_Queue::pending_count();
+		$waiting = BT_MCP_Queue::pending_count_for_current_user();
 		$notices = self::notices();
 		?>
 		<div class="ss" data-look="<?php echo esc_attr( self::look() ); ?>">
@@ -325,7 +325,7 @@ class BT_MCP_Admin_Screen {
 	 */
 	private static function render_overview() {
 		$mode    = BT_MCP_Capabilities::mode();
-		$waiting = BT_MCP_Queue::pending_count();
+		$waiting = BT_MCP_Queue::pending_count_for_current_user();
 		?>
 		<div class="ss-stack">
 			<?php if ( $waiting > 0 ) : ?>
@@ -568,7 +568,9 @@ class BT_MCP_Admin_Screen {
 	 */
 	private static function ov_last_night_card() {
 		$since   = class_exists( 'BT_MCP_Morning_Report' ) ? BT_MCP_Morning_Report::since() : time() - DAY_IN_SECONDS;
-		$rows    = BT_MCP_Activity::rows( 'all', 200 );
+		$uid     = (int) get_current_user_id();
+		$owner   = $uid > 0 && $uid === (int) BT_MCP_Capabilities::admin_user_id();
+		$rows    = BT_MCP_Activity::rows( 'all', 200, $owner ? 0 : $uid );
 		$catalog = bt_mcp_get_tool_catalog();
 		$done    = 0;
 		$rolled  = 0;

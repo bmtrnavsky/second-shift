@@ -209,7 +209,7 @@ class BT_MCP_Admin_Approvals {
 				BT_MCP_Audit::log( 'bt-mcp/queue-token', array( 'id' => (string) $approval_id, 'tool' => $row['tool_name'] ), 'denied', 'bt_mcp_token_unavailable' );
 				return new WP_Error( 'bt_mcp_token_unavailable', 'This held email has no one-time code; send it from this screen.', array( 'status' => 409 ) );
 			}
-			$issued = BT_MCP_Capabilities::issue_approval( (int) $row['user_id'], (string) $row['tool_name'], $args, $binding );
+			$issued = BT_MCP_Capabilities::issue_approval( (int) $row['user_id'], (string) $row['tool_name'], $args, $binding, isset( $row['app_password_uuid'] ) ? (string) $row['app_password_uuid'] : '', (string) $row['approval_id'] );
 			BT_MCP_Audit::log( 'bt-mcp/queue-token', array( 'id' => (string) $approval_id, 'tool' => $row['tool_name'] ), is_wp_error( $issued ) ? 'error' : 'ok', 'approval=' . $row['approval_id'] . ' rule=' . $row['rule'] );
 			return $issued;
 		}
@@ -225,7 +225,15 @@ class BT_MCP_Admin_Approvals {
 			BT_MCP_Audit::log( 'bt-mcp/queue-token', array( 'id' => (string) $approval_id, 'tool' => $row['tool_name'] ), 'denied', 'bt_mcp_approval_stale' );
 			return new WP_Error( 'bt_mcp_approval_stale', 'The target changed since the call was held. Review the fresh before-state and approve on screen (confirming the change) instead of issuing a one-time code.', array( 'status' => 409 ) );
 		}
-		$issued = BT_MCP_Capabilities::issue_approval( (int) $row['user_id'], (string) $row['tool_name'], $args );
+		$still = class_exists( 'BT_MCP_Accounts' ) && method_exists( 'BT_MCP_Accounts', 'approval_error' )
+			? BT_MCP_Accounts::approval_error( $row )
+			: true;
+		if ( is_wp_error( $still ) ) {
+			BT_MCP_Queue::account_approval_check( $row );
+			BT_MCP_Audit::log( 'bt-mcp/queue-token', array( 'id' => (string) $approval_id, 'tool' => $row['tool_name'] ), 'denied', $still->get_error_code() );
+			return $still;
+		}
+		$issued = BT_MCP_Capabilities::issue_approval( (int) $row['user_id'], (string) $row['tool_name'], $args, null, isset( $row['app_password_uuid'] ) ? (string) $row['app_password_uuid'] : '', (string) $row['approval_id'] );
 		BT_MCP_Audit::log( 'bt-mcp/queue-token', array( 'id' => (string) $approval_id, 'tool' => $row['tool_name'] ), is_wp_error( $issued ) ? 'error' : 'ok', 'approval=' . $row['approval_id'] . ' rule=' . $row['rule'] );
 		return $issued;
 	}

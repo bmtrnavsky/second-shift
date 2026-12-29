@@ -487,23 +487,27 @@ class BT_MCP_Capabilities {
 	 * parking user, tool and arguments; valid 60 minutes, once. Only the
 	 * hash is stored.
 	 *
-	 * @param int         $user_id   User the call runs as.
-	 * @param string      $tool_name Tool name.
-	 * @param array       $args      Call arguments.
-	 * @param string|null $binding   Precomputed binding (a held email's call), or null to derive it from args.
+	 * @param int         $user_id     User the call runs as.
+	 * @param string      $tool_name   Tool name.
+	 * @param array       $args        Call arguments.
+	 * @param string|null $binding     Precomputed binding (a held email's call), or null to derive it from args.
+	 * @param string      $uuid        Application Password UUID that parked the call.
+	 * @param string      $approval_id Queue row the token is for.
 	 * @return array|WP_Error {approval_token, expires_at}
 	 */
-	public static function issue_approval( $user_id, $tool_name, $args, $binding = null ) {
+	public static function issue_approval( $user_id, $tool_name, $args, $binding = null, $uuid = '', $approval_id = '' ) {
 		$token   = bin2hex( random_bytes( 24 ) );
 		$expires = time() + HOUR_IN_SECONDS;
 		$rows    = self::approvals();
 		$rows[]  = array(
-			'hash'    => hash( 'sha256', $token ),
-			'user_id' => (int) $user_id,
-			'tool'    => (string) $tool_name,
-			'binding' => null === $binding ? self::binding( $tool_name, (array) $args ) : (string) $binding,
-			'expires' => $expires,
-			'used'    => 0,
+			'hash'        => hash( 'sha256', $token ),
+			'user_id'     => (int) $user_id,
+			'tool'        => (string) $tool_name,
+			'binding'     => null === $binding ? self::binding( $tool_name, (array) $args ) : (string) $binding,
+			'uuid'        => strtolower( trim( (string) $uuid ) ),
+			'approval_id' => (string) $approval_id,
+			'expires'     => $expires,
+			'used'        => 0,
 		);
 		if ( ! self::save_approvals( $rows ) ) {
 			return new WP_Error( 'bt_mcp_write_mismatch', 'The approval token could not be stored (read-back mismatch).', array( 'status' => 500 ) );
@@ -548,11 +552,41 @@ class BT_MCP_Capabilities {
 			if ( (int) $row['expires'] <= time() ) {
 				return new WP_Error( 'bt_mcp_approval_expired', 'That approval_token expired. Ask the owner for a new one. Nothing was changed.', array( 'status' => 403 ) );
 			}
+			// The token belongs to the password that parked the call: deleting
+			// that password, or using another password, voids the token.
+			if ( class_exists( 'BT_MCP_Accounts' ) && method_exists( 'BT_MCP_Accounts', 'approval_error' ) ) {
+				$accounts_active = ! method_exists( 'BT_MCP_Accounts', 'has_any' ) || BT_MCP_Accounts::has_any();
+				$bound           = isset( $row['uuid'] ) ? strtolower( trim( (string) $row['uuid'] ) ) : '';
+				if ( $accounts_active || '' !== $bound ) {
+					if ( '' === $bound ) {
+						// No password was recorded on the waiting row (legacy or
+						// a synthetic row): issue_token refuses these, so a token
+						// may only exist if minted directly with a row id. Its row
+						// status below still voids it on decline/removal/delete.
+						if ( empty( $row['approval_id'] ) ) {
+							return new WP_Error( 'bt_mcp_approval_invalid', 'That approval_token is for a different password, or the password that asked was deleted. Ask the owner for a new one. Nothing was changed.', array( 'status' => 403 ) );
+						}
+					} else {
+						$now_uuid = BT_MCP_Accounts::current_uuid();
+						if ( ! hash_equals( $bound, $now_uuid ) ) {
+							return new WP_Error( 'bt_mcp_approval_invalid', 'That approval_token is for a different password, or the password that asked was deleted. Ask the owner for a new one. Nothing was changed.', array( 'status' => 403 ) );
+						}
+						$still = BT_MCP_Accounts::approval_error( array( 'user_id' => (int) $row['user_id'], 'app_password_uuid' => $bound ) );
+						if ( is_wp_error( $still ) ) {
+							return new WP_Error( 'bt_mcp_approval_invalid', $still->get_error_message(), array( 'status' => 403 ) );
+						}
+					}
+				}
+			}
 			if ( ! $reserve ) {
 				$claim = 'bt_mcp_appr_' . $hash;
 				$live  = get_option( $claim, false );
 				if ( false !== $live && (int) $live >= time() ) {
 					return new WP_Error( 'bt_mcp_approval_used', 'That approval_token was already used. Ask the owner for a new one. Nothing was changed.', array( 'status' => 403 ) );
+				}
+				$waiting = self::approval_waiting_error( $row );
+				if ( $waiting ) {
+					return $waiting;
 				}
 				return $hash;
 			}
@@ -570,6 +604,10 @@ class BT_MCP_Capabilities {
 			if ( false !== $live ) {
 				delete_option( $claim );
 			}
+			$waiting = self::approval_waiting_error( $row );
+			if ( $waiting ) {
+				return $waiting;
+			}
 			if ( ! add_option( $claim, (int) $row['expires'], '', false ) ) {
 				return new WP_Error( 'bt_mcp_approval_used', 'That approval_token was already used. Ask the owner for a new one. Nothing was changed.', array( 'status' => 403 ) );
 			}
@@ -581,6 +619,24 @@ class BT_MCP_Capabilities {
 			return $hash;
 		}
 		return $invalid;
+	}
+
+	/**
+	 * A token minted for a waiting call is void once that call is no longer
+	 * waiting (declined, executed, expired), even if the account is re-added.
+	 *
+	 * @param array $row Approval token row.
+	 * @return WP_Error|null
+	 */
+	private static function approval_waiting_error( $row ) {
+		if ( empty( $row['approval_id'] ) || ! class_exists( 'BT_MCP_Queue' ) || ! method_exists( 'BT_MCP_Queue', 'get' ) ) {
+			return null;
+		}
+		$queue_row = BT_MCP_Queue::get( (string) $row['approval_id'] );
+		if ( ! $queue_row || ! in_array( (string) $queue_row['status'], array( 'pending', 'stale' ), true ) ) {
+			return new WP_Error( 'bt_mcp_approval_invalid', 'That approval_token was for a waiting call that is no longer waiting. Ask the owner for a new one. Nothing was changed.', array( 'status' => 403 ) );
+		}
+		return null;
 	}
 
 	/**
