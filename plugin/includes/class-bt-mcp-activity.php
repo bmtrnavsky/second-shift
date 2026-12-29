@@ -64,7 +64,7 @@ class BT_MCP_Activity {
 			}
 		}
 		if ( 'waiting' !== $filter ) {
-			foreach ( BT_MCP_Audit::recent( 120 ) as $row ) {
+			foreach ( BT_MCP_Audit::recent( max( 120, (int) $limit ) ) as $row ) {
 				$item = self::audit_row( $row );
 				if ( null !== $item ) {
 					$out[] = $item;
@@ -100,6 +100,7 @@ class BT_MCP_Activity {
 			'more'      => (string) $row['reason'],
 			'undo'      => __( 'Not run yet', 'bt-mcp' ),
 			'undo_id'   => 0,
+			'tool'      => (string) $row['tool_name'],
 		);
 	}
 
@@ -114,7 +115,7 @@ class BT_MCP_Activity {
 		if ( '' === $tool || 0 === strpos( $tool, 'bt-mcp/' ) || 'attempt' === (string) $row['result'] ) {
 			return null;
 		}
-		$rolled = 'error' === (string) $row['result'] && ( false !== strpos( (string) $row['detail'], 'bt_mcp_change_reverted' ) || false !== strpos( (string) $row['detail'], 'bt_mcp_update_rolled_back' ) );
+		$rolled = 'error' === (string) $row['result'] && ( false !== strpos( (string) $row['detail'], 'bt_mcp_change_reverted' ) || false !== strpos( (string) $row['detail'], 'bt_mcp_update_rolled_back' ) || false !== strpos( (string) $row['detail'], 'bt_mcp_snippet_health_failed' ) );
 		if ( 'ok' !== (string) $row['result'] && ! $rolled ) {
 			return null;
 		}
@@ -127,6 +128,7 @@ class BT_MCP_Activity {
 			'more'      => (string) $row['target'],
 			'undo'      => $rolled ? __( 'Already fixed', 'bt-mcp' ) : self::undo_note( $tool ),
 			'undo_id'   => 0,
+			'tool'      => $tool,
 		);
 		if ( $rolled ) {
 			return $item;
@@ -164,7 +166,9 @@ class BT_MCP_Activity {
 			}
 		}
 		$hint = self::hint_text( $undo );
-		if ( '' !== $hint ) {
+		if ( self::revision_domain( $tool ) ) {
+			$item['undo'] = self::undo_note( $tool );
+		} elseif ( '' !== $hint ) {
 			$item['undo'] = $hint;
 		}
 		return $item;
@@ -194,9 +198,23 @@ class BT_MCP_Activity {
 			return __( "Can't be undone here", 'bt-mcp' );
 		}
 		if ( isset( $hint['note'] ) && '' !== (string) $hint['note'] ) {
-			return (string) $hint['note'];
+			// Rule codes belong to Advanced, not the Activity list.
+			return trim( (string) preg_replace( '/\s*\([A-Z]\d+\)/', '', (string) $hint['note'] ) );
 		}
 		return __( 'Undo by hand', 'bt-mcp' );
+	}
+
+	/**
+	 * Whether a tool writes a post or page, whose changes recover through
+	 * WordPress revisions.
+	 *
+	 * @param string $tool Tool.
+	 * @return bool
+	 */
+	private static function revision_domain( $tool ) {
+		$catalog = bt_mcp_get_tool_catalog();
+		$domain  = isset( $catalog[ $tool ]['domain'] ) ? (string) $catalog[ $tool ]['domain'] : '';
+		return in_array( $domain, array( 'posts', 'pages' ), true );
 	}
 
 	/**
@@ -206,9 +224,7 @@ class BT_MCP_Activity {
 	 * @return string
 	 */
 	private static function undo_note( $tool ) {
-		$catalog = bt_mcp_get_tool_catalog();
-		$domain  = isset( $catalog[ $tool ]['domain'] ) ? (string) $catalog[ $tool ]['domain'] : '';
-		if ( in_array( $domain, array( 'posts', 'pages' ), true ) ) {
+		if ( self::revision_domain( $tool ) ) {
 			return __( 'See post revisions', 'bt-mcp' );
 		}
 		return __( "Can't be undone here", 'bt-mcp' );
@@ -343,9 +359,14 @@ class BT_MCP_Activity {
 		if ( empty( $state['options'] ) || ! is_array( $state['options'] ) ) {
 			return null;
 		}
+		$present = isset( $state['exists'] ) && is_array( $state['exists'] ) ? $state['exists'] : array();
 		$entries = array();
 		foreach ( $state['options'] as $name => $value ) {
-			$entries[] = array( 'name' => (string) $name, 'value' => $value, 'exists' => true );
+			$entries[] = array(
+				'name'   => (string) $name,
+				'value'  => $value,
+				'exists' => ! isset( $present[ $name ] ) || ! empty( $present[ $name ] ),
+			);
 		}
 		return array( 'action' => 'options_restore', 'options' => $entries, 'flush_rewrite' => (bool) $flush );
 	}

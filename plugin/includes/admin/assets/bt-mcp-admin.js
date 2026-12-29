@@ -86,7 +86,11 @@
 
   var lookForm = document.getElementById('bt-mcp-look-form');
   if (lookForm) {
-    lookForm.addEventListener('change', function () {
+    lookForm.addEventListener('click', function (e) {
+      var input = e.target && e.target.closest ? e.target.closest('input[type="radio"]') : null;
+      if (!input || !input.checked) {
+        return;
+      }
       var saveLook = lookForm.querySelector('[name="bt_mcp_save_look"]');
       if (saveLook && typeof lookForm.requestSubmit === 'function') {
         lookForm.requestSubmit(saveLook);

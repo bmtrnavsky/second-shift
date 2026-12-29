@@ -708,11 +708,10 @@ class BT_MCP_Admin {
 			}
 		}
 		$checks['auth_header'] = array(
-			// On an admin page load there is no Authorization header; the
-			// check passes when the server does NOT strip it, detected via
-			// the REDIRECT_ fallback existing or mod_rewrite env present.
-			'ok'   => true,
-			'note' => '' !== $auth ? 'Authorization header reaches PHP.' : 'No header on this request (normal for admin loads). Verify with a REST call using an Application Password; if 401s occur, add RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}] (see Royal Admin/Authorization_Header_Notice).',
+			// An admin page load carries no Authorization header, so the
+			// check can only confirm it when one reaches PHP.
+			'ok'   => '' !== $auth ? true : null,
+			'note' => '' !== $auth ? 'Authorization header reaches PHP.' : 'No Authorization header on this admin request; test a connection with an Application Password to confirm the server passes it through.',
 		);
 
 		$checks['adapter'] = array(

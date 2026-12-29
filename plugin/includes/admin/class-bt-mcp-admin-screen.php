@@ -552,21 +552,26 @@ class BT_MCP_Admin_Screen {
 	 * Last night summary from the audit log.
 	 */
 	private static function ov_last_night_card() {
-		$rows  = BT_MCP_Activity::rows( 'all', 60 );
-		$since = time() - DAY_IN_SECONDS;
-		$done  = 0;
-		$rolled = 0;
-		$lines = array();
+		$since   = class_exists( 'BT_MCP_Morning_Report' ) ? BT_MCP_Morning_Report::since() : time() - DAY_IN_SECONDS;
+		$rows    = BT_MCP_Activity::rows( 'all', 200 );
+		$catalog = bt_mcp_get_tool_catalog();
+		$done    = 0;
+		$rolled  = 0;
+		$lines   = array();
 		foreach ( $rows as $row ) {
 			if ( $row['sort'] < $since ) {
 				continue;
 			}
+			$tool   = isset( $row['tool'] ) ? (string) $row['tool'] : '';
+			$writes = ! empty( $catalog[ $tool ]['writes'] );
 			if ( 'rolled_back' === $row['state_key'] ) {
 				++$rolled;
-			} elseif ( 'done' === $row['state_key'] ) {
+			} elseif ( 'done' === $row['state_key'] && $writes ) {
 				++$done;
+			} else {
+				continue;
 			}
-			if ( count( $lines ) < 4 && 'waiting' !== $row['state_key'] ) {
+			if ( count( $lines ) < 4 ) {
 				$lines[] = $row;
 			}
 		}
@@ -587,7 +592,7 @@ class BT_MCP_Admin_Screen {
 					<?php endforeach; ?>
 				</ol>
 			<?php else : ?>
-				<p class="ss-night-sub" style="margin:0"><?php esc_html_e( 'No changes from your agent in the last 24 hours.', 'bt-mcp' ); ?></p>
+				<p class="ss-night-sub" style="margin:0"><?php esc_html_e( 'No changes from your agent yet.', 'bt-mcp' ); ?></p>
 			<?php endif; ?>
 			<a class="button ss-btn" href="<?php echo esc_url( add_query_arg( array( 'page' => 'bt-mcp', 'tab' => 'activity' ), admin_url( 'options-general.php' ) ) ); ?>" style="color:#EDF2F8;border-color:#8793A6;background:transparent"><?php esc_html_e( 'See everything', 'bt-mcp' ); ?></a>
 		</section>
@@ -602,8 +607,9 @@ class BT_MCP_Admin_Screen {
 		$rows   = array(
 			array( 'adapter', __( 'The MCP Adapter is on and up to date', 'bt-mcp' ), __( 'Install and activate the MCP Adapter plugin.', 'bt-mcp' ) ),
 			array( 'own_server', __( 'Your agent can sign in', 'bt-mcp' ), __( 'Activate the MCP Adapter and set permalinks to a pretty option.', 'bt-mcp' ) ),
-			array( 'auth_header', __( "Your web host isn't blocking the agent", 'bt-mcp' ), __( 'Ask your host to pass the Authorization header, or add the rewrite rule in the connect guide.', 'bt-mcp' ) ),
+			array( 'auth_header', __( "Your web host isn't blocking the agent", 'bt-mcp' ), __( 'Ask your host to pass the Authorization header, or add the rewrite rule in the connect guide.', 'bt-mcp' ), __( "No sign-in request on this page, so this cannot be confirmed here. Connect once with an Application Password to check it.", 'bt-mcp' ) ),
 			array( 'connecting_user', __( 'A WordPress account can connect', 'bt-mcp' ), __( 'Choose the account that may connect under Advanced.', 'bt-mcp' ) ),
+			array( 'abilities', __( 'WordPress has the Abilities API', 'bt-mcp' ), __( 'Upgrade WordPress so the Abilities API exists.', 'bt-mcp' ) ),
 			array( 'well_known', __( 'Nothing else claims the connection address', 'bt-mcp' ), __( 'Deactivate the plugin that claims /.well-known.', 'bt-mcp' ) ),
 		);
 		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- the recheck button is a plain link.
@@ -613,11 +619,18 @@ class BT_MCP_Admin_Screen {
 			<h2 class="ss-h2"><?php esc_html_e( 'Connection check', 'bt-mcp' ); ?></h2>
 			<ul class="ss-list">
 				<?php foreach ( $rows as $row ) : ?>
-					<?php $ok = ! empty( $checks[ $row[0] ]['ok'] ); ?>
+					<?php
+					$check   = isset( $checks[ $row[0] ] ) ? $checks[ $row[0] ] : array( 'ok' => false );
+					$ok      = ! empty( $check['ok'] );
+					$unknown = array_key_exists( 'ok', $check ) && null === $check['ok'];
+					?>
 					<li>
 						<?php if ( $ok ) : ?>
 							<svg width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="var(--leadtx)" stroke-width="2" role="img" aria-label="<?php esc_attr_e( 'OK', 'bt-mcp' ); ?>"><path d="M3 8.5l3.2 3.2L13 5"/></svg>
 							<span><?php echo esc_html( $row[1] ); ?></span>
+						<?php elseif ( $unknown ) : ?>
+							<svg width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="var(--mut)" stroke-width="2" role="img" aria-label="<?php esc_attr_e( 'Not checked', 'bt-mcp' ); ?>"><path d="M3 8h10"/></svg>
+							<span><strong><?php echo esc_html( $row[1] ); ?></strong><br><?php echo esc_html( isset( $row[3] ) ? $row[3] : __( 'Test a connection to confirm.', 'bt-mcp' ) ); ?></span>
 						<?php else : ?>
 							<svg width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="var(--warntx)" stroke-width="2" role="img" aria-label="<?php esc_attr_e( 'Needs a fix', 'bt-mcp' ); ?>"><path d="M8 2v8M8 13v.5"/></svg>
 							<span><strong><?php echo esc_html( $row[1] ); ?></strong><br><?php echo esc_html( $row[2] ); ?></span>
@@ -930,9 +943,11 @@ class BT_MCP_Admin_Screen {
 			<div class="ss-group-head">
 				<h3><?php echo esc_html( $name ); ?></h3>
 				<span class="ss-muted"><?php esc_html_e( 'Set all to', 'bt-mcp' ); ?></span>
+				<button type="submit" class="button" name="bt_mcp_ability_policy_all[<?php echo esc_attr( $name ); ?>]" value="run"><?php echo esc_html( sprintf( __( 'Run for every %s action', 'bt-mcp' ), $name ) ); ?></button>
 				<button type="submit" class="button" name="bt_mcp_ability_policy_all[<?php echo esc_attr( $name ); ?>]" value="ask"><?php echo esc_html( sprintf( __( 'Ask for every %s action', 'bt-mcp' ), $name ) ); ?></button>
 				<button type="submit" class="button" name="bt_mcp_ability_policy_all[<?php echo esc_attr( $name ); ?>]" value="block"><?php echo esc_html( sprintf( __( 'Block for every %s action', 'bt-mcp' ), $name ) ); ?></button>
 			</div>
+			<label class="ss-inline"><input type="checkbox" name="bt_mcp_ability_policy_all_confirm[<?php echo esc_attr( $name ); ?>]" value="1" /> <?php esc_html_e( 'Confirm Run for money or email actions in this group', 'bt-mcp' ); ?></label>
 			<?php foreach ( $list as $row ) : ?>
 				<?php self::pl_row( $row ); ?>
 			<?php endforeach; ?>
@@ -1023,8 +1038,10 @@ class BT_MCP_Admin_Screen {
 		$rows = BT_MCP_Activity::rows( $filter );
 		$uid  = (int) get_current_user_id();
 		$msg  = get_transient( 'bt_mcp_activity_msg_' . $uid );
+		$ok   = get_transient( 'bt_mcp_activity_ok_' . $uid );
 		if ( false !== $msg ) {
 			delete_transient( 'bt_mcp_activity_msg_' . $uid );
+			delete_transient( 'bt_mcp_activity_ok_' . $uid );
 		}
 		?>
 		<div class="ss-stack" style="gap:16px">
@@ -1046,7 +1063,11 @@ class BT_MCP_Admin_Screen {
 					<a class="button" href="<?php echo esc_url( $url ); ?>" aria-pressed="<?php echo $filter === $key ? 'true' : 'false'; ?>"><?php echo esc_html( $label ); ?></a>
 				<?php endforeach; ?>
 			</div>
-			<p class="ss-live" aria-live="polite"><?php echo false !== $msg ? esc_html( (string) $msg ) : ''; ?></p>
+			<?php if ( false !== $msg && '0' === (string) $ok ) : ?>
+				<div class="notice notice-error" role="alert"><p><?php echo esc_html( (string) $msg ); ?></p></div>
+			<?php else : ?>
+				<p class="ss-live" aria-live="polite"><?php echo false !== $msg ? esc_html( (string) $msg ) : ''; ?></p>
+			<?php endif; ?>
 			<?php if ( ! $rows ) : ?>
 				<div class="ss-empty"><p class="ss-empty-title"><?php esc_html_e( 'Nothing here yet', 'bt-mcp' ); ?></p><p class="ss-muted"><?php esc_html_e( 'Your agent has not done anything that fits this view.', 'bt-mcp' ); ?></p></div>
 			<?php else : ?>

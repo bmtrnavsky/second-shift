@@ -274,6 +274,8 @@ function test_render_screen() {
 	c5_ok( false !== strpos( $out, 'Always asks you' ), 'always asks section present' );
 	c5_ok( false !== strpos( $out, 'Connection check' ), 'connection check renamed' );
 	c5_ok( false !== strpos( $out, 'bt_mcp_save_mode' ), 'a real mode form Save button exists without JavaScript' );
+	c5_ok( false !== strpos( $out, 'WordPress has the Abilities API' ), 'connection check lists the Abilities API diagnostic' );
+	c5_ok( false !== strpos( $out, 'cannot be confirmed here' ), 'the authorization check does not claim a pass it cannot confirm' );
 	c5_ok( false === stripos( $out, 'preflight' ), 'no preflight jargon outside Advanced' );
 	c5_ok( false === strpos( $out, 'UUID' ), 'no UUID jargon on Overview' );
 	c5_ok( false === stripos( $out, 'park' ), 'no park jargon on Overview' );
@@ -289,5 +291,99 @@ function test_render_screen() {
 	c5_ok( false !== strpos( $adv, 'Which app can do what' ), 'Advanced seats card present' );
 	c5_ok( false !== strpos( $adv, 'For connecting an app' ), 'Advanced connection card present' );
 	c5_ok( false !== strpos( $adv, '/wp-json/bt-mcp/mcp' ), 'connection address shown in Advanced' );
+	$_GET = array();
+}
+
+function test_group_run_control() {
+	c5_reset();
+	add_action( 'wp_abilities_api_categories_init', 'c2_register_categories' );
+	add_action( 'wp_abilities_api_init', 'c2_register_abilities' );
+	do_action( 'wp_abilities_api_categories_init' );
+	do_action( 'wp_abilities_api_init' );
+	set_transient( 'bt_mcp_screen_health', array( 'site' => 'ok', 'at' => time() ), 300 );
+	$_GET = array( 'page' => 'bt-mcp', 'tab' => 'plugins' );
+	ob_start();
+	BT_MCP_Admin_Screen::render();
+	$out = ob_get_clean();
+	c5_ok( false !== strpos( $out, 'bt_mcp_ability_policy_all[' ), 'Other plugins renders a group-wide control' );
+	c5_ok( false !== strpos( $out, 'value="run"' ), 'the group-wide control keeps Run' );
+	c5_ok( false !== strpos( $out, 'bt_mcp_ability_policy_all_confirm[' ), 'the group-wide Run keeps its money/email confirm box' );
+	$_GET = array();
+
+	$GLOBALS['user_id'] = 2;
+	$r                  = BT_MCP_Queue::can_decide();
+	c5_ok( is_wp_error( $r ) && false === stripos( $r->get_error_message(), 'park' ), 'waiting-call permission message has no park word' );
+	$GLOBALS['user_id'] = 1;
+}
+
+function test_activity_rollback_and_hints() {
+	c5_reset();
+	BT_MCP_Audit::log( 'wp_activate_snippet', array( 'id' => 3 ), 'error', 'bt_mcp_snippet_health_failed rolled_back=1' );
+	$rolled = BT_MCP_Activity::rows( 'rolled_back' );
+	c5_ok( count( $rolled ) >= 1 && 'Rolled back' === $rolled[0]['state'], 'a snippet health failure is listed as rolled back' );
+	c5_ok( 'Already fixed' === $rolled[0]['undo'], 'a rolled back snippet says already fixed' );
+
+	$GLOBALS['tables']['wp_bt_mcp_undo'][88] = array(
+		'id'           => 88,
+		'tool_name'    => 'wp_update_post',
+		'state'        => '{}',
+		'after_sha'    => '',
+		'status'       => 'linked',
+		'state_sha'    => '',
+		'restore_hint' => wp_json_encode( array( 'note' => 'Use the undo table (B7).' ) ),
+	);
+	BT_MCP_Audit::log( 'wp_update_post', array( 'id' => 5 ), 'ok', 'undo=88' );
+	$post = null;
+	foreach ( BT_MCP_Activity::rows( 'done' ) as $row ) {
+		if ( 'wp_update_post' === $row['tool'] ) {
+			$post = $row;
+			break;
+		}
+	}
+	c5_ok( null !== $post && 'See post revisions' === $post['undo'], 'a post row points at WordPress revisions instead of a raw ledger hint' );
+
+	$GLOBALS['tables']['wp_bt_mcp_undo'][89] = array(
+		'id'           => 89,
+		'tool_name'    => 'wp_update_plugin',
+		'state'        => '{}',
+		'after_sha'    => '',
+		'status'       => 'linked',
+		'state_sha'    => '',
+		'restore_hint' => wp_json_encode( array( 'note' => "Plugin files are not in the ledger; roll back from the covering snapshot (B7) or core's upgrader copy." ) ),
+	);
+	BT_MCP_Audit::log( 'wp_update_plugin', array( 'plugin' => 'x/x.php' ), 'ok', 'undo=89' );
+	$plug = null;
+	foreach ( BT_MCP_Activity::rows( 'done' ) as $row ) {
+		if ( 'wp_update_plugin' === $row['tool'] ) {
+			$plug = $row;
+			break;
+		}
+	}
+	c5_ok( null !== $plug && false === strpos( $plug['undo'], '(B7)' ) && false !== strpos( $plug['undo'], 'snapshot' ), 'an Activity ledger hint hides the rule code' );
+}
+
+function test_activity_undo_deletes_absent_option() {
+	c5_reset();
+	unset( $GLOBALS['options']['c5_absent'] );
+	$args   = array( 'settings' => array( 'c5_absent' => 'on' ) );
+	$stored = c5_store_and_change( 'wp_update_site_settings', $args, function () {
+		update_option( 'c5_absent', 'on' );
+	} );
+	c5_ok( $stored['id'] > 0, 'ledger row for a newly created setting exists' );
+	$r = BT_MCP_Activity::undo( $stored['id'] );
+	c5_noerr( $r, 'one-click undo of a new site setting succeeds' );
+	c5_ok( ! array_key_exists( 'c5_absent', $GLOBALS['options'] ), 'an option that was absent before is deleted again' );
+}
+
+function test_last_night_counts_changes_only() {
+	c5_reset();
+	BT_MCP_Audit::log( 'wp_get_post', array( 'id' => 1 ), 'ok', '' );
+	BT_MCP_Audit::log( 'wp_update_post', array( 'id' => 1 ), 'ok', '' );
+	$_GET = array( 'page' => 'bt-mcp', 'tab' => 'overview' );
+	set_transient( 'bt_mcp_screen_health', array( 'site' => 'ok', 'at' => time() ), 300 );
+	ob_start();
+	BT_MCP_Admin_Screen::render();
+	$out = ob_get_clean();
+	c5_ok( false !== strpos( $out, '1 changes made' ), 'Last night counts changes, not read calls' );
 	$_GET = array();
 }

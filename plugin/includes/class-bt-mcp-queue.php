@@ -854,7 +854,7 @@ class BT_MCP_Queue {
 	public static function can_decide() {
 		$admin = BT_MCP_Capabilities::admin_user_id();
 		if ( ! is_user_logged_in() || 0 === $admin || (int) get_current_user_id() !== $admin || ! current_user_can( 'manage_options' ) ) {
-			return new WP_Error( 'bt_mcp_admin_only', __( 'Only the designated admin user can approve or reject parked calls.', 'bt-mcp' ), array( 'status' => 403 ) );
+			return new WP_Error( 'bt_mcp_admin_only', __( 'Only the designated admin user can approve or decline waiting calls.', 'bt-mcp' ), array( 'status' => 403 ) );
 		}
 		return true;
 	}

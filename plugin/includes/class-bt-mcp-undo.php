@@ -1213,11 +1213,16 @@ function bt_mcp_capture_options( $args, $tool = '' ) {
 		}
 	}
 	$values = array();
+	$exists = array();
+	$missing = new stdClass();
 	foreach ( array_unique( $names ) as $name ) {
 		if ( 0 === strpos( $name, 'bt_mcp_' ) ) {
 			continue;
 		}
-		$values[ $name ] = get_option( $name, null );
+		$raw             = get_option( $name, $missing );
+		$present         = $raw !== $missing;
+		$values[ $name ] = $present ? $raw : null;
+		$exists[ $name ] = $present;
 	}
 	$hint_args = 'wp_update_permalink_structure' === $tool
 		? array(
@@ -1228,7 +1233,7 @@ function bt_mcp_capture_options( $args, $tool = '' ) {
 		)
 		: array( 'settings' => $values );
 	return array(
-		'state' => array( 'options' => $values ),
+		'state' => array( 'options' => $values, 'exists' => $exists ),
 		'hint'  => array(
 			'tool' => '' === $tool ? 'wp_update_site_settings' : $tool,
 			'args' => $hint_args,

@@ -84,6 +84,10 @@ const GROUPS = [
   'test_timing_hours_save',
   'test_old_approvals_address',
   'test_render_screen',
+  'test_group_run_control',
+  'test_activity_rollback_and_hints',
+  'test_activity_undo_deletes_absent_option',
+  'test_last_night_counts_changes_only',
 ];
 
 function walk(dir, out = []) {
