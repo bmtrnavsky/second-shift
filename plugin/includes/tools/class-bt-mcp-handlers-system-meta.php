@@ -173,15 +173,24 @@ function bt_mcp_handle_wp_audit_list( $args ) {
 
 	$items = array();
 	foreach ( $rows as $row ) {
+		$tool_name = isset( $row['tool_name'] ) ? (string) $row['tool_name'] : '';
+		$detail    = isset( $row['detail'] ) ? (string) $row['detail'] : '';
+		$target    = isset( $row['target'] ) ? (string) $row['target'] : '';
+		if ( 'bt-mcp/admin-pin' === $tool_name ) {
+			// Pin rows name the allowed account and password prefix; MCP
+			// must not expose who is on the allowed-account list.
+			$detail = 'pin settings changed';
+			$target = '';
+		}
 		$item = array(
 			'id'         => (int) $row['id'],
 			'logged_at'  => isset( $row['logged_at'] ) ? (string) $row['logged_at'] : null,
-			'tool_name'  => isset( $row['tool_name'] ) ? (string) $row['tool_name'] : '',
+			'tool_name'  => $tool_name,
 			'result'     => isset( $row['result'] ) ? (string) $row['result'] : '',
 			'user_id'    => isset( $row['user_id'] ) ? (int) $row['user_id'] : 0,
 			'args_hash'  => isset( $row['args_hash'] ) ? (string) $row['args_hash'] : '',
-			'target'     => bt_mcp_system_redact( isset( $row['target'] ) ? (string) $row['target'] : '' ),
-			'detail'     => bt_mcp_system_redact( isset( $row['detail'] ) ? (string) $row['detail'] : '' ),
+			'target'     => bt_mcp_system_redact( $target ),
+			'detail'     => bt_mcp_system_redact( $detail ),
 		);
 		if ( $ip_allowed && ! empty( $row['ip'] ) ) {
 			$item['ip'] = bt_mcp_system_mask_ip( (string) $row['ip'] );

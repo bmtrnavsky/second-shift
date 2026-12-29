@@ -96,6 +96,7 @@ const GROUPS = [
   'test_failed_retry_and_audit_isolated',
   'test_account_save_rollback_and_screen',
   'test_held_email_settle_account_scope',
+  'test_late_queue_insert_after_removal',
   'test_approval_result_audit_scope',
   'test_uninstall_and_kept_options',
 ];

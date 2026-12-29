@@ -340,6 +340,9 @@ class BT_MCP_Accounts {
 					return new WP_Error( 'bt_mcp_uuid_in_use', 'That Application Password is already used by another account on the list.', array( 'status' => 409 ) );
 				}
 			}
+			if ( ! BT_MCP_Change_Lock::held() ) {
+				return new WP_Error( 'bt_mcp_accounts_busy', 'Another change to the allowed accounts is in progress. Reload the page and try again.' );
+			}
 			$list[] = $entry;
 			$before = self::stored();
 			if ( ! self::save( $list ) ) {
@@ -420,6 +423,9 @@ class BT_MCP_Accounts {
 			}
 			if ( ! $found ) {
 				return new WP_Error( 'bt_mcp_account_missing', 'That account is not on the list. Nothing changed.', array( 'status' => 404 ) );
+			}
+			if ( ! BT_MCP_Change_Lock::held() ) {
+				return new WP_Error( 'bt_mcp_accounts_busy', 'Another change to the allowed accounts is in progress. Reload the page and try again.' );
 			}
 			$before = self::stored();
 			if ( ! self::save( $kept ) ) {

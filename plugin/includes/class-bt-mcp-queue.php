@@ -482,7 +482,49 @@ class BT_MCP_Queue {
 		if ( ! $back || ! hash_equals( $binding, (string) $back['binding'] ) || $back['args_enc'] !== $enc ) {
 			return new WP_Error( 'bt_mcp_write_mismatch', 'The parked call did not read back as written. Nothing was changed.', array( 'status' => 500 ) );
 		}
+		$still = self::parked_row_allowed( $back );
+		if ( is_wp_error( $still ) ) {
+			self::decline_row( (int) $back['id'], $still );
+			return $still;
+		}
 		return $back;
+	}
+
+	/**
+	 * Whether a just-parked row still belongs to an allowed account and
+	 * password. A call already in flight when its account is removed must
+	 * not leave a waiting row behind.
+	 *
+	 * @param array $row Queue row.
+	 * @return true|WP_Error
+	 */
+	private static function parked_row_allowed( $row ) {
+		if ( ! class_exists( 'BT_MCP_Accounts' ) || ! method_exists( 'BT_MCP_Accounts', 'approval_error' ) || ! method_exists( 'BT_MCP_Accounts', 'stored' ) ) {
+			return true;
+		}
+		if ( null === BT_MCP_Accounts::stored() || '' === (string) $row['app_password_uuid'] ) {
+			return true;
+		}
+		$still = BT_MCP_Accounts::approval_error( $row );
+		return is_wp_error( $still ) ? $still : true;
+	}
+
+	/**
+	 * Decline one queue row that can no longer be approved.
+	 *
+	 * @param int      $id    Row id.
+	 * @param WP_Error $error Refusal.
+	 */
+	private static function decline_row( $id, $error ) {
+		self::update(
+			(int) $id,
+			array(
+				'status'     => 'rejected',
+				'args_enc'   => '',
+				'decided_at' => gmdate( 'Y-m-d H:i:s' ),
+				'result'     => substr( 'declined: ' . $error->get_error_code(), 0, 1000 ),
+			)
+		);
 	}
 
 	/**
@@ -606,7 +648,15 @@ class BT_MCP_Queue {
 			return false;
 		}
 		$back = self::get( $approval_id );
-		return $back && hash_equals( $enc, (string) $back['args_enc'] );
+		if ( ! $back || ! hash_equals( $enc, (string) $back['args_enc'] ) ) {
+			return false;
+		}
+		$still = self::parked_row_allowed( $back );
+		if ( is_wp_error( $still ) ) {
+			self::decline_row( (int) $back['id'], $still );
+			return false;
+		}
+		return true;
 	}
 
 	/**
@@ -836,14 +886,15 @@ class BT_MCP_Queue {
 	 * path: when the target changed since parking, the row goes stale and
 	 * a bt_mcp_approval_stale error is returned instead of executing.
 	 *
-	 * @param string $tool Tool.
-	 * @param array  $args Args.
-	 * @return true|WP_Error True (or null when no row), stale or not-pending error.
+	 * @param string $tool        Tool.
+	 * @param array  $args        Args.
+	 * @param string $approval_id Queue row the token was issued for ('' = any).
+	 * @return true|WP_Error
 	 */
-	public static function close_by_binding( $tool, $args ) {
+	public static function close_by_binding( $tool, $args, $approval_id = '' ) {
 		global $wpdb;
 		$row = self::pending_row( $tool, $args );
-		if ( ! $row ) {
+		if ( ! $row || ( '' !== (string) $approval_id && (string) $row['approval_id'] !== (string) $approval_id ) ) {
 			return true;
 		}
 		$table = self::table();

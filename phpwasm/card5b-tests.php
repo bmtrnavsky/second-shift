@@ -431,6 +431,20 @@ function test_activity_isolation() {
 	c5b_code( BT_MCP_Activity::undo( $undo_id ), 'bt_mcp_forbidden', 'a second administrator cannot undo another account\'s change' );
 	$GLOBALS['user_id'] = 1;
 	c5b_code( BT_MCP_Activity::undo( $undo_id ), 'bt_mcp_undo_manual', 'the designated admin may action that undo row' );
+
+	// wp_audit_list hides account and password details on pin rows.
+	$GLOBALS['user_id']                    = 1;
+	$GLOBALS['authenticated_app_password'] = C5B_OWN;
+	$GLOBALS['caps']['manage_options']     = true;
+	BT_MCP_Audit::log( 'bt-mcp/admin-pin', array( 'user_id' => 5 ), 'ok', 'connecting 5->5 admin 1->1 uuid a1b2c3d4->a1b2c3d4' );
+	$al  = bt_mcp_handle_wp_audit_list( array() );
+	$pin = null;
+	foreach ( (array) ( $al['items'] ?? array() ) as $item ) {
+		if ( isset( $item['tool_name'] ) && 'bt-mcp/admin-pin' === $item['tool_name'] ) {
+			$pin = $item;
+		}
+	}
+	c5b_ok( $pin && '' === (string) $pin['target'] && 'pin settings changed' === (string) $pin['detail'], 'wp_audit_list hides the allowed account and UUID on pin rows' );
 }
 
 function test_morning_report_account() {
@@ -821,6 +835,12 @@ function test_account_save_rollback_and_screen() {
 	c5b_code( $r, 'bt_mcp_accounts_decline_failed', 'remove reports waiting calls that could not be declined' );
 	c5b_eq( 2, count( BT_MCP_Accounts::all() ), 'failed decline left the account on the list' );
 	c5b_eq( 'pending', (string) BT_MCP_Queue::get( $row['approval_id'] )['status'], 'failed decline left the waiting call pending' );
+
+	// Without named locks, the change lock falls back to an option row and releases it.
+	$GLOBALS['no_named_lock'] = true;
+	$r = BT_MCP_Accounts::add( 4, '', '', true );
+	$GLOBALS['no_named_lock'] = false;
+	c5b_ok( is_array( $r ) && null === get_option( 'bt_mcp_change_lock', null ), 'account change uses the option lock fallback when named locks are unavailable' );
 }
 
 function test_held_email_settle_account_scope() {
@@ -870,6 +890,39 @@ function test_held_email_settle_account_scope() {
 	$n = BT_MCP_Queue::settle_emails_for_binding( BT_MCP_Queue::binding( 'wp_run_ability', array() ), (string) $rows[0]['approval_id'] );
 	c5b_eq( 1, (int) $n, 'a code settles only the held email row it was issued for' );
 	c5b_eq( 'pending', (string) BT_MCP_Queue::get( $rows[1]['approval_id'] )['status'], 'the other held email for the same call stays waiting' );
+
+	// An email code does not close a separate waiting call for the same call.
+	c5b_reset();
+	c5b_set_accounts( array( c5b_entry( 1, C5B_OWN ), c5b_entry( 2, '' ) ) );
+	$GLOBALS['user_id']                    = 2;
+	$GLOBALS['authenticated_app_password'] = C5B_ED;
+	$call = c5b_pending_row( 2, C5B_ED, 'wp_run_ability', array() );
+	BT_MCP_Queue::hold_email( array( 'to' => 'c@example.test', 'subject' => 'Mail', 'message' => 'B' ), 'wp_run_ability', array() );
+	$email_row = null;
+	foreach ( BT_MCP_Queue::pending() as $r ) {
+		if ( isset( $r['type'] ) && 'email' === $r['type'] ) {
+			$email_row = $r;
+		}
+	}
+	$closed = BT_MCP_Queue::close_by_binding( 'wp_run_ability', array(), (string) $email_row['approval_id'] );
+	c5b_ok( true === $closed, 'an email token close check succeeds' );
+	c5b_eq( 'pending', (string) BT_MCP_Queue::get( $call['approval_id'] )['status'], 'an email code does not close a separate waiting call' );
+	BT_MCP_Queue::settle_emails_for_binding( BT_MCP_Queue::binding( 'wp_run_ability', array() ), (string) $email_row['approval_id'] );
+	c5b_eq( 'executed', (string) BT_MCP_Queue::get( $email_row['approval_id'] )['status'], 'the email row itself is settled' );
+}
+
+function test_late_queue_insert_after_removal() {
+	c5b_reset();
+	c5b_set_accounts( array( c5b_entry( 1, C5B_OWN ), c5b_entry( 2, '' ) ) );
+	$GLOBALS['user_id']                    = 2;
+	$GLOBALS['authenticated_app_password'] = C5B_ED;
+	BT_MCP_Accounts::save( array( c5b_entry( 1, C5B_OWN ) ) );
+	$r = BT_MCP_Queue::park( 'wp_run_ability', array( 'ability' => 'a/b', 'input' => array(), 'dry_run' => true ), array( 'rule' => 'S0', 'reason' => 'late' ), 'safe' );
+	c5b_code( $r, 'bt_mcp_account_removed', 'a late parked call after account removal is refused' );
+	c5b_eq( 0, BT_MCP_Queue::pending_count(), 'the late parked call is not left pending' );
+	$held = BT_MCP_Queue::hold_email( array( 'to' => 'a@example.test', 'subject' => 's', 'message' => 'm' ), 'wp_run_ability' );
+	c5b_ok( false === $held, 'a late held email after account removal is refused' );
+	c5b_eq( 0, BT_MCP_Queue::pending_count(), 'the late held email is not left pending' );
 }
 
 function test_approval_result_audit_scope() {

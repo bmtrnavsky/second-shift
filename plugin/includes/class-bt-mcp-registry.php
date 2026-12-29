@@ -807,6 +807,17 @@ public static function search_tools( $args ) {
 	}
 
 	/**
+	 * Queue row a one-time code was issued for, or '' when unknown.
+	 *
+	 * @param string $approval Token hash.
+	 * @return string
+	 */
+	private static function token_row_id( $approval ) {
+		$row = class_exists( 'BT_MCP_Capabilities' ) && method_exists( 'BT_MCP_Capabilities', 'approval_row' ) ? BT_MCP_Capabilities::approval_row( $approval ) : null;
+		return is_array( $row ) && ! empty( $row['approval_id'] ) ? (string) $row['approval_id'] : '';
+	}
+
+	/**
 	 * Hand back what a call reserved when it stops before finishing: the
 	 * owner-issued token (so the retry can use it) and a claimed open queue
 	 * row (back to approved, inside its original window).
@@ -1090,7 +1101,7 @@ public static function search_tools( $args ) {
 				$approval = $token_check;
 				if ( BT_MCP_Queue::available() ) {
 					$approved_rule = BT_MCP_Queue::pending_rule( $name, null !== $token_matched ? $token_matched : $handler_args );
-					$closed = BT_MCP_Queue::close_by_binding( $name, null !== $token_matched ? $token_matched : $handler_args );
+					$closed = BT_MCP_Queue::close_by_binding( $name, null !== $token_matched ? $token_matched : $handler_args, self::token_row_id( $approval ) );
 					if ( is_wp_error( $closed ) ) {
 						BT_MCP_Audit::log( $name, $tool_args, 'denied', $closed->get_error_code() );
 						return self::with_mode( $closed );
@@ -1117,7 +1128,7 @@ public static function search_tools( $args ) {
 			}
 			if ( BT_MCP_Queue::available() ) {
 				$approved_rule = BT_MCP_Queue::pending_rule( $name, null !== $token_matched ? $token_matched : $handler_args );
-				$closed = BT_MCP_Queue::close_by_binding( $name, null !== $token_matched ? $token_matched : $handler_args );
+				$closed = BT_MCP_Queue::close_by_binding( $name, null !== $token_matched ? $token_matched : $handler_args, self::token_row_id( $approval ) );
 				if ( is_wp_error( $closed ) ) {
 					// The target changed since parking: the token path gets
 					// the same stale-target confirmation as the screen path.
@@ -1448,9 +1459,7 @@ public static function search_tools( $args ) {
 		if ( '' !== $approval && class_exists( 'BT_MCP_Queue' ) ) {
 			// A token issued for a held email lets the repeated call send it
 			// and closes only the row the token was issued for.
-			$approval_row = class_exists( 'BT_MCP_Capabilities' ) && method_exists( 'BT_MCP_Capabilities', 'approval_row' ) ? BT_MCP_Capabilities::approval_row( $approval ) : null;
-			$approval_id  = is_array( $approval_row ) && ! empty( $approval_row['approval_id'] ) ? (string) $approval_row['approval_id'] : '';
-			BT_MCP_Queue::settle_emails_for_binding( BT_MCP_Queue::binding( $name, $handler_args ), $approval_id );
+			BT_MCP_Queue::settle_emails_for_binding( BT_MCP_Queue::binding( $name, $handler_args ), self::token_row_id( $approval ) );
 		}
 		if ( $yolo_risky ) {
 			$audit_ref = $attempt_id > 0 ? $attempt_id : 0;
