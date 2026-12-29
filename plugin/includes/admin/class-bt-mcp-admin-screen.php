@@ -482,7 +482,7 @@ class BT_MCP_Admin_Screen {
 				<ul style="margin:0;padding-left:20px;display:flex;flex-direction:column;gap:8px">
 					<li><?php esc_html_e( 'Installing or deleting a plugin, or installing a theme', 'bt-mcp' ); ?></li>
 					<li><?php esc_html_e( "Updating a plugin or theme when there's no recent backup", 'bt-mcp' ); ?></li>
-					<li><?php esc_html_e( 'Deleting content for good, skipping the trash, or emptying large sets of terms or meta', 'bt-mcp' ); ?></li>
+					<li><?php esc_html_e( 'Deleting content for good, skipping the trash, deleting a menu with more than 200 items, or deleting a large set of terms or meta', 'bt-mcp' ); ?></li>
 					<li><?php esc_html_e( "Code snippets that look risky or can't be read", 'bt-mcp' ); ?></li>
 					<li><?php esc_html_e( 'Passwords, emails and role changes, admin accounts and the site admin email', 'bt-mcp' ); ?></li>
 					<li><?php esc_html_e( 'Site-wide SEO and cache settings, and an author\'s social profiles', 'bt-mcp' ); ?></li>
@@ -633,7 +633,7 @@ class BT_MCP_Admin_Screen {
 			array( 'adapter', __( 'The MCP Adapter is on', 'bt-mcp' ), __( 'Install and activate the MCP Adapter plugin.', 'bt-mcp' ) ),
 			array( 'own_server', __( 'The connection address is registered', 'bt-mcp' ), __( 'Activate the MCP Adapter and set permalinks to a pretty option.', 'bt-mcp' ) ),
 			array( 'auth_header', __( "Your web host isn't blocking the agent", 'bt-mcp' ), __( 'Ask your host to pass the Authorization header, or add the rewrite rule in the connect guide.', 'bt-mcp' ), __( "No sign-in request on this page, so this cannot be confirmed here. Connect once with an Application Password to check it.", 'bt-mcp' ) ),
-			array( 'connecting_user', __( 'A WordPress account can connect', 'bt-mcp' ), __( 'Choose the account that may connect under Advanced.', 'bt-mcp' ) ),
+			array( 'connecting_user', __( 'An account is allowed to connect', 'bt-mcp' ), __( 'Add at least one account under Advanced.', 'bt-mcp' ) ),
 			array( 'abilities', __( 'WordPress has the Abilities API', 'bt-mcp' ), __( 'Upgrade WordPress so the Abilities API exists.', 'bt-mcp' ) ),
 			array( 'well_known', __( 'Nothing else claims the connection address', 'bt-mcp' ), __( 'Deactivate the plugin that claims /.well-known.', 'bt-mcp' ) ),
 		);

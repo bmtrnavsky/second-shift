@@ -195,6 +195,23 @@ class BT_MCP_Lifecycle {
 	}
 
 	/**
+	 * Delete the per-user notice, error and token transients for one account.
+	 * Hooked to deleted_user, so a deleted account's cached keys do not
+	 * outlive the user enumeration that uninstall runs.
+	 *
+	 * @param int $user_id User id.
+	 */
+	public static function clear_user_transients( $user_id ) {
+		$user_id = (int) $user_id;
+		if ( $user_id <= 0 || ! function_exists( 'delete_transient' ) ) {
+			return;
+		}
+		foreach ( array( 'bt_mcp_activity_msg_', 'bt_mcp_activity_ok_', 'bt_mcp_decision_error_', 'bt_mcp_issued_token_' ) as $prefix ) {
+			delete_transient( $prefix . $user_id );
+		}
+	}
+
+	/**
 	 * Delete every transient whose name starts with bt_mcp_.
 	 *
 	 * A LIKE delete covers the options table rows. Named transients and the
@@ -208,13 +225,7 @@ class BT_MCP_Lifecycle {
 			if ( function_exists( 'get_users' ) ) {
 				foreach ( (array) get_users( array( 'fields' => 'ID', 'number' => -1 ) ) as $user_id ) {
 					$user_id = (int) ( is_object( $user_id ) && isset( $user_id->ID ) ? $user_id->ID : $user_id );
-					if ( $user_id <= 0 ) {
-						continue;
-					}
-					$names[] = 'bt_mcp_activity_msg_' . $user_id;
-					$names[] = 'bt_mcp_activity_ok_' . $user_id;
-					$names[] = 'bt_mcp_decision_error_' . $user_id;
-					$names[] = 'bt_mcp_issued_token_' . $user_id;
+					self::clear_user_transients( $user_id );
 				}
 			}
 			foreach ( array_unique( $names ) as $name ) {

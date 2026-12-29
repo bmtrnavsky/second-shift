@@ -160,6 +160,7 @@ function bt_mcp_boot() {
 		bt_mcp_upgrade_schema();
 	}
 	BT_MCP_Modules::init();
+	add_action( 'deleted_user', array( 'BT_MCP_Lifecycle', 'clear_user_transients' ) );
 	BT_MCP_Accounts::init();
 	BT_MCP_Server::init();
 	if ( is_admin() ) {

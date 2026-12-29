@@ -28,6 +28,7 @@ define( 'BT_MCP_VERSION', '0.1.0' );
 define( 'BT_MCP_DIR', WP_PLUGIN_DIR . '/bt-mcp/' );
 define( 'BT_MCP_FILE', WP_PLUGIN_DIR . '/bt-mcp/bt-mcp.php' );
 define( 'HOUR_IN_SECONDS', 3600 );
+define( 'MINUTE_IN_SECONDS', 60 );
 define( 'DAY_IN_SECONDS', 86400 );
 define( 'ARRAY_A', 'ARRAY_A' );
 
@@ -160,6 +161,8 @@ function bt_mcp_test_reset() {
 	$GLOBALS['table_insert_fail'] = array();
 	$GLOBALS['table_mangle']   = array();
 	$GLOBALS['audit_insert_fail'] = false;
+	$GLOBALS['query_fail_pattern'] = '';
+	$GLOBALS['audit_global_max_bump'] = 0;
 	$GLOBALS['next_user_id']   = 10;
 	$GLOBALS['next_post_id']   = 100;
 	$GLOBALS['plugin_updates'] = array();
@@ -456,6 +459,15 @@ class WP_Application_Passwords {
 		}
 		return self::get_user_applications( $user_id );
 	}
+
+	public static function get_user_application_password( $user_id, $uuid ) {
+		foreach ( self::get_user_application_passwords( $user_id ) as $item ) {
+			if ( isset( $item['uuid'] ) && strtolower( (string) $item['uuid'] ) === strtolower( (string) $uuid ) ) {
+				return $item;
+			}
+		}
+		return null;
+	}
 }
 
 function wp_new_user_notification( $user_id, $deprecated = null, $notify = '' ) {
@@ -594,6 +606,9 @@ function current_user_can( $cap, $object_id = null ) {
 		return ! empty( $GLOBALS['caps']['promote_users'] );
 	}
 	if ( 'activate_plugin' === $cap ) {
+		if ( ! empty( $GLOBALS['caps']['activate_plugin_deny'] ) && in_array( (string) $object_id, (array) $GLOBALS['caps']['activate_plugin_deny'], true ) ) {
+			return false;
+		}
 		return ! empty( $GLOBALS['caps']['activate_plugins'] );
 	}
 	$me = get_userdata( (int) $GLOBALS['user_id'] );
@@ -943,11 +958,11 @@ class BT_MCP_Test_WPDB {
 					if ( '' === $cond ) {
 						continue;
 					}
-					if ( ! preg_match( "/^(\w+)\s*(=|>=|<=|>|<)\s*'((?:[^'\\\\]|\\\\.)*)'$/", $cond, $cm ) ) {
+					if ( ! preg_match( "/^(\w+)\s*(=|>=|<=|>|<)\s*(?:'((?:[^'\\\\]|\\\\.)*)'|(-?\d+))$/", $cond, $cm ) ) {
 						continue;
 					}
 					$have = isset( $row[ $cm[1] ] ) ? (string) $row[ $cm[1] ] : '';
-					$want = stripslashes( $cm[3] );
+					$want = isset( $cm[3] ) && '' !== $cm[3] ? stripslashes( $cm[3] ) : $cm[4];
 					$cmp  = is_numeric( $have ) && is_numeric( $want ) ? ( (float) $have <=> (float) $want ) : strcmp( $have, $want );
 					$ok   = array( '=' => 0 === $cmp, '>=' => $cmp >= 0, '<=' => $cmp <= 0, '>' => $cmp > 0, '<' => $cmp < 0 );
 					if ( ! $ok[ $cm[2] ] ) {
@@ -1079,7 +1094,16 @@ class BT_MCP_Test_WPDB {
 			return 1;
 		}
 		if ( preg_match( '/^SELECT MAX\(id\) FROM wp_bt_mcp_audit$/', trim( $sql ) ) ) {
-			return count( $GLOBALS['audit_rows'] );
+			return count( $GLOBALS['audit_rows'] ) + (int) ( $GLOBALS['audit_global_max_bump'] ?? 0 );
+		}
+		if ( preg_match( '/^SELECT MAX\(id\) FROM wp_bt_mcp_audit WHERE user_id = (\d+)$/', trim( $sql ), $mm ) ) {
+			$max = 0;
+			foreach ( $GLOBALS['audit_rows'] as $i => $r ) {
+				if ( (int) ( isset( $r['user_id'] ) ? $r['user_id'] : 0 ) === (int) $mm[1] ) {
+					$max = $i + 1;
+				}
+			}
+			return $max;
 		}
 		if ( preg_match( '/^SELECT COUNT\(\*\) FROM wp_bt_mcp_audit(.*)$/s', trim( $sql ), $am ) ) {
 			$where = $am[1];
@@ -1096,6 +1120,12 @@ class BT_MCP_Test_WPDB {
 				if ( preg_match( "/logged_at >= '([^']*)'/", $where, $c ) ) {
 					$have = isset( $row['logged_at'] ) ? (string) $row['logged_at'] : '';
 					$hit  = $hit && '' !== $have && $have >= stripslashes( $c[1] );
+				}
+				if ( preg_match( '/user_id = (-?\d+)/', $where, $c ) ) {
+					$hit = $hit && (int) ( isset( $row['user_id'] ) ? $row['user_id'] : 0 ) === (int) $c[1];
+				}
+				if ( preg_match( '/\bid <= (-?\d+)/', $where, $c ) ) {
+					$hit = $hit && (int) ( isset( $row['id'] ) ? $row['id'] : 0 ) <= (int) $c[1];
 				}
 				if ( $hit ) {
 					++$n;
@@ -1137,6 +1167,9 @@ class BT_MCP_Test_WPDB {
 
 	public function query( $sql ) {
 		$this->queries[] = $sql;
+		if ( ! empty( $GLOBALS['query_fail_pattern'] ) && preg_match( $GLOBALS['query_fail_pattern'], $sql ) ) {
+			return false;
+		}
 		if ( preg_match( "/^DELETE FROM wp_options WHERE option_name = '((?:[^'\\\\]|\\\\.)*)' AND option_value = '((?:[^'\\\\]|\\\\.)*)'$/s", trim( $sql ), $m ) ) {
 			$name = stripslashes( $m[1] );
 			$want = stripslashes( $m[2] );
@@ -1296,8 +1329,8 @@ function bt_mcp_test_table_select( $table, $sql ) {
 	if ( preg_match( '/ORDER BY id DESC/', $sql ) ) {
 		$out = array_reverse( $out );
 	}
-	if ( preg_match( '/LIMIT\s+(\d+)/', $sql, $l ) ) {
-		$out = array_slice( $out, 0, (int) $l[1] );
+	if ( preg_match( '/LIMIT\s+(\d+)(?:\s+OFFSET\s+(\d+))?/', $sql, $l ) ) {
+		$out = array_slice( $out, isset( $l[2] ) ? (int) $l[2] : 0, (int) $l[1] );
 	}
 	return $out;
 }
@@ -1617,7 +1650,14 @@ if ( ! function_exists( 'site_url' ) ) {
 }
 
 if ( ! function_exists( 'add_query_arg' ) ) {
-	function add_query_arg( $key, $value, $url ) {
+	function add_query_arg( $key, $value = null, $url = null ) {
+		if ( is_array( $key ) ) {
+			$url = (string) $value;
+			foreach ( $key as $k => $v ) {
+				$url .= ( false === strpos( $url, '?' ) ? '?' : '&' ) . rawurlencode( (string) $k ) . '=' . rawurlencode( (string) $v );
+			}
+			return $url;
+		}
 		return $url . ( false === strpos( $url, '?' ) ? '?' : '&' ) . $key . '=' . rawurlencode( (string) $value );
 	}
 }
@@ -7823,9 +7863,10 @@ function bt_mcp_handle_wp_update_permalink_structure( $args ) {
  * site address (url) or admin email (email) through the settings route.
  *
  * Rewritten, not copied: no BT-MCP route wrapper, no change-recorder and no
- * vendor config. /wp/v2 is the only namespace reached, the route string is
- * validated before dispatch, params are capped and key-checked, and a write
- * is read back through the same route to report what actually persisted.
+ * vendor config. Reads reach the /wp/v2 namespace; writes reach only the short
+ * allowlist in bt_mcp_rest_write_allowlist(). The route string is validated
+ * before dispatch, params are capped and key-checked, and a write is read back
+ * through the same route to report what actually persisted.
  * wp_rest_write stays dangerous: BT_MCP_Capabilities::check_call() pins it to
  * the designated admin user. DELETE is accepted but needs confirm=true.
  *
@@ -7948,6 +7989,17 @@ function bt_mcp_rest_credential_guard( $route ) {
 }
 
 /**
+ * Whether a validated REST route targets the users collection.
+ *
+ * @param string $route Validated route.
+ * @return bool
+ */
+function bt_mcp_rest_users_route( $route ) {
+	$segments = explode( '/', ltrim( strtolower( (string) $route ), '/' ) );
+	return isset( $segments[2] ) && 'users' === $segments[2];
+}
+
+/**
  * Allowlist for wp_rest_write: the collections an agent may write through the
  * escape hatch. Everything else (users, plugins, themes, settings, block
  * directory, application passwords, any CPT or third-party route) has a
@@ -8066,6 +8118,9 @@ function bt_mcp_handle_wp_rest_read( $args ) {
 	$credential = bt_mcp_rest_credential_guard( $route );
 	if ( is_wp_error( $credential ) ) {
 		return $credential;
+	}
+	if ( bt_mcp_rest_users_route( $route ) && ! current_user_can( 'list_users' ) ) {
+		return new WP_Error( 'bt_mcp_route_refused', 'Reading the users collection needs list_users. Use the dedicated users tools if your account is allowed.', array( 'status' => 403 ) );
 	}
 
 	$request = new WP_REST_Request( 'GET', $route );
@@ -9853,7 +9908,7 @@ function bt_mcp_get_tool_catalog() {
         'wp_activate_plugin' => array( 'description' => 'Activate one installed plugin and confirm it is active. Args: plugin (the entry file, e.g. akismet/akismet.php, from wp_list_plugins). Dangerous: pinned to the designated admin user. Refuses an absolute path, a non-.php file, an unknown plugin, a path with "..", a network-wide activation and a network-only plugin. changed is false when it was already active; is_plugin_active() is read back and reported as verified.', 'domain' => 'plugins', 'cap' => 'activate_plugins', 'dangerous' => true, 'writes' => true, 'capture' => 'bt_mcp_capture_plugin_state', 'source' => 'easy' ),
         'wp_add_post_terms' => array( 'description' => 'Add or replace terms on a post. Args: post_id or id, taxonomy, terms (IDs or slugs/names), append (default true), by (auto, slug or id). A missing term is created only if the caller may create terms there.', 'domain' => 'taxonomy', 'cap' => 'edit_posts', 'dangerous' => false, 'writes' => true, 'capture' => 'bt_mcp_capture_post', 'source' => 'easy' ),
         'wp_approve_comment' => array( 'description' => 'Approve one comment. Args: id or comment_id. changed is false when it was already approved, and a block editor note is refused.', 'domain' => 'comments', 'cap' => 'moderate_comments', 'dangerous' => false, 'writes' => true, 'capture' => 'bt_mcp_capture_comment', 'source' => 'easy' ),
-        'wp_audit_list' => array( 'description' => 'List this plugin\'s audit rows, newest first. Args: limit (1-200, default 50), offset, tool_name (or tool), result (ok|denied|error), since/until (datetimes), before_id, wp_user_id (administrators only), include_ip (administrators only, masked). Non-administrators see only their own calls and never an IP. Arguments are stored as a SHA-256 hash, never cleartext.', 'domain' => 'audit', 'cap' => 'read', 'dangerous' => false, 'writes' => false, 'source' => 'easy' ),
+        'wp_audit_list' => array( 'description' => 'List this plugin\'s audit rows, newest first. Args: limit (1-200, default 50), offset, tool_name (or tool), result (ok|denied|error), since/until (datetimes), before_id, wp_user_id (designated administrator only), include_ip (designated administrator only, masked). Every other account sees only its own calls and never an IP. Arguments are stored as a SHA-256 hash, never cleartext.', 'domain' => 'audit', 'cap' => 'read', 'dangerous' => false, 'writes' => false, 'source' => 'easy' ),
         'wp_bulk_moderate_comments' => array( 'description' => 'Apply one moderation action to up to 100 comments. Args: comment_ids (or ids), action (approve, hold, spam, unspam, trash, untrash). Bulk delete is refused because a permanent delete has no preview; per-comment failures carry their error code.', 'domain' => 'comments', 'cap' => 'moderate_comments', 'dangerous' => false, 'writes' => true, 'capture' => 'bt_mcp_capture_comments_bulk', 'source' => 'easy' ),
         'wp_clear_cache' => array( 'description' => 'Clear this site\'s page cache (LiteSpeed) and optionally its whole object cache. Args: scope posts (with post_ids, max 50) or urls (this site\'s URLs, no query string, max 50) or site (everything; needs manage_options and runs at most once every 300 seconds), caches (litespeed-cache, object-cache), dry_run. Returns a per-layer status (cleared/skipped/failed/would_clear), the resolved URLs, dropped_urls and a verify hint. Nothing is deleted; include_cdn is refused because no CDN adapter is ported.', 'domain' => 'cache', 'cap' => 'manage_options', 'dangerous' => false, 'writes' => true, 'source' => 'easy' ),
         'wp_count_media' => array( 'description' => 'Count the media library, grouped by MIME type. Args: mime_type (optional exact type, e.g. "image/png"). Returns total, trashed, by_type (image/video/audio/application/text/other) and counts (mime => integer).', 'domain' => 'media', 'cap' => 'upload_files', 'dangerous' => false, 'writes' => false, 'source' => 'easy' ),
@@ -9969,7 +10024,7 @@ function bt_mcp_get_tool_catalog() {
         'wp_reply_to_comment' => array( 'description' => 'Reply to a comment as the current user. Args: comment_id (or id), content. Refused on a block editor note, on a spam or trashed parent, and on a draft or pending post.', 'domain' => 'comments', 'cap' => 'moderate_comments', 'dangerous' => false, 'writes' => true, 'source' => 'easy' ),
         'wp_rest_read' => array( 'description' => 'Send an in-process GET to a /wp/v2 route. Args: route, params. Only /wp/v2 is reachable; the route shape is validated (no "..", "//" or query string) and params are key-checked and depth-capped. Core permission callbacks run inside rest_do_request, so /wp/v2/users and /wp/v2/settings still fail for a caller without list_users or manage_options. Credential routes (application passwords) are refused by name.', 'domain' => 'rest', 'cap' => 'edit_posts', 'dangerous' => false, 'writes' => false, 'source' => 'easy' ),
         'wp_rest_routes' => array( 'description' => 'List registered REST routes with their namespaces. Args: q (or search, case-insensitive substring), namespace, limit (max 500). Returns count, total, truncated, namespaces and routes. Read-only; no route is dispatched.', 'domain' => 'rest', 'cap' => 'read', 'dangerous' => false, 'writes' => false, 'source' => 'easy' ),
-        'wp_rest_write' => array( 'description' => 'Send an in-process POST, PUT, PATCH or DELETE to a /wp/v2 route. Dangerous: pinned to the designated admin user. Args: route, method (POST default), params (or body and query), confirm (required for DELETE), dry_run. Only /wp/v2 is reachable; the route shape and param keys are validated. The settings url, email and default_role are refused, and application-password routes are refused because they issue credentials that would bypass this pin. Returns status and data, plus a read-back with verified and mismatched for POST, PUT and PATCH.', 'domain' => 'rest', 'cap' => 'manage_options', 'dangerous' => true, 'writes' => true, 'capture' => 'bt_mcp_capture_rest', 'source' => 'easy' ),
+        'wp_rest_write' => array( 'description' => 'Send an in-process POST, PUT, PATCH or DELETE to a /wp/v2 route. Dangerous: pinned to the designated admin user. Args: route, method (POST default), params (or body and query), confirm (required for DELETE), dry_run. Only a short list of collections is reachable (posts, pages, media, categories, tags, comments, taxonomies); other /wp/v2 routes (users, plugins, themes, settings and third-party routes) are refused, so use the dedicated tool. The route shape and param keys are validated. The settings url, email and default_role are refused, and application-password routes are refused because they issue credentials that would bypass this pin. Returns status and data, plus a read-back with verified and mismatched for POST, PUT and PATCH.', 'domain' => 'rest', 'cap' => 'manage_options', 'dangerous' => true, 'writes' => true, 'capture' => 'bt_mcp_capture_rest', 'source' => 'easy' ),
         'wp_restore_revision' => array( 'description' => 'Restore a revision over its post, overwriting the live title, body and excerpt (WordPress saves the pre-restore state as a new revision). Args: revision_id (or id), optional post_id. Snapshots the current state first and returns undo.token, changed, fields_restored and new_revision_id; writes nothing when the snapshot cannot be stored. Requires edit_post on the parent.', 'domain' => 'revisions', 'cap' => 'edit_posts', 'dangerous' => false, 'writes' => true, 'capture' => 'bt_mcp_capture_revision', 'source' => 'easy' ),
         'wp_run_cron_event' => array( 'description' => 'DANGEROUS, pinned to the admin user. Run one scheduled WP-Cron event now with its STORED arguments (request arguments only choose the instance; they are never passed to the hook). Args: hook (exact name from wp_list_cron_events), key (instance key) or args (must match the stored set exactly). A recurring event is rescheduled and the due instance removed before it fires; an unscheduled hook or a bt_mcp_* hook is refused. Returns next_run, duration_ms, capped output and error. Requires manage_options; on multisite a network administrator.', 'domain' => 'system', 'cap' => 'manage_options', 'dangerous' => true, 'writes' => true, 'source' => 'easy' ),
         'wp_search' => array( 'description' => 'Search published posts (default) or public terms. Args: q or query, type (post, term or post-format), subtype, per_page (max 100), page, snippet, snippet_length.', 'domain' => 'search', 'cap' => 'edit_posts', 'dangerous' => false, 'writes' => false, 'source' => 'easy' ),
@@ -10486,6 +10541,22 @@ class BT_MCP_Capabilities {
 	}
 
 	/**
+	 * One stored approval-token row by its hash, or null.
+	 *
+	 * @param string $hash SHA-256 token hash.
+	 * @return array|null
+	 */
+	public static function approval_row( $hash ) {
+		$hash = (string) $hash;
+		foreach ( self::approvals() as $row ) {
+			if ( isset( $row['hash'] ) && hash_equals( (string) $row['hash'], $hash ) ) {
+				return $row;
+			}
+		}
+		return null;
+	}
+
+	/**
 	 * Save approvals and verify by read-back.
 	 *
 	 * @param array $rows Rows.
@@ -10521,22 +10592,27 @@ class BT_MCP_Capabilities {
 	 * parking user, tool and arguments; valid 60 minutes, once. Only the
 	 * hash is stored.
 	 *
-	 * @param int    $user_id   User the call runs as.
-	 * @param string $tool_name Tool name.
-	 * @param array  $args      Call arguments.
+	 * @param int         $user_id     User the call runs as.
+	 * @param string      $tool_name   Tool name.
+	 * @param array       $args        Call arguments.
+	 * @param string|null $binding     Precomputed binding (a held email's call), or null to derive it from args.
+	 * @param string      $uuid        Application Password UUID that parked the call.
+	 * @param string      $approval_id Queue row the token is for.
 	 * @return array|WP_Error {approval_token, expires_at}
 	 */
-	public static function issue_approval( $user_id, $tool_name, $args ) {
+	public static function issue_approval( $user_id, $tool_name, $args, $binding = null, $uuid = '', $approval_id = '' ) {
 		$token   = bin2hex( random_bytes( 24 ) );
 		$expires = time() + HOUR_IN_SECONDS;
 		$rows    = self::approvals();
 		$rows[]  = array(
-			'hash'    => hash( 'sha256', $token ),
-			'user_id' => (int) $user_id,
-			'tool'    => (string) $tool_name,
-			'binding' => self::binding( $tool_name, (array) $args ),
-			'expires' => $expires,
-			'used'    => 0,
+			'hash'        => hash( 'sha256', $token ),
+			'user_id'     => (int) $user_id,
+			'tool'        => (string) $tool_name,
+			'binding'     => null === $binding ? self::binding( $tool_name, (array) $args ) : (string) $binding,
+			'uuid'        => strtolower( trim( (string) $uuid ) ),
+			'approval_id' => (string) $approval_id,
+			'expires'     => $expires,
+			'used'        => 0,
 		);
 		if ( ! self::save_approvals( $rows ) ) {
 			return new WP_Error( 'bt_mcp_write_mismatch', 'The approval token could not be stored (read-back mismatch).', array( 'status' => 500 ) );
@@ -10581,11 +10657,41 @@ class BT_MCP_Capabilities {
 			if ( (int) $row['expires'] <= time() ) {
 				return new WP_Error( 'bt_mcp_approval_expired', 'That approval_token expired. Ask the owner for a new one. Nothing was changed.', array( 'status' => 403 ) );
 			}
+			// The token belongs to the password that parked the call: deleting
+			// that password, or using another password, voids the token.
+			if ( class_exists( 'BT_MCP_Accounts' ) && method_exists( 'BT_MCP_Accounts', 'approval_error' ) ) {
+				$accounts_active = ! method_exists( 'BT_MCP_Accounts', 'has_any' ) || BT_MCP_Accounts::has_any();
+				$bound           = isset( $row['uuid'] ) ? strtolower( trim( (string) $row['uuid'] ) ) : '';
+				if ( $accounts_active || '' !== $bound ) {
+					if ( '' === $bound ) {
+						// No password was recorded on the waiting row (legacy or
+						// a synthetic row): issue_token refuses these, so a token
+						// may only exist if minted directly with a row id. Its row
+						// status below still voids it on decline/removal/delete.
+						if ( empty( $row['approval_id'] ) ) {
+							return new WP_Error( 'bt_mcp_approval_invalid', 'That approval_token is for a different password, or the password that asked was deleted. Ask the owner for a new one. Nothing was changed.', array( 'status' => 403 ) );
+						}
+					} else {
+						$now_uuid = BT_MCP_Accounts::current_uuid();
+						if ( ! hash_equals( $bound, $now_uuid ) ) {
+							return new WP_Error( 'bt_mcp_approval_invalid', 'That approval_token is for a different password, or the password that asked was deleted. Ask the owner for a new one. Nothing was changed.', array( 'status' => 403 ) );
+						}
+						$still = BT_MCP_Accounts::approval_error( array( 'user_id' => (int) $row['user_id'], 'app_password_uuid' => $bound ) );
+						if ( is_wp_error( $still ) ) {
+							return new WP_Error( 'bt_mcp_approval_invalid', $still->get_error_message(), array( 'status' => 403 ) );
+						}
+					}
+				}
+			}
 			if ( ! $reserve ) {
 				$claim = 'bt_mcp_appr_' . $hash;
 				$live  = get_option( $claim, false );
 				if ( false !== $live && (int) $live >= time() ) {
 					return new WP_Error( 'bt_mcp_approval_used', 'That approval_token was already used. Ask the owner for a new one. Nothing was changed.', array( 'status' => 403 ) );
+				}
+				$waiting = self::approval_waiting_error( $row );
+				if ( $waiting ) {
+					return $waiting;
 				}
 				return $hash;
 			}
@@ -10603,6 +10709,10 @@ class BT_MCP_Capabilities {
 			if ( false !== $live ) {
 				delete_option( $claim );
 			}
+			$waiting = self::approval_waiting_error( $row );
+			if ( $waiting ) {
+				return $waiting;
+			}
 			if ( ! add_option( $claim, (int) $row['expires'], '', false ) ) {
 				return new WP_Error( 'bt_mcp_approval_used', 'That approval_token was already used. Ask the owner for a new one. Nothing was changed.', array( 'status' => 403 ) );
 			}
@@ -10614,6 +10724,24 @@ class BT_MCP_Capabilities {
 			return $hash;
 		}
 		return $invalid;
+	}
+
+	/**
+	 * A token minted for a waiting call is void once that call is no longer
+	 * waiting (declined, executed, expired), even if the account is re-added.
+	 *
+	 * @param array $row Approval token row.
+	 * @return WP_Error|null
+	 */
+	private static function approval_waiting_error( $row ) {
+		if ( empty( $row['approval_id'] ) || ! class_exists( 'BT_MCP_Queue' ) || ! method_exists( 'BT_MCP_Queue', 'get' ) ) {
+			return null;
+		}
+		$queue_row = BT_MCP_Queue::get( (string) $row['approval_id'] );
+		if ( ! $queue_row || ! in_array( (string) $queue_row['status'], array( 'pending', 'stale' ), true ) ) {
+			return new WP_Error( 'bt_mcp_approval_invalid', 'That approval_token was for a waiting call that is no longer waiting. Ask the owner for a new one. Nothing was changed.', array( 'status' => 403 ) );
+		}
+		return null;
 	}
 
 	/**
@@ -11739,6 +11867,59 @@ class BT_MCP_Change_Guard {
 
 	/** Whether the active-plugins filter changed the saved order. */
 	private static $order_touched = false;
+
+	/** Pending one-click undo row to fingerprint while the lock is held. */
+	private static $undo_after = null;
+
+	/**
+	 * Remember the undo ledger row this call fingerprints once the guarded
+	 * change succeeds, so the capture runs before the lock is released and
+	 * cannot see another request's later write.
+	 *
+	 * @param int    $undo_id Ledger id (0 clears it).
+	 * @param string $tool    Tool name.
+	 * @param array  $args    Handler arguments.
+	 */
+	public static function arm_after( $undo_id, $tool, $args ) {
+		self::$undo_after = ( (int) $undo_id > 0 && '' !== (string) $tool )
+			? array( 'id' => (int) $undo_id, 'tool' => (string) $tool, 'args' => (array) $args )
+			: null;
+	}
+
+	/**
+	 * Drop a pending fingerprint (failed or reverted change).
+	 */
+	public static function disarm_after() {
+		self::$undo_after = null;
+	}
+
+	/**
+	 * Fingerprint the pending undo row now, while the change lock is still
+	 * held. A no-op when the guarded change already recorded it.
+	 */
+	public static function flush_after() {
+		$pending          = self::$undo_after;
+		self::$undo_after = null;
+		if ( ! $pending || ! class_exists( 'BT_MCP_Undo' ) ) {
+			return;
+		}
+		try {
+			BT_MCP_Undo::record_after( $pending['id'], $pending['tool'], $pending['args'] );
+		} catch ( Throwable $e ) {
+			// The fingerprint is only for the owner's one-click undo.
+		}
+	}
+
+	/**
+	 * Close a checked change that succeeded: record the after-change
+	 * fingerprint under the lock, then release it.
+	 *
+	 * @param array $ctx Change context.
+	 */
+	public static function complete_change( $ctx ) {
+		self::flush_after();
+		self::clear_context( $ctx );
+	}
 
 	/**
 	 * Test switch for the disk-full and killed-request fixtures.
@@ -13037,7 +13218,7 @@ class BT_MCP_Change_Guard {
 		if ( 'unknown' === $cmp['state'] ) {
 			$out['health_note'] = 'The site could not be fetched from itself, so the change is active but unverified. Check the site in a browser.';
 		}
-		self::clear_context( $ctx );
+		self::complete_change( $ctx );
 		return $out;
 	}
 
@@ -13130,6 +13311,45 @@ class BT_MCP_Change_Guard {
 	}
 
 	/**
+	 * Undo recipe applied by the owner's one-click undo, then check the
+	 * site. Unlike a change made by the agent, this is allowed on an
+	 * already broken site: putting a bad change back is a repair.
+	 *
+	 * @param array         $recipe Undo recipe.
+	 * @param callable|null $verify Optional stale check run while the lock is held.
+	 * @return array{ok:bool,done:array,reason:string,site:string,error?:WP_Error}
+	 */
+	public static function undo_now( $recipe, $verify = null ) {
+		$lock = BT_MCP_Change_Lock::acquire();
+		if ( is_wp_error( $lock ) ) {
+			return array( 'ok' => false, 'done' => array(), 'reason' => $lock->get_error_message(), 'site' => 'unknown' );
+		}
+		if ( is_callable( $verify ) ) {
+			$check = call_user_func( $verify );
+			if ( is_wp_error( $check ) ) {
+				BT_MCP_Change_Lock::release();
+				return array( 'ok' => false, 'done' => array(), 'reason' => '', 'site' => 'unknown', 'error' => $check );
+			}
+		}
+		$targets = BT_MCP_Site_Check::targets();
+		$before  = BT_MCP_Site_Check::snapshot( $targets );
+		$result  = self::apply_undo( array( 'undo' => (array) $recipe ) );
+		$after   = BT_MCP_Site_Check::after( $before, $targets );
+		$cmp     = BT_MCP_Site_Check::compare( $before, $after );
+		$state   = $cmp['state'];
+		// Putting the permalinks back must also pass the post-URL probe.
+		if ( 'failed' !== $state && ! empty( $recipe['flush_rewrite'] ) && class_exists( 'BT_MCP_Site_Check' ) ) {
+			if ( '' !== BT_MCP_Site_Check::permalink_problem() ) {
+				$state = 'failed';
+			}
+		}
+		BT_MCP_Change_Lock::release();
+		$result['reactivate'] = '';
+		$result['site']       = $state;
+		return $result;
+	}
+
+	/**
 	 * Apply a marker's undo recipe.
 	 *
 	 * @param array $marker Marker.
@@ -13154,7 +13374,13 @@ class BT_MCP_Change_Guard {
 			case 'global_styles_restore':
 				return self::undo_global_styles( $undo );
 			case 'wpcode_off':
-				return self::undo_wpcode( $undo );
+				return self::undo_wpcode( $undo, false );
+			case 'wpcode_on':
+				return self::undo_wpcode( $undo, true );
+			case 'snippet_off':
+				return self::undo_snippet( $undo, false );
+			case 'snippet_on':
+				return self::undo_snippet( $undo, true );
 			case 'none':
 				return array(
 					'ok'         => true,
@@ -13313,7 +13539,11 @@ class BT_MCP_Change_Guard {
 				$value = isset( $entry['value'] ) ? $entry['value'] : null;
 				update_option( $name, $value );
 				$back = get_option( $name, $missing );
-				if ( maybe_serialize( $back ) !== maybe_serialize( $value ) ) {
+				$same = maybe_serialize( $back ) === maybe_serialize( $value );
+				if ( ! $same && is_scalar( $back ) && is_scalar( $value ) ) {
+					$same = (string) $back === (string) $value;
+				}
+				if ( ! $same ) {
 					return false;
 				}
 			} else {
@@ -13430,13 +13660,14 @@ class BT_MCP_Change_Guard {
 	}
 
 	/**
-	 * Undo action: switch a WPCode snippet off through WPCode's own status
-	 * ability.
+	 * Undo action: switch a WPCode snippet on or off through WPCode's own
+	 * status ability.
 	 *
 	 * @param array $undo Undo recipe.
+	 * @param bool  $on   True to switch it on, false to switch it off.
 	 * @return array Result.
 	 */
-	private static function undo_wpcode( $undo ) {
+	private static function undo_wpcode( $undo, $on = false ) {
 		$id     = isset( $undo['id'] ) ? (int) $undo['id'] : 0;
 		$return = array( 'ok' => false, 'done' => array(), 'reason' => 'the WPCode snippet id is missing', 'reactivate' => '' );
 		if ( $id <= 0 || ! function_exists( 'wp_get_ability' ) ) {
@@ -13447,17 +13678,17 @@ class BT_MCP_Change_Guard {
 			$return['reason'] = 'the WPCode status ability is not available';
 			return $return;
 		}
-		$result = $ability->execute( array( 'id' => $id, 'active' => false ) );
+		$result = $ability->execute( array( 'id' => $id, 'active' => (bool) $on ) );
 		if ( is_wp_error( $result ) ) {
 			$return['reason'] = $result->get_error_message();
 			return $return;
 		}
-		if ( is_array( $result ) && array_key_exists( 'active', $result ) && ! empty( $result['active'] ) ) {
-			$return['reason'] = 'the WPCode snippet still reads active';
+		if ( is_array( $result ) && array_key_exists( 'active', $result ) && (bool) $result['active'] !== (bool) $on ) {
+			$return['reason'] = 'the WPCode snippet still reads ' . ( $on ? 'inactive' : 'active' );
 			return $return;
 		}
 		$return['ok'] = true;
-		$return['done'][] = 'switched off WPCode snippet ' . $id . ' through WPCode';
+		$return['done'][] = 'switched ' . ( $on ? 'on' : 'off' ) . ' WPCode snippet ' . $id . ' through WPCode';
 		return $return;
 	}
 
@@ -13500,14 +13731,50 @@ class BT_MCP_Change_Guard {
 	}
 
 	/**
+	 * Undo a snippet's active state through Code Snippets.
+	 *
+	 * @param array $undo Undo recipe with the snippet id.
+	 * @param bool  $on   True to switch it on, false to switch it off.
+	 * @return array Result.
+	 */
+	private static function undo_snippet( $undo, $on ) {
+		$id     = isset( $undo['id'] ) ? (int) $undo['id'] : 0;
+		$result = array( 'ok' => false, 'done' => array(), 'reason' => 'the snippet id is missing', 'reactivate' => '' );
+		if ( $id <= 0 ) {
+			return $result;
+		}
+		if ( ! class_exists( 'BT_MCP_Snippets_Adapter' ) && defined( 'BT_MCP_DIR' ) && file_exists( BT_MCP_DIR . 'includes/modules/class-bt-mcp-handlers-snippets.php' ) ) {
+			require_once BT_MCP_DIR . 'includes/modules/class-bt-mcp-handlers-snippets.php';
+		}
+		if ( ! class_exists( 'BT_MCP_Snippets_Adapter' ) ) {
+			$result['reason'] = 'the Code Snippets tools are not available';
+			return $result;
+		}
+		$out = $on ? BT_MCP_Snippets_Adapter::activate( $id ) : BT_MCP_Snippets_Adapter::deactivate( $id );
+		if ( true !== $out ) {
+			$result['reason'] = is_string( $out ) ? $out : 'Code Snippets did not change the snippet';
+			return $result;
+		}
+		$fresh = BT_MCP_Snippets_Adapter::fresh( $id );
+		$ok    = $fresh && ( ! empty( $fresh->active ) === (bool) $on );
+		$result['ok'] = (bool) $ok;
+		if ( $ok ) {
+			$result['done'][] = ( $on ? 'switched on' : 'switched off' ) . ' snippet ' . $id;
+		} else {
+			$result['reason'] = 'the snippet did not read back in the new state';
+		}
+		return $result;
+	}
+
+	/**
 	 * Switch a snippet off through Code Snippets after an interrupted change.
 	 *
 	 * @param int $id Snippet id.
 	 * @return true|WP_Error
 	 */
 	private static function deactivate_snippet( $id ) {
-		if ( ! class_exists( 'BT_MCP_Snippets_Adapter' ) && defined( 'BT_MCP_DIR' ) && file_exists( BT_MCP_DIR . 'includes/tools/class-bt-mcp-handlers-snippets.php' ) ) {
-			require_once BT_MCP_DIR . 'includes/tools/class-bt-mcp-handlers-snippets.php';
+		if ( ! class_exists( 'BT_MCP_Snippets_Adapter' ) && defined( 'BT_MCP_DIR' ) && file_exists( BT_MCP_DIR . 'includes/modules/class-bt-mcp-handlers-snippets.php' ) ) {
+			require_once BT_MCP_DIR . 'includes/modules/class-bt-mcp-handlers-snippets.php';
 		}
 		if ( $id <= 0 || ! class_exists( 'BT_MCP_Snippets_Adapter' ) ) {
 			return new WP_Error( 'bt_mcp_snippet_recovery_unavailable', 'The Code Snippets tools are not available, so the interrupted snippet could not be switched off.' );
@@ -14113,6 +14380,19 @@ class BT_MCP_Morning_Report {
 	}
 
 	/**
+	 * Plain account label for the morning report.
+	 *
+	 * @param int $user_id User ID.
+	 * @return string
+	 */
+	private static function account_label( $user_id ) {
+		if ( class_exists( 'BT_MCP_Accounts' ) && method_exists( 'BT_MCP_Accounts', 'user_label' ) ) {
+			return BT_MCP_Accounts::user_label( (int) $user_id );
+		}
+		return 'user #' . (int) $user_id;
+	}
+
+	/**
 	 * Audit rows that failed or were rolled back.
 	 *
 	 * @param array $rows Audit rows in the window.
@@ -14138,7 +14418,7 @@ class BT_MCP_Morning_Report {
 				continue;
 			}
 			$code = strtok( trim( $detail ), ' ' );
-			$line = '- ' . $tool . ' on ' . self::target_text( (string) $row['target'] ) . ' at ' . (string) $row['logged_at'] . ' site time' . ( '' !== $code && false !== $code ? ': ' . $code : '' );
+			$line = '- ' . $tool . ' on ' . self::target_text( (string) $row['target'] ) . ' at ' . (string) $row['logged_at'] . ' site time by ' . self::account_label( isset( $row['user_id'] ) ? (int) $row['user_id'] : 0 ) . ( '' !== $code && false !== $code ? ': ' . $code : '' );
 			if ( $is_still ) {
 				$still[] = $line . ' (site still broken)';
 			} elseif ( $is_unknown ) {
@@ -14164,7 +14444,7 @@ class BT_MCP_Morning_Report {
 	private static function waiting_lines( $rows, $total, $expired_mail, $expired_call ) {
 		$lines = array();
 		foreach ( $rows as $row ) {
-			$lines[] = '- ' . $row['tool_name'] . ' (rule ' . $row['rule'] . ', expires ' . self::site_mysql( (string) $row['expires_at'] ) . ' site time)';
+			$lines[] = '- ' . $row['tool_name'] . ' (rule ' . $row['rule'] . ', expires ' . self::site_mysql( (string) $row['expires_at'] ) . ' site time; asked by ' . self::account_label( isset( $row['user_id'] ) ? (int) $row['user_id'] : 0 ) . ')';
 		}
 		$unlisted = (int) $total - count( $rows );
 		if ( $unlisted > 0 ) {
@@ -14191,7 +14471,7 @@ class BT_MCP_Morning_Report {
 		$lines = array();
 		foreach ( $noted as $row ) {
 			$undo    = (int) $row['undo_id'] > 0 ? 'undo ' . (int) $row['undo_id'] : __( "can't be undone", 'bt-mcp' );
-			$lines[] = '- ' . $row['tool_name'] . ' on ' . self::target_text( (string) $row['target'] ) . ' at ' . self::site_mysql( (string) $row['created_at'] ) . ' site time; ' . $undo;
+			$lines[] = '- ' . $row['tool_name'] . ' on ' . self::target_text( (string) $row['target'] ) . ' at ' . self::site_mysql( (string) $row['created_at'] ) . ' site time by ' . self::account_label( isset( $row['user_id'] ) ? (int) $row['user_id'] : 0 ) . '; ' . $undo;
 		}
 		if ( (int) $missing > 0 ) {
 			$lines[] = sprintf( __( '%d risky call(s) ran, but their details are missing.', 'bt-mcp' ), (int) $missing );
@@ -14819,6 +15099,20 @@ class BT_MCP_Audit {
 		$table = self::table();
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $table is $wpdb->prefix plus a constant; no input.
 		return (int) $wpdb->get_var( "SELECT MAX(id) FROM {$table}" );
+	}
+
+	/**
+	 * Highest row id for one user, so an approval replay reports only its
+	 * own account's audit row.
+	 *
+	 * @param int $user_id User ID.
+	 * @return int
+	 */
+	public static function max_id_for_user( $user_id ) {
+		global $wpdb;
+		$table = self::table();
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $table is $wpdb->prefix plus a constant; the user id is bound.
+		return (int) $wpdb->get_var( $wpdb->prepare( "SELECT MAX(id) FROM {$table} WHERE user_id = %d", (int) $user_id ) );
 	}
 
 	/**
@@ -16351,8 +16645,8 @@ class BT_MCP_Risk {
 	 * @return array
 	 */
 	private static function rule_b6( $args, $mode = null ) {
-		if ( ! class_exists( 'BT_MCP_Snippets_Adapter' ) && defined( 'BT_MCP_DIR' ) && file_exists( BT_MCP_DIR . 'includes/tools/class-bt-mcp-handlers-snippets.php' ) ) {
-			require_once BT_MCP_DIR . 'includes/tools/class-bt-mcp-handlers-snippets.php';
+		if ( ! class_exists( 'BT_MCP_Snippets_Adapter' ) && defined( 'BT_MCP_DIR' ) && file_exists( BT_MCP_DIR . 'includes/modules/class-bt-mcp-handlers-snippets.php' ) ) {
+			require_once BT_MCP_DIR . 'includes/modules/class-bt-mcp-handlers-snippets.php';
 		}
 		if ( ! class_exists( 'BT_MCP_Snippets_Adapter' ) || '' !== BT_MCP_Snippets_Adapter::unavailable_reason() ) {
 			// The handler refuses with snippets_unavailable; nothing can run.
@@ -16424,7 +16718,7 @@ class BT_MCP_Risk {
 		if ( true === $ok ) {
 			return self::run( 'B7', 'A covering snapshot exists.' );
 		}
-		return self::park( 'B7', 'No finished snapshot inside ' . $window . ' minutes covers this update. Run wp_create_snapshot with for_update first and the update will run without approval.' );
+		return self::park( 'B7', 'No finished backup from the last ' . $window . ' minutes covers this update. Make a full backup first, and the update will run without approval.' );
 	}
 
 	/**
@@ -16610,6 +16904,7 @@ class BT_MCP_Undo {
 			target varchar(190) NOT NULL DEFAULT '',
 			state longtext NOT NULL,
 			state_sha char(64) NOT NULL DEFAULT '',
+			after_sha char(64) NOT NULL DEFAULT '',
 			bytes int(10) unsigned NOT NULL DEFAULT 0,
 			status varchar(20) NOT NULL DEFAULT 'captured',
 			restore_hint longtext NOT NULL,
@@ -16756,9 +17051,19 @@ class BT_MCP_Undo {
 		}
 		$map  = BT_MCP_Registry::handler_map();
 		$file = isset( $map[ $tool ] ) ? (string) $map[ $tool ] : '';
-		if ( '' !== $file && defined( 'BT_MCP_DIR' ) && file_exists( BT_MCP_DIR . 'includes/tools/' . $file ) ) {
+		$path = '';
+		if ( '' !== $file && defined( 'BT_MCP_DIR' ) ) {
+			$core = BT_MCP_DIR . 'includes/tools/' . $file;
+			if ( file_exists( $core ) ) {
+				$path = $core;
+			}
+		}
+		if ( '' === $path && class_exists( 'BT_MCP_Modules' ) ) {
+			$path = BT_MCP_Modules::file( $tool );
+		}
+		if ( '' !== $path && defined( 'BT_MCP_DIR' ) && file_exists( $path ) ) {
 			try {
-				require_once BT_MCP_DIR . 'includes/tools/' . $file;
+				require_once $path;
 			} catch ( Throwable $e ) {
 				return new WP_Error( 'bt_mcp_capture_missing', 'The tool file for ' . $tool . ' is missing a file it needs, so it cannot run.' );
 			}
@@ -16799,6 +17104,10 @@ class BT_MCP_Undo {
 	public static function capture( $tool, $args ) {
 		$catalog = bt_mcp_get_tool_catalog();
 		$fn      = isset( $catalog[ $tool ]['capture'] ) ? (string) $catalog[ $tool ]['capture'] : '';
+		if ( '' === $fn && 'wp_run_ability' === $tool && isset( $args['ability'] ) && 0 === strpos( (string) $args['ability'], 'wpcode/' ) ) {
+			// Only a WPCode snippet's status can be put back; other abilities keep no generic capture.
+			$fn = 'bt_mcp_capture_ability';
+		}
 		$loaded  = self::load_tool_file( $tool );
 		if ( is_wp_error( $loaded ) ) {
 			return $loaded;
@@ -16808,6 +17117,10 @@ class BT_MCP_Undo {
 		}
 		if ( ! function_exists( $fn ) ) {
 			return new WP_Error( 'bt_mcp_capture_missing', 'Capture function ' . $fn . ' is missing.' );
+		}
+		if ( function_exists( 'wp_cache_delete' ) ) {
+			// Read the item fresh: another request may have changed it since the cache filled.
+			wp_cache_delete( 'alloptions', 'options' );
 		}
 		try {
 			$out = call_user_func( $fn, (array) $args, $tool );
@@ -16910,6 +17223,85 @@ class BT_MCP_Undo {
 			return new WP_Error( 'bt_mcp_write_mismatch', 'The undo ledger row did not read back as written. Nothing was changed.', array( 'status' => 500 ) );
 		}
 		return $id;
+	}
+
+	/**
+	 * Whether the ledger has the after-change fingerprint column.
+	 *
+	 * @return bool
+	 */
+	public static function has_after_sha_column() {
+		global $wpdb;
+		$table = self::table();
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name is prefix plus a constant; the column name is a bound value.
+		$col = $wpdb->get_var( $wpdb->prepare( "SHOW COLUMNS FROM {$table} LIKE %s", 'after_sha' ) );
+		return 'after_sha' === $col;
+	}
+
+	/**
+	 * Store the item's fingerprint right after the agent's change, so the
+	 * one-click undo can refuse when the item moved again since.
+	 *
+	 * @param int    $id   Ledger id.
+	 * @param string $sha  Fingerprint after the change.
+	 * @return bool
+	 */
+	public static function set_after( $id, $sha ) {
+		global $wpdb;
+		$sha = substr( (string) $sha, 0, 64 );
+		if ( (int) $id <= 0 || '' === $sha ) {
+			return false;
+		}
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- our table; a write is never cached.
+		$wpdb->update( self::table(), array( 'after_sha' => $sha ), array( 'id' => (int) $id ) );
+		$row = self::row( $id );
+		return $row && hash_equals( $sha, (string) $row['after_sha'] );
+	}
+
+	/**
+	 * Re-run the tool's capture after a successful change and store that
+	 * fingerprint. A missing tool file or an unavailable target just leaves
+	 * the row without a fingerprint, so the screen shows the manual hint.
+	 *
+	 * @param int    $id   Ledger id.
+	 * @param string $tool Tool.
+	 * @param array  $args Args.
+	 */
+	public static function record_after( $id, $tool, $args ) {
+		$capture = self::capture( $tool, $args );
+		if ( is_array( $capture ) && ! empty( $capture['state_sha'] ) ) {
+			self::set_after( $id, (string) $capture['state_sha'] );
+		}
+	}
+
+	/**
+	 * Remove the after-change fingerprint again when the handler reported
+	 * that nothing changed, so a no-op offers no one-click undo.
+	 *
+	 * @param int $id Ledger id.
+	 */
+	public static function clear_after( $id ) {
+		global $wpdb;
+		if ( (int) $id <= 0 ) {
+			return;
+		}
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- our table; a write is never cached.
+		$wpdb->update( self::table(), array( 'after_sha' => '' ), array( 'id' => (int) $id ) );
+	}
+
+	/**
+	 * Mark a row as undone by the owner so the list stops offering the
+	 * button.
+	 *
+	 * @param int $id Ledger id.
+	 * @return bool True when the row reads back as undone.
+	 */
+	public static function mark_undone( $id ) {
+		global $wpdb;
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- our table; a write is never cached.
+		$wpdb->update( self::table(), array( 'status' => 'undone' ), array( 'id' => (int) $id ) );
+		$row = self::row( $id );
+		return $row && 'undone' === (string) $row['status'];
 	}
 
 	/**
@@ -17527,11 +17919,19 @@ function bt_mcp_capture_widget( $args ) {
  */
 function bt_mcp_capture_theme_mods( $args ) {
 	$stylesheet = (string) get_option( 'stylesheet' );
-	$mods       = get_option( 'theme_mods_' . $stylesheet, array() );
+	$option     = 'theme_mods_' . $stylesheet;
+	$missing    = new stdClass();
+	if ( function_exists( 'wp_cache_delete' ) ) {
+		wp_cache_delete( $option, 'options' );
+	}
+	$raw     = get_option( $option, $missing );
+	$present = $raw !== $missing;
+	$mods    = is_array( $raw ) ? $raw : array();
 	return array(
 		'state' => array(
-			'stylesheet' => $stylesheet,
-			'theme_mods' => is_array( $mods ) ? $mods : array(),
+			'stylesheet'        => $stylesheet,
+			'theme_mods'        => $mods,
+			'theme_mods_exists' => $present,
 		),
 		'hint'  => array(
 			'tool' => 'wp_update_theme_mod',
@@ -17705,11 +18105,19 @@ function bt_mcp_capture_options( $args, $tool = '' ) {
 		}
 	}
 	$values = array();
+	$exists = array();
+	$missing = new stdClass();
 	foreach ( array_unique( $names ) as $name ) {
 		if ( 0 === strpos( $name, 'bt_mcp_' ) ) {
 			continue;
 		}
-		$values[ $name ] = get_option( $name, null );
+		if ( function_exists( 'wp_cache_delete' ) ) {
+			wp_cache_delete( $name, 'options' );
+		}
+		$raw             = get_option( $name, $missing );
+		$present         = $raw !== $missing;
+		$values[ $name ] = $present ? $raw : null;
+		$exists[ $name ] = $present;
 	}
 	$hint_args = 'wp_update_permalink_structure' === $tool
 		? array(
@@ -17720,7 +18128,7 @@ function bt_mcp_capture_options( $args, $tool = '' ) {
 		)
 		: array( 'settings' => $values );
 	return array(
-		'state' => array( 'options' => $values ),
+		'state' => array( 'options' => $values, 'exists' => $exists ),
 		'hint'  => array(
 			'tool' => '' === $tool ? 'wp_update_site_settings' : $tool,
 			'args' => $hint_args,
@@ -18125,6 +18533,51 @@ function bt_mcp_capture_litespeed_config( $args, $tool = '' ) {
 	);
 }
 
+/**
+ * WPCode snippet status read through WPCode's own get-snippet ability, for
+ * the one-click undo of wpcode/set-snippet-status. Null for every other
+ * ability: other plugins' code has no generic before-state.
+ *
+ * @param array $args Call arguments (ability, input).
+ * @return array|null
+ */
+function bt_mcp_capture_ability( $args ) {
+	$ability = isset( $args['ability'] ) && is_string( $args['ability'] ) ? $args['ability'] : '';
+	$input   = isset( $args['input'] ) && is_array( $args['input'] ) ? $args['input'] : array();
+	if ( 'wpcode/set-snippet-status' !== $ability || empty( $input['id'] ) || ! is_numeric( $input['id'] ) ) {
+		return null;
+	}
+	$id   = absint( $input['id'] );
+	$read = null;
+	if ( $id > 0 && function_exists( 'wp_get_ability' ) ) {
+		try {
+			$reader = wp_get_ability( 'wpcode/get-snippet' );
+			if ( $reader && method_exists( $reader, 'execute' ) ) {
+				$got = $reader->execute( array( 'id' => $id ) );
+				if ( is_array( $got ) ) {
+					$read = $got;
+				}
+			}
+		} catch ( Throwable $e ) {
+			$read = null;
+		}
+	}
+	if ( $id <= 0 || ! is_array( $read ) || ! array_key_exists( 'active', $read ) ) {
+		return null;
+	}
+	return array(
+		'state' => array(
+			'ability' => $ability,
+			'id'      => $id,
+			'active'  => (bool) $read['active'],
+			'snippet' => $read,
+		),
+		'hint'  => array(
+			'note' => 'Switch the snippet back under Code Snippets.',
+		),
+	);
+}
+
 
 /**
  * Morning approval queue (Smart Mode Build Spec section 6).
@@ -18191,6 +18644,7 @@ class BT_MCP_Queue {
 			reason varchar(255) NOT NULL DEFAULT '',
 			mode varchar(8) NOT NULL DEFAULT '',
 			scope varchar(8) NOT NULL DEFAULT 'full',
+			app_password_uuid varchar(64) NOT NULL DEFAULT '',
 			before_sha char(64) NOT NULL DEFAULT '',
 			created_at datetime NOT NULL,
 			expires_at datetime NOT NULL,
@@ -18235,6 +18689,32 @@ class BT_MCP_Queue {
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name is prefix plus a constant; the column name is a bound value.
 		$col = $wpdb->get_var( $wpdb->prepare( "SHOW COLUMNS FROM {$table} LIKE %s", 'type' ) );
 		return 'type' === $col;
+	}
+
+	/**
+	 * Whether the pending table has the Application Password column.
+	 *
+	 * @return bool
+	 */
+	public static function has_app_password_column() {
+		global $wpdb;
+		$table = self::table();
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name is prefix plus a constant; the column name is a bound value.
+		$col = $wpdb->get_var( $wpdb->prepare( "SHOW COLUMNS FROM {$table} LIKE %s", 'app_password_uuid' ) );
+		return 'app_password_uuid' === $col;
+	}
+
+	/**
+	 * Application Password UUID of the current request, or ''.
+	 *
+	 * @return string
+	 */
+	private static function current_app_password_uuid() {
+		if ( class_exists( 'BT_MCP_Accounts' ) && method_exists( 'BT_MCP_Accounts', 'current_uuid' ) ) {
+			return (string) BT_MCP_Accounts::current_uuid();
+		}
+		$uuid = function_exists( 'rest_get_authenticated_app_password' ) ? rest_get_authenticated_app_password() : null;
+		return is_string( $uuid ) ? strtolower( trim( $uuid ) ) : '';
 	}
 
 	/**
@@ -18452,28 +18932,50 @@ class BT_MCP_Queue {
 	/**
 	 * Pending rows (status pending or stale).
 	 *
-	 * @param int $limit Limit.
+	 * @param int $limit  Limit.
+	 * @param int $offset Offset.
 	 * @return array
 	 */
-	public static function pending( $limit = 100 ) {
+	public static function pending( $limit = 100, $offset = 0 ) {
 		global $wpdb;
 		self::sweep();
 		$table = self::table();
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $table is $wpdb->prefix plus a constant; values are bound by prepare(); queue state is read live, never cached.
-		$rows = $wpdb->get_results( $wpdb->prepare( "SELECT * FROM {$table} WHERE status IN ('pending','stale') ORDER BY id ASC LIMIT %d", max( 1, (int) $limit ) ), ARRAY_A );
+		$rows = $wpdb->get_results( $wpdb->prepare( "SELECT * FROM {$table} WHERE status IN ('pending','stale') ORDER BY id ASC LIMIT %d OFFSET %d", max( 1, (int) $limit ), max( 0, (int) $offset ) ), ARRAY_A );
 		return is_array( $rows ) ? $rows : array();
 	}
 
 	/**
-	 * Count of pending rows (badge, cap, digest).
+	 * Count of pending rows (badge, cap, digest). Expired rows are left
+	 * out even before the next sweep.
 	 *
 	 * @return int
 	 */
 	public static function pending_count() {
 		global $wpdb;
 		$table = self::table();
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $table is $wpdb->prefix plus a constant; fixed query, no input; the count is read live.
-		return (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$table} WHERE status IN ('pending','stale')" );
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $table is $wpdb->prefix plus a constant; the cut-off is bound; the count is read live.
+		return (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$table} WHERE status IN ('pending','stale') AND expires_at > %s", gmdate( 'Y-m-d H:i:s' ) ) );
+	}
+
+	/**
+	 * Waiting-call count for the current screen viewer: everyone for the
+	 * designated admin, only the viewer's own calls for any other account.
+	 *
+	 * @return int
+	 */
+	public static function pending_count_for_current_user() {
+		$uid = (int) get_current_user_id();
+		if ( $uid > 0 && class_exists( 'BT_MCP_Capabilities' ) && $uid === (int) BT_MCP_Capabilities::admin_user_id() ) {
+			return self::pending_count();
+		}
+		$n = 0;
+		foreach ( self::pending() as $row ) {
+			if ( (int) $row['user_id'] === $uid ) {
+				++$n;
+			}
+		}
+		return $n;
 	}
 
 	/**
@@ -18513,7 +19015,7 @@ class BT_MCP_Queue {
 		self::sweep();
 		$user    = (int) get_current_user_id();
 		$binding = self::binding( $tool, $args );
-		$dup     = self::find( "user_id = %d AND binding = %s AND status IN ('pending','stale')", array( $user, $binding ) );
+		$dup     = self::find( "user_id = %d AND binding = %s AND type = 'call' AND status IN ('pending','stale')", array( $user, $binding ) );
 		if ( $dup ) {
 			return $dup;
 		}
@@ -18540,6 +19042,7 @@ class BT_MCP_Queue {
 			'reason'          => substr( (string) $verdict['reason'], 0, 255 ),
 			'mode'            => (string) $mode,
 			'scope'           => $scope,
+			'app_password_uuid' => self::current_app_password_uuid(),
 			'before_sha'      => self::target_sha( $tool, $args ),
 			'created_at'      => gmdate( 'Y-m-d H:i:s' ),
 			'expires_at'      => gmdate( 'Y-m-d H:i:s', time() + self::expiry_hours() * HOUR_IN_SECONDS ),
@@ -18559,7 +19062,52 @@ class BT_MCP_Queue {
 		if ( ! $back || ! hash_equals( $binding, (string) $back['binding'] ) || $back['args_enc'] !== $enc ) {
 			return new WP_Error( 'bt_mcp_write_mismatch', 'The parked call did not read back as written. Nothing was changed.', array( 'status' => 500 ) );
 		}
+		$still = self::parked_row_allowed( $back );
+		if ( is_wp_error( $still ) ) {
+			self::decline_row( (int) $back['id'], $still );
+			return $still;
+		}
 		return $back;
+	}
+
+	/**
+	 * Whether a just-parked row still belongs to an allowed account and
+	 * password. A call already in flight when its account is removed must
+	 * not leave a waiting row behind.
+	 *
+	 * @param array $row Queue row.
+	 * @return true|WP_Error
+	 */
+	private static function parked_row_allowed( $row ) {
+		if ( ! class_exists( 'BT_MCP_Accounts' ) || ! method_exists( 'BT_MCP_Accounts', 'approval_error' ) || ! method_exists( 'BT_MCP_Accounts', 'stored' ) ) {
+			return true;
+		}
+		if ( null === BT_MCP_Accounts::stored() || '' === (string) $row['app_password_uuid'] ) {
+			return true;
+		}
+		$still = BT_MCP_Accounts::approval_error( $row );
+		return is_wp_error( $still ) ? $still : true;
+	}
+
+	/**
+	 * Decline one queue row that can no longer be approved.
+	 *
+	 * @param int      $id    Row id.
+	 * @param WP_Error $error Refusal.
+	 */
+	private static function decline_row( $id, $error ) {
+		$ok = self::update(
+			(int) $id,
+			array(
+				'status'     => 'rejected',
+				'args_enc'   => '',
+				'decided_at' => gmdate( 'Y-m-d H:i:s' ),
+				'result'     => substr( 'declined: ' . $error->get_error_code(), 0, 1000 ),
+			)
+		);
+		if ( ! $ok && class_exists( 'BT_MCP_Audit' ) ) {
+			BT_MCP_Audit::log( 'bt-mcp/admin-accounts', array(), 'error', 'waiting call not declined' );
+		}
 	}
 
 	/**
@@ -18597,6 +19145,7 @@ class BT_MCP_Queue {
 			'rule'            => substr( (string) $verdict['rule'], 0, 8 ),
 			'reason'          => substr( (string) $verdict['reason'], 0, 255 ),
 			'mode'            => (string) $mode,
+			'app_password_uuid' => self::current_app_password_uuid(),
 			'before_sha'      => '', // The undo ledger holds the before-state.
 			'created_at'      => $now,
 			'expires_at'      => gmdate( 'Y-m-d H:i:s', time() + self::RETENTION_DAYS * DAY_IN_SECONDS ),
@@ -18617,11 +19166,12 @@ class BT_MCP_Queue {
 	 * Store one held email message, encrypted, as a pending queue row of
 	 * type email with rule H4. Returns false when the row cannot be saved.
 	 *
-	 * @param array  $atts wp_mail() attributes.
-	 * @param string $tool Tool that was running.
+	 * @param array  $atts      wp_mail() attributes.
+	 * @param string $tool      Tool that was running.
+	 * @param array  $call_args Arguments of the call that tried to send.
 	 * @return bool
 	 */
-	public static function hold_email( $atts, $tool = '' ) {
+	public static function hold_email( $atts, $tool = '', $call_args = array() ) {
 		global $wpdb;
 		$atts    = is_array( $atts ) ? $atts : array();
 		$files   = isset( $atts['attachments'] ) ? $atts['attachments'] : array();
@@ -18639,6 +19189,9 @@ class BT_MCP_Queue {
 			'attachments' => $files,
 			'embeds'      => isset( $atts['embeds'] ) ? $atts['embeds'] : array(),
 		);
+		if ( self::pending_count() >= self::CAP_PENDING ) {
+			return false;
+		}
 		$enc = self::encrypt( $message );
 		if ( false === $enc ) {
 			return false;
@@ -18646,19 +19199,23 @@ class BT_MCP_Queue {
 		$approval_id = bin2hex( random_bytes( 8 ) );
 		$scope       = ( class_exists( 'BT_MCP_Presets' ) && method_exists( 'BT_MCP_Presets', 'request_scope' ) ) ? BT_MCP_Presets::request_scope() : 'full';
 		$scope       = in_array( $scope, array( 'full', 'content', 'read' ), true ) ? $scope : 'read';
+		// Keep the call's binding so the owner's one-time code can be
+		// redeemed by repeating that exact call.
+		$binding     = '' !== (string) $tool ? self::binding( (string) $tool, (array) $call_args ) : hash( 'sha256', 'email|' . $approval_id );
 		$row         = array(
 			'type'            => 'email',
 			'approval_id'     => $approval_id,
 			'token_hash'      => hash( 'sha256', bin2hex( random_bytes( 24 ) ) ),
 			'user_id'         => (int) get_current_user_id(),
 			'tool_name'       => substr( (string) $tool, 0, 120 ),
-			'binding'         => hash( 'sha256', 'email|' . $approval_id ),
+			'binding'         => $binding,
 			'args_enc'        => $enc,
 			'target'          => __( 'Held email', 'bt-mcp' ),
 			'rule'            => 'H4',
 			'reason'          => __( 'Outgoing email held for your approval.', 'bt-mcp' ),
 			'mode'            => (string) BT_MCP_Capabilities::mode(),
 			'scope'           => $scope,
+			'app_password_uuid' => self::current_app_password_uuid(),
 			'before_sha'      => '',
 			'created_at'      => gmdate( 'Y-m-d H:i:s' ),
 			'expires_at'      => gmdate( 'Y-m-d H:i:s', time() + self::expiry_hours() * HOUR_IN_SECONDS ),
@@ -18674,7 +19231,15 @@ class BT_MCP_Queue {
 			return false;
 		}
 		$back = self::get( $approval_id );
-		return $back && hash_equals( $enc, (string) $back['args_enc'] );
+		if ( ! $back || ! hash_equals( $enc, (string) $back['args_enc'] ) ) {
+			return false;
+		}
+		$still = self::parked_row_allowed( $back );
+		if ( is_wp_error( $still ) ) {
+			self::decline_row( (int) $back['id'], $still );
+			return false;
+		}
+		return true;
 	}
 
 	/**
@@ -18769,6 +19334,30 @@ class BT_MCP_Queue {
 	}
 
 	/**
+	 * Settle the held email row a one-time code was issued for after that
+	 * call sends its email. Only that row, the asking account and its
+	 * password are settled, so other held emails stay waiting.
+	 *
+	 * @param string $binding     Call binding.
+	 * @param string $approval_id Queue row the token was issued for.
+	 * @return int Rows settled.
+	 */
+	public static function settle_emails_for_binding( $binding, $approval_id = '' ) {
+		global $wpdb;
+		$binding     = (string) $binding;
+		$approval_id = (string) $approval_id;
+		if ( '' === $approval_id ) {
+			return 0;
+		}
+		$table = self::table();
+		$user  = (int) get_current_user_id();
+		$uuid  = self::current_app_password_uuid();
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- $table is prefix plus constant; values are bound by prepare(); a write is never cached.
+		$n = $wpdb->query( $wpdb->prepare( "UPDATE {$table} SET status = 'executed', args_enc = '', decided_by = %d, decided_at = %s, result = 'sent with a one-time code' WHERE type = 'email' AND approval_id = %s AND binding = %s AND user_id = %d AND app_password_uuid = %s AND status IN ('pending','stale')", $user, gmdate( 'Y-m-d H:i:s' ), $approval_id, $binding, $user, $uuid ) );
+		return (int) $n;
+	}
+
+	/**
 	 * Noted rows: calls noted with note(), newest first.
 	 *
 	 * @param int $limit Max rows.
@@ -18800,6 +19389,22 @@ class BT_MCP_Queue {
 		if ( ! $row || ( '' !== $rule && $row['rule'] !== $rule ) ) {
 			return null;
 		}
+		if ( class_exists( 'BT_MCP_Accounts' ) && method_exists( 'BT_MCP_Accounts', 'approval_error' ) ) {
+			$still = BT_MCP_Accounts::approval_error( $row );
+			if ( is_wp_error( $still ) ) {
+				self::update(
+					(int) $row['id'],
+					array(
+						'status'     => 'rejected',
+						'args_enc'   => '',
+						'decided_at' => gmdate( 'Y-m-d H:i:s' ),
+						'result'     => substr( 'declined: ' . $still->get_error_code(), 0, 1000 ),
+					)
+				);
+				BT_MCP_Audit::log( 'bt-mcp/queue-approve', array( 'id' => (string) $row['approval_id'], 'tool' => $row['tool_name'] ), 'denied', $still->get_error_code() );
+				return null;
+			}
+		}
 		$table = self::table();
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $table is $wpdb->prefix plus a constant; values are bound by prepare(); a write is never cached.
 		$n = $wpdb->query( $wpdb->prepare( "UPDATE {$table} SET status = 'executing' WHERE id = %d AND status = 'approved'", (int) $row['id'] ) );
@@ -18818,7 +19423,7 @@ class BT_MCP_Queue {
 	 * @return array|null
 	 */
 	private static function pending_row( $tool, $args ) {
-		return self::find( "user_id = %d AND binding = %s AND status IN ('pending','stale')", array( (int) get_current_user_id(), self::binding( $tool, $args ) ) );
+		return self::find( "user_id = %d AND binding = %s AND type = 'call' AND status IN ('pending','stale')", array( (int) get_current_user_id(), self::binding( $tool, $args ) ) );
 	}
 
 	/**
@@ -18835,7 +19440,7 @@ class BT_MCP_Queue {
 			return new WP_Error( $fresh->get_error_code(), $fresh->get_error_message() . ' Nothing was changed.', array( 'status' => 409 ) );
 		}
 		if ( ! in_array( (string) $row['before_sha'], $fresh, true ) ) {
-			return new WP_Error( 'bt_mcp_approval_stale', 'The target changed since the call was parked. The owner must confirm it again on the approvals screen; this token stays used.', array( 'status' => 409 ) );
+			return new WP_Error( 'bt_mcp_approval_stale', 'The target changed since the call was held. The owner must confirm it again on the Approvals tab; this code stays used.', array( 'status' => 409 ) );
 		}
 		return null;
 	}
@@ -18864,13 +19469,18 @@ class BT_MCP_Queue {
 	 * path: when the target changed since parking, the row goes stale and
 	 * a bt_mcp_approval_stale error is returned instead of executing.
 	 *
-	 * @param string $tool Tool.
-	 * @param array  $args Args.
-	 * @return true|WP_Error True (or null when no row), stale or not-pending error.
+	 * @param string $tool        Tool.
+	 * @param array  $args        Args.
+	 * @param string $approval_id Queue row the token was issued for ('' = any).
+	 * @return true|WP_Error
 	 */
-	public static function close_by_binding( $tool, $args ) {
+	public static function close_by_binding( $tool, $args, $approval_id = '' ) {
 		global $wpdb;
-		$row = self::pending_row( $tool, $args );
+		if ( '' !== (string) $approval_id ) {
+			$row = self::find( "user_id = %d AND approval_id = %s AND type = 'call' AND status IN ('pending','stale')", array( (int) get_current_user_id(), (string) $approval_id ) );
+		} else {
+			$row = self::pending_row( $tool, $args );
+		}
 		if ( ! $row ) {
 			return true;
 		}
@@ -18981,7 +19591,7 @@ class BT_MCP_Queue {
 	public static function can_decide() {
 		$admin = BT_MCP_Capabilities::admin_user_id();
 		if ( ! is_user_logged_in() || 0 === $admin || (int) get_current_user_id() !== $admin || ! current_user_can( 'manage_options' ) ) {
-			return new WP_Error( 'bt_mcp_admin_only', __( 'Only the designated admin user can approve or reject parked calls.', 'bt-mcp' ), array( 'status' => 403 ) );
+			return new WP_Error( 'bt_mcp_admin_only', __( 'Only the designated admin user can approve or decline waiting calls.', 'bt-mcp' ), array( 'status' => 403 ) );
 		}
 		return true;
 	}
@@ -19026,6 +19636,69 @@ class BT_MCP_Queue {
 	}
 
 	/**
+	 * Decline every waiting call for an account, optionally only those made
+	 * by one Application Password. Used when an account is removed or its
+	 * Application Password is deleted.
+	 *
+	 * @param int    $user_id User ID.
+	 * @param string $uuid    Application Password UUID, or '' for every call.
+	 * @param string $result  Short result note.
+	 * @return int|false Rows declined, or false when the database write failed.
+	 */
+	public static function decline_pending( $user_id, $uuid = '', $result = '' ) {
+		global $wpdb;
+		$table = self::table();
+		$sql   = "UPDATE {$table} SET status = 'rejected', args_enc = '', decided_at = %s, result = %s WHERE user_id = %d AND status IN ('pending','stale','approved','failed')";
+		$now   = gmdate( 'Y-m-d H:i:s' );
+		$note  = substr( (string) $result, 0, 1000 );
+		$user  = (int) $user_id;
+		if ( '' === (string) $uuid ) {
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- $table is prefix plus a constant; all values are bound by prepare(); a write is never cached.
+			$n = $wpdb->query( $wpdb->prepare( $sql, array( $now, $note, $user ) ) );
+			return false === $n ? false : (int) $n;
+		}
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- $table is prefix plus a constant; all values are bound by prepare(); a write is never cached.
+		$n = $wpdb->query( $wpdb->prepare( $sql . ' AND app_password_uuid = %s', array( $now, $note, $user, strtolower( trim( (string) $uuid ) ) ) ) );
+		if ( false === $n ) {
+			return false;
+		}
+		// A row with no recorded password (carried over from 1.0.2) cannot
+		// be attributed: a password delete declines it too.
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- $table is prefix plus a constant; all values are bound by prepare(); a write is never cached.
+		$m = $wpdb->query( $wpdb->prepare( $sql . " AND app_password_uuid = ''", array( $now, $note, $user ) ) );
+		return false === $m ? false : (int) $n + (int) $m;
+	}
+
+	/**
+	 * Refuse an approval when the asking account or its password is no longer
+	 * allowed. Declines the row so it cannot be approved later either.
+	 *
+	 * @param array $row Queue row.
+	 * @return true|WP_Error
+	 */
+	public static function account_approval_check( $row ) {
+		if ( ! class_exists( 'BT_MCP_Accounts' ) || ! method_exists( 'BT_MCP_Accounts', 'approval_error' ) ) {
+			return true;
+		}
+		$allowed = BT_MCP_Accounts::approval_error( $row );
+		if ( ! is_wp_error( $allowed ) ) {
+			return true;
+		}
+		self::update(
+			(int) $row['id'],
+			array(
+				'status'     => 'rejected',
+				'args_enc'   => '',
+				'decided_by' => (int) get_current_user_id(),
+				'decided_at' => gmdate( 'Y-m-d H:i:s' ),
+				'result'     => substr( 'declined: ' . $allowed->get_error_code(), 0, 1000 ),
+			)
+		);
+		BT_MCP_Audit::log( 'bt-mcp/queue-approve', array( 'id' => (string) $row['approval_id'], 'tool' => $row['tool_name'] ), 'denied', $allowed->get_error_code() );
+		return $allowed;
+	}
+
+	/**
 	 * Approve one row: stale check, then re-run the original call as the
 	 * original user with every gate.
 	 *
@@ -19043,12 +19716,16 @@ class BT_MCP_Queue {
 		$row = self::get( $approval_id );
 		if ( ! $row ) {
 			BT_MCP_Audit::log( 'bt-mcp/queue-approve', array( 'id' => (string) $approval_id ), 'error', 'bt_mcp_approval_not_found' );
-			return new WP_Error( 'bt_mcp_approval_not_found', 'No such parked call.', array( 'status' => 404 ) );
+			return new WP_Error( 'bt_mcp_approval_not_found', 'No such waiting call.', array( 'status' => 404 ) );
 		}
 		$retry = 'failed' === $row['status'] && (int) $row['attempts'] < 2 && '' !== (string) $row['args_enc'];
 		if ( ! in_array( $row['status'], array( 'pending', 'stale' ), true ) && ! $retry ) {
 			BT_MCP_Audit::log( 'bt-mcp/queue-approve', array( 'id' => (string) $approval_id ), 'error', 'bt_mcp_approval_not_pending:' . $row['status'] );
 			return new WP_Error( 'bt_mcp_approval_not_pending', 'That row is ' . $row['status'] . ' and cannot be approved.', array( 'status' => 409 ) );
+		}
+		$still_allowed = self::account_approval_check( $row );
+		if ( is_wp_error( $still_allowed ) ) {
+			return $still_allowed;
 		}
 		$args = self::decrypt( $row['args_enc'] );
 		if ( null === $args ) {
@@ -19061,7 +19738,7 @@ class BT_MCP_Queue {
 				)
 			);
 			BT_MCP_Audit::log( 'bt-mcp/queue-approve', array( 'id' => (string) $approval_id ), 'error', 'key_rotated' );
-			return new WP_Error( 'bt_mcp_key_rotated', 'The stored arguments can no longer be decrypted (the auth salt changed). The call has to be parked again.', array( 'status' => 409 ) );
+			return new WP_Error( 'bt_mcp_key_rotated', 'The stored arguments can no longer be decrypted (the auth salt changed). The call has to be sent again.', array( 'status' => 409 ) );
 		}
 		$fresh = self::row_target_shas( $row, $args );
 		if ( is_wp_error( $fresh ) ) {
@@ -19071,7 +19748,7 @@ class BT_MCP_Queue {
 		if ( ! in_array( (string) $row['before_sha'], $fresh, true ) && ! $confirm_stale ) {
 			self::update( (int) $row['id'], array( 'status' => 'stale' ) );
 			BT_MCP_Audit::log( 'bt-mcp/queue-approve', array( 'id' => (string) $approval_id ), 'denied', 'bt_mcp_approval_stale' );
-			return new WP_Error( 'bt_mcp_approval_stale', 'The target changed since the call was parked. Review the fresh before-state and confirm again to run it anyway.', array( 'status' => 409 ) );
+			return new WP_Error( 'bt_mcp_approval_stale', 'The target changed since the call was held. Review the fresh before-state and confirm again to run it anyway.', array( 'status' => 409 ) );
 		}
 		$approver = (int) get_current_user_id();
 		// Pending -> executing in one conditional UPDATE: the read above
@@ -19145,12 +19822,20 @@ class BT_MCP_Queue {
 			'rule'    => (string) $row['rule'],
 			'id'      => (int) $row['id'],
 		);
-		$before = BT_MCP_Audit::max_id();
+		$before = BT_MCP_Audit::max_id_for_user( (int) $row['user_id'] );
 		$scope  = isset( $row['scope'] ) && in_array( $row['scope'], array( 'full', 'content', 'read' ), true ) ? (string) $row['scope'] : 'full';
+		if ( class_exists( 'BT_MCP_Accounts' ) && method_exists( 'BT_MCP_Accounts', 'limit_for_user' ) ) {
+			$scope = BT_MCP_Presets::stricter_scope( $scope, BT_MCP_Accounts::limit_for_user( (int) $row['user_id'] ) );
+		}
 		if ( class_exists( 'BT_MCP_Presets' ) ) {
 			// The admin approval request has no Application Password, so
 			// restore the scope the parked call was made under.
 			BT_MCP_Presets::set_scope_override( $scope );
+		}
+		if ( class_exists( 'BT_MCP_Accounts' ) && method_exists( 'BT_MCP_Accounts', 'set_request_uuid' ) ) {
+			// Rows created during the replay (a held email) keep the
+			// password that asked, not the admin screen's blank one.
+			BT_MCP_Accounts::set_request_uuid( isset( $row['app_password_uuid'] ) ? (string) $row['app_password_uuid'] : '' );
 		}
 		try {
 			$result = BT_MCP_Registry::execute_tool(
@@ -19160,6 +19845,9 @@ class BT_MCP_Queue {
 				)
 			);
 		} finally {
+			if ( class_exists( 'BT_MCP_Accounts' ) && method_exists( 'BT_MCP_Accounts', 'set_request_uuid' ) ) {
+				BT_MCP_Accounts::set_request_uuid( null );
+			}
 			if ( class_exists( 'BT_MCP_Presets' ) ) {
 				BT_MCP_Presets::set_scope_override( null );
 			}
@@ -19168,7 +19856,7 @@ class BT_MCP_Queue {
 				wp_set_current_user( $approver );
 			}
 		}
-		$audit_id    = BT_MCP_Audit::max_id();
+		$audit_id    = BT_MCP_Audit::max_id_for_user( (int) $row['user_id'] );
 		$undo_id     = is_array( $result ) && isset( $result['undo_id'] ) ? (int) $result['undo_id'] : 0;
 		$held_emails = is_array( $result ) && ! empty( $result['held_emails'] ) ? (int) $result['held_emails'] : 0;
 		$final       = ! ( is_array( $result ) && isset( $result['approval_final'] ) && false === $result['approval_final'] );
@@ -19542,9 +20230,7 @@ class BT_MCP_Registry {
 			'wp_update_post_meta' => 'class-bt-mcp-handlers-posts-meta.php',
 			'wp_delete_post_meta' => 'class-bt-mcp-handlers-posts-meta.php',
 			'wp_get_post_blocks'  => 'class-bt-mcp-handlers-posts-blocks.php',
-		'wp_get_spectra_census' => 'class-bt-mcp-handlers-blocksy-spectra.php',
 			'wp_update_post_blocks' => 'class-bt-mcp-handlers-posts-blocks.php',
-		'wp_update_spectra_attrs' => 'class-bt-mcp-handlers-blocksy-spectra.php',
 			// Media (10). Split per plan §3: the upload/SSRF path is its own file,
 			// which require_once's the library file for the shared helpers.
 			'wp_upload_media'     => 'class-bt-mcp-handlers-media-upload.php',
@@ -19602,10 +20288,6 @@ class BT_MCP_Registry {
 			'wp_list_revisions'   => 'class-bt-mcp-handlers-revisions.php',
 			'wp_restore_revision' => 'class-bt-mcp-handlers-revisions.php',
 			'wp_get_revision'     => 'class-bt-mcp-handlers-revisions.php',
-			'wp_get_rankmath_globals' => 'class-bt-mcp-handlers-rankmath-globals.php',
-			'wp_update_rankmath_globals' => 'class-bt-mcp-handlers-rankmath-globals.php',
-			'wp_get_author_social' => 'class-bt-mcp-handlers-author-social.php',
-			'wp_update_author_social' => 'class-bt-mcp-handlers-author-social.php',
 			'wp_delete_revision'  => 'class-bt-mcp-handlers-revisions.php',
 			'wp_history_apply'    => 'class-bt-mcp-handlers-revisions-history.php',
 			'wp_history_diff'     => 'class-bt-mcp-handlers-revisions-history.php',
@@ -19636,9 +20318,7 @@ class BT_MCP_Registry {
 			// sub-domain so a dispatch loads one handler file plus the shared one.
 			// Theme mods (3).
 			'wp_get_theme_mods'   => 'class-bt-mcp-handlers-appearance.php',
-		'wp_get_blocksy_status'   => 'class-bt-mcp-handlers-blocksy-spectra.php',
 			'wp_update_theme_mod' => 'class-bt-mcp-handlers-appearance.php',
-		'wp_toggle_blocksy_extension' => 'class-bt-mcp-handlers-blocksy-spectra.php',
 			'wp_delete_theme_mod' => 'class-bt-mcp-handlers-appearance.php',
 			// Additional CSS (2, 1 dangerous).
 			'wp_get_custom_css'   => 'class-bt-mcp-handlers-appearance-css.php',
@@ -19655,8 +20335,6 @@ class BT_MCP_Registry {
 			'wp_update_template'  => 'class-bt-mcp-handlers-appearance-templates.php',
 			'wp_get_global_styles' => 'class-bt-mcp-handlers-appearance-templates.php',
 			'wp_update_global_styles' => 'class-bt-mcp-handlers-appearance-templates.php',
-			'wp_get_litespeed_config' => 'class-bt-mcp-handlers-litespeed-config.php',
-			'wp_update_litespeed_config' => 'class-bt-mcp-handlers-litespeed-config.php',
 			// Menus (5).
 			'wp_create_menu'      => 'class-bt-mcp-handlers-appearance-menus.php',
 			'wp_get_menu'         => 'class-bt-mcp-handlers-appearance-menus.php',
@@ -19721,12 +20399,7 @@ class BT_MCP_Registry {
 			'wp_get_snapshot'     => 'class-bt-mcp-handlers-snapshots.php',
 			'wp_create_snapshot'  => 'class-bt-mcp-handlers-snapshots-write.php',
 			'wp_restore_snapshot' => 'class-bt-mcp-handlers-snapshots-write.php',
-			// Code Snippets (no abilities registered, no core fallback): one file.
-			'wp_list_snippets'      => 'class-bt-mcp-handlers-snippets.php',
-			'wp_get_snippet'        => 'class-bt-mcp-handlers-snippets.php',
-			'wp_save_snippet'       => 'class-bt-mcp-handlers-snippets.php',
-			'wp_activate_snippet'   => 'class-bt-mcp-handlers-snippets.php',
-			'wp_deactivate_snippet' => 'class-bt-mcp-handlers-snippets.php',
+			// Code Snippets tools live in the snippets module (registered through bt_mcp_register_modules).
 			// Smart mode read tools (own rows only).
 			'wp_get_approval'       => 'class-bt-mcp-handlers-smart.php',
 			'wp_get_undo'           => 'class-bt-mcp-handlers-smart.php',
@@ -19735,6 +20408,10 @@ class BT_MCP_Registry {
 			'wp_get_ability'        => 'class-bt-mcp-handlers-abilities.php',
 			'wp_run_ability'        => 'class-bt-mcp-handlers-abilities.php',
 		);
+		if ( class_exists( 'BT_MCP_Modules' ) ) {
+			// Core handlers win: a module can add tools, never replace one.
+			$map = array_merge( BT_MCP_Modules::handler_map(), $map );
+		}
 		return $map;
 	}
 
@@ -20103,6 +20780,17 @@ public static function search_tools( $args ) {
 	}
 
 	/**
+	 * Queue row a one-time code was issued for, or '' when unknown.
+	 *
+	 * @param string $approval Token hash.
+	 * @return string
+	 */
+	private static function token_row_id( $approval ) {
+		$row = class_exists( 'BT_MCP_Capabilities' ) && method_exists( 'BT_MCP_Capabilities', 'approval_row' ) ? BT_MCP_Capabilities::approval_row( $approval ) : null;
+		return is_array( $row ) && ! empty( $row['approval_id'] ) ? (string) $row['approval_id'] : '';
+	}
+
+	/**
 	 * Hand back what a call reserved when it stops before finishing: the
 	 * owner-issued token (so the retry can use it) and a claimed open queue
 	 * row (back to approved, inside its original window).
@@ -20386,7 +21074,7 @@ public static function search_tools( $args ) {
 				$approval = $token_check;
 				if ( BT_MCP_Queue::available() ) {
 					$approved_rule = BT_MCP_Queue::pending_rule( $name, null !== $token_matched ? $token_matched : $handler_args );
-					$closed = BT_MCP_Queue::close_by_binding( $name, null !== $token_matched ? $token_matched : $handler_args );
+					$closed = BT_MCP_Queue::close_by_binding( $name, null !== $token_matched ? $token_matched : $handler_args, self::token_row_id( $approval ) );
 					if ( is_wp_error( $closed ) ) {
 						BT_MCP_Audit::log( $name, $tool_args, 'denied', $closed->get_error_code() );
 						return self::with_mode( $closed );
@@ -20413,7 +21101,7 @@ public static function search_tools( $args ) {
 			}
 			if ( BT_MCP_Queue::available() ) {
 				$approved_rule = BT_MCP_Queue::pending_rule( $name, null !== $token_matched ? $token_matched : $handler_args );
-				$closed = BT_MCP_Queue::close_by_binding( $name, null !== $token_matched ? $token_matched : $handler_args );
+				$closed = BT_MCP_Queue::close_by_binding( $name, null !== $token_matched ? $token_matched : $handler_args, self::token_row_id( $approval ) );
 				if ( is_wp_error( $closed ) ) {
 					// The target changed since parking: the token path gets
 					// the same stale-target confirmation as the screen path.
@@ -20537,7 +21225,7 @@ public static function search_tools( $args ) {
 							array(
 								'verdict' => 'park',
 								'rule'    => 'L1',
-								'reason'  => 'The before-state could not be saved (' . $stored->get_error_code() . '), so the call waits in YOLO too: there would be nothing to put back if it broke the site.',
+								'reason'  => 'The before-state could not be saved, so the call waits in YOLO too: there would be nothing to put back if it broke the site.',
 							),
 							$attempt_id
 						);
@@ -20562,7 +21250,7 @@ public static function search_tools( $args ) {
 						array(
 							'verdict' => 'park',
 							'rule'    => 'L1',
-							'reason'  => 'The before-state could not be captured (' . $capture->get_error_code() . '), so the call waits in YOLO too: there would be nothing to put back if it broke the site.',
+							'reason'  => 'The before-state could not be captured, so the call waits in YOLO too: there would be nothing to put back if it broke the site.',
 						),
 						$attempt_id
 					);
@@ -20574,7 +21262,7 @@ public static function search_tools( $args ) {
 							$smart_park = array(
 								'verdict' => 'park',
 								'rule'    => 'L1',
-								'reason'  => 'The before-state could not be captured (' . $capture->get_error_code() . '), so Smart waits rather than running without undo data.',
+								'reason'  => 'The before-state could not be captured, so Smart waits rather than running without undo data.',
 							);
 						}
 						if ( ! $human && '' === $yolo_backup ) {
@@ -20599,7 +21287,7 @@ public static function search_tools( $args ) {
 						array(
 							'verdict' => 'park',
 							'rule'    => 'L1',
-							'reason'  => 'The before-state could not be captured (' . $capture->get_error_code() . '), so the call waits rather than running without undo data.',
+							'reason'  => 'The before-state could not be captured, so the call waits rather than running without undo data.',
 						),
 						$attempt_id
 					);
@@ -20608,6 +21296,10 @@ public static function search_tools( $args ) {
 		}
 
 		$hold_started = false;
+		if ( class_exists( 'BT_MCP_Change_Guard' ) ) {
+			// The guarded change fingerprints the undo row itself, under its lock.
+			BT_MCP_Change_Guard::arm_after( $undo_id, $name, $handler_args );
+		}
 		if ( class_exists( 'BT_MCP_Mail_Hold' ) && ! BT_MCP_Risk::is_preview( $name, $handler_args ) ) {
 			BT_MCP_Mail_Hold::start( $name, $handler_args, self::mail_context( $name, $handler_args, $verdict, $exec, $open_row, $approval ) );
 			$hold_started = true;
@@ -20630,6 +21322,9 @@ public static function search_tools( $args ) {
 			self::$approved_call = false;
 		} catch ( Throwable $e ) {
 			self::$approved_call = false;
+			if ( class_exists( 'BT_MCP_Change_Guard' ) ) {
+				BT_MCP_Change_Guard::disarm_after();
+			}
 			if ( $hold_started ) {
 				BT_MCP_Mail_Hold::finish();
 			}
@@ -20677,11 +21372,36 @@ public static function search_tools( $args ) {
 			);
 		}
 		$not_final = is_array( $result ) && isset( $result['approval_final'] ) && false === $result['approval_final'];
+		$no_change = false;
+		if ( is_array( $result ) && array_key_exists( 'changed', $result ) ) {
+			$changed   = $result['changed'];
+			$no_change = false === $changed || 0 === $changed || array() === $changed;
+		}
 		// A consumed token stays consumed, even when the call failed or was
 		// a non-final step: single-use tokens are never re-armed, so the
 		// retry needs a fresh token from the owner.
 		if ( $undo_id > 0 ) {
 			BT_MCP_Undo::link( $undo_id, $result );
+			if ( is_wp_error( $result ) ) {
+				BT_MCP_Undo::clear_after( $undo_id );
+			} elseif ( ! BT_MCP_Risk::is_preview( $name, $handler_args ) ) {
+				if ( $no_change ) {
+					// A no-op offers no one-click undo, even if the lock guard stamped one.
+					BT_MCP_Undo::clear_after( $undo_id );
+				} elseif ( class_exists( 'BT_MCP_Change_Guard' ) ) {
+					// Unguarded tools record here; a guarded change already did, under its lock.
+					BT_MCP_Change_Guard::flush_after();
+				} else {
+					try {
+						BT_MCP_Undo::record_after( $undo_id, $name, $handler_args );
+					} catch ( Throwable $e ) {
+						// The fingerprint is only for the owner's one-click undo.
+					}
+				}
+			}
+		}
+		if ( class_exists( 'BT_MCP_Change_Guard' ) ) {
+			BT_MCP_Change_Guard::disarm_after();
 		}
 		if ( $open_row ) {
 			// The claimed row is consumed: final steps close it; a non-final
@@ -20699,13 +21419,21 @@ public static function search_tools( $args ) {
 			if ( is_array( $error_data ) && ! empty( $error_data['still_broken'] ) ) {
 				$still_tail = ' still_broken=1';
 			}
+			if ( is_array( $error_data ) && array_key_exists( 'rolled_back', $error_data ) && empty( $error_data['rolled_back'] ) ) {
+				$still_tail .= ' rolled_back=0';
+			}
 		}
-		$tail = ( $undo_id > 0 ? 'undo=' . $undo_id : $undo_note ) . ( '' !== $yolo_backup ? ' backup=' . $yolo_backup : '' ) . $health_tail . $still_tail;
+		$tail = ( $undo_id > 0 ? 'undo=' . $undo_id : $undo_note ) . ( '' !== $yolo_backup ? ' backup=' . $yolo_backup : '' ) . $health_tail . $still_tail . ( $no_change ? ' no_change=1' : '' );
 		if ( is_wp_error( $result ) ) {
 			self::close( $attempt_id, $name, $tool_args, 'error', trim( $result->get_error_code() . ' ' . $tail ) );
 			return self::with_mode( $result );
 		}
 		self::close( $attempt_id, $name, $tool_args, 'ok', $tail );
+		if ( '' !== $approval && class_exists( 'BT_MCP_Queue' ) ) {
+			// A token issued for a held email lets the repeated call send it
+			// and closes only the row the token was issued for.
+			BT_MCP_Queue::settle_emails_for_binding( BT_MCP_Queue::binding( $name, $handler_args ), self::token_row_id( $approval ) );
+		}
 		if ( $yolo_risky ) {
 			$audit_ref = $attempt_id > 0 ? $attempt_id : 0;
 			$noted_id  = BT_MCP_Queue::available() ? BT_MCP_Queue::note( $name, $handler_args, $smart_park, $mode, $audit_ref, $undo_id ) : false;

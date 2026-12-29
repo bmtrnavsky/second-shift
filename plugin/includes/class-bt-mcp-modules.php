@@ -29,6 +29,14 @@ class BT_MCP_Modules {
 	/** @var bool */
 	private static $booted = false;
 
+	/** @var array Module ids shipped here; an add-on cannot take one. */
+	private static $builtin_ids = array(
+		'blocksy-spectra' => true,
+		'rankmath'        => true,
+		'litespeed'       => true,
+		'code-snippets'   => true,
+	);
+
 	/**
 	 * Fire the registration action so built-in and add-on modules claim tools.
 	 */
@@ -50,32 +58,38 @@ class BT_MCP_Modules {
 	 * Claim the tool handlers of the plugin-specific modules shipped here.
 	 */
 	public static function register_builtin() {
-		self::register(
+		self::claim(
 			'blocksy-spectra',
 			array(
 				'wp_get_blocksy_status'       => 'class-bt-mcp-handlers-blocksy-spectra.php',
 				'wp_toggle_blocksy_extension' => 'class-bt-mcp-handlers-blocksy-spectra.php',
 				'wp_get_spectra_census'       => 'class-bt-mcp-handlers-blocksy-spectra.php',
 				'wp_update_spectra_attrs'     => 'class-bt-mcp-handlers-blocksy-spectra.php',
-			)
+			),
+			'',
+			true
 		);
-		self::register(
+		self::claim(
 			'rankmath',
 			array(
 				'wp_get_rankmath_globals'    => 'class-bt-mcp-handlers-rankmath-globals.php',
 				'wp_update_rankmath_globals' => 'class-bt-mcp-handlers-rankmath-globals.php',
 				'wp_get_author_social'       => 'class-bt-mcp-handlers-author-social.php',
 				'wp_update_author_social'    => 'class-bt-mcp-handlers-author-social.php',
-			)
+			),
+			'',
+			true
 		);
-		self::register(
+		self::claim(
 			'litespeed',
 			array(
 				'wp_get_litespeed_config'    => 'class-bt-mcp-handlers-litespeed-config.php',
 				'wp_update_litespeed_config' => 'class-bt-mcp-handlers-litespeed-config.php',
-			)
+			),
+			'',
+			true
 		);
-		self::register(
+		self::claim(
 			'code-snippets',
 			array(
 				'wp_list_snippets'      => 'class-bt-mcp-handlers-snippets.php',
@@ -83,25 +97,44 @@ class BT_MCP_Modules {
 				'wp_save_snippet'       => 'class-bt-mcp-handlers-snippets.php',
 				'wp_activate_snippet'   => 'class-bt-mcp-handlers-snippets.php',
 				'wp_deactivate_snippet' => 'class-bt-mcp-handlers-snippets.php',
-			)
+			),
+			'',
+			true
 		);
 	}
 
 	/**
 	 * Register one module and the tools it handles.
 	 *
-	 * The first module to claim a tool keeps it, so two modules cannot
-	 * silently overwrite each other's handler.
+	 * Shipped module ids and handlers are reserved. Among add-on modules,
+	 * the first to claim a tool keeps it.
 	 *
 	 * @param string $id       Module id.
 	 * @param array  $handlers Tool name => file name inside the module folder.
 	 * @param string $dir      Optional absolute module folder; defaults to
 	 *                         includes/modules/.
-	 * @return bool False when the id is empty or already registered.
+	 * @return bool False when the id is empty, reserved, or already registered.
 	 */
 	public static function register( $id, $handlers, $dir = '' ) {
+		return self::claim( $id, $handlers, $dir, false );
+	}
+
+	/**
+	 * Claim a module's handlers. A shipped module overwrites any earlier
+	 * claim on its tools, so an add-on cannot displace it.
+	 *
+	 * @param string $id      Module id.
+	 * @param array  $handlers Tool name => file name.
+	 * @param string $dir     Optional absolute module folder.
+	 * @param bool   $builtin True for a module shipped with the plugin.
+	 * @return bool
+	 */
+	private static function claim( $id, $handlers, $dir, $builtin ) {
 		$id = function_exists( 'sanitize_key' ) ? sanitize_key( (string) $id ) : preg_replace( '/[^a-z0-9_\-]/', '', strtolower( (string) $id ) );
-		if ( '' === $id || isset( self::$registered[ $id ] ) ) {
+		if ( '' === $id ) {
+			return false;
+		}
+		if ( ! $builtin && ( isset( self::$builtin_ids[ $id ] ) || isset( self::$registered[ $id ] ) ) ) {
 			return false;
 		}
 		$base = '' === $dir ? BT_MCP_DIR . 'includes/modules/' : trailingslashit( $dir );
@@ -109,7 +142,7 @@ class BT_MCP_Modules {
 			if ( ! is_string( $tool ) || ! is_string( $file ) || '' === $tool || '' === $file ) {
 				continue;
 			}
-			if ( isset( self::$names[ $tool ] ) ) {
+			if ( ! $builtin && isset( self::$names[ $tool ] ) ) {
 				continue;
 			}
 			self::$names[ $tool ] = $file;

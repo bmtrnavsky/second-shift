@@ -157,6 +157,11 @@ function test_lifecycle() {
 	foreach ( BT_MCP_Server::DENY_CODES as $code ) {
 		$GLOBALS['transients'][ BT_MCP_Server::deny_rate_key( $code ) ] = 2;
 	}
+	$GLOBALS['transients']['bt_mcp_issued_token_999'] = array( 'approval_id' => 1 );
+	$GLOBALS['transients']['bt_mcp_issued_token_1000'] = array( 'approval_id' => 2 );
+	BT_MCP_Lifecycle::clear_user_transients( 999 );
+	ok( ! isset( $GLOBALS['transients']['bt_mcp_issued_token_999'] ), 'deleted_user hook clears that account\'s per-user transients' );
+	ok( isset( $GLOBALS['transients']['bt_mcp_issued_token_1000'] ), 'deleted_user hook leaves other accounts\' transients alone' );
 	$GLOBALS['cron']['bt_mcp_prune_audit_twice_daily'] = time();
 
 	BT_MCP_Lifecycle::uninstall();

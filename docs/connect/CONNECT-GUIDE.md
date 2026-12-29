@@ -62,9 +62,10 @@ Settings > **Second Shift MCP** > **Advanced**:
   the part after the last `|` in the row's identifier.
 
 Save. The **Connection check** on Overview should show that the MCP Adapter is
-active, that the connection address is registered, that a WordPress account can
-connect, and that WordPress has the Abilities API. It cannot confirm that your
-host passes the Authorization header until you connect once.
+active, that the connection address is registered, that at least one account is
+allowed to connect, and that WordPress has the Abilities API. It cannot confirm
+that your host passes the Authorization header, or that an allowed account has
+an Application Password, until you connect once.
 
 ## 5. Client configurations
 
@@ -152,16 +153,19 @@ curl -sS -X POST https://YOUR-SITE/wp-json/bt-mcp/mcp \
 
 Expected: a JSON-RPC result listing exactly three tools.
 
-A `401` means the header or password is wrong. A `403` with a JSON error code
-means the credential authenticated but the pin refused it — read the code:
+A `401` means WordPress did not authenticate an Application Password for this
+request: the header or password is wrong, or the request used a cookie or OAuth
+session instead of Basic auth. The error code says which. A `403` with a JSON
+error code means the request authenticated, but an allowed-account or
+credential rule refused it — read the code:
 
 | Error code | Meaning | Fix |
 |---|---|---|
 | `bt_mcp_not_logged_in` | WordPress did not sign a user in: the Authorization header did not reach PHP, or the username/password was rejected | Check the header and password first; if both are right your host strips the header; see HOST-BATTERY.md check H4 |
 | `bt_mcp_app_password_required` | Cookie/OAuth session, not an Application Password | Use Basic auth with an Application Password |
-| `bt_mcp_no_connecting_user` | No pin set | Settings > Second Shift MCP |
-| `bt_mcp_wrong_user` | Password belongs to another user | Use the pinned user's password |
-| `bt_mcp_wrong_credential` | UUID pin does not match | Copy the UUID, or clear the UUID pin |
+| `bt_mcp_no_connecting_user` | No account is allowed to connect | Add one under Settings > Second Shift MCP > Advanced |
+| `bt_mcp_wrong_user` | This WordPress account is not on the allowed list | Use an allowed account's Application Password, or add the account under Advanced |
+| `bt_mcp_wrong_credential` | The account is limited to one specific Application Password | Use that password, or clear the credential limit under Advanced |
 | `bt_mcp_scope_denied` | The credential is scoped below this tool | Use the credential whose scope covers it; see SCOPED-CREDENTIALS.md |
 
 ## 7. After it connects
