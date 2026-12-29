@@ -190,6 +190,9 @@ function c4b_site_handler( $url, $args = array() ) {
 		if ( false !== strpos( $src, 'BREAKS_FRONT' ) && '/' === $path ) {
 			return array( 'response' => array( 'code' => 500 ), 'body' => 'boom' );
 		}
+		if ( false !== strpos( $src, 'HANGS_FRONT' ) && '/' === $path ) {
+			return new WP_Error( 'http_request_failed', 'cURL error 28: timed out' );
+		}
 		if ( false !== strpos( $src, 'BREAKS_SITE' ) ) {
 			return array( 'response' => array( 'code' => 500 ), 'body' => 'boom' );
 		}
@@ -262,6 +265,13 @@ function test_plugin_activate_guard() {
 	c4b_noerr( $r, 'good plugin activation succeeds' );
 	c4b_eq( $r['health'], 'ok', 'good plugin reports healthy' );
 	c4b_ok( is_plugin_active( 'hello-dolly/hello.php' ), 'good plugin stays on' );
+
+	// Home page hangs after the change: retried, then undone.
+	c4b_reset();
+	c4b_write_plugin( 'hello-dolly/hello.php', "<?php\n/* Plugin Name: Hello Dolly */\n// HANGS_FRONT\n" );
+	$r = bt_mcp_handle_wp_activate_plugin( array( 'plugin' => 'hello-dolly/hello.php' ) );
+	c4b_code( $r, 'bt_mcp_change_reverted', 'a home page that hangs after the change is undone' );
+	c4b_ok( ! is_plugin_active( 'hello-dolly/hello.php' ), 'hanging plugin is switched off' );
 
 	// Moving Second Shift first must not drop a successful activation.
 	c4b_reset();
