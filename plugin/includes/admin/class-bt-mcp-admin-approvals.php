@@ -163,6 +163,20 @@ class BT_MCP_Admin_Approvals {
 	}
 
 	/**
+	 * Plain failure line for an approved call that was replayed and failed.
+	 *
+	 * @param mixed $result Decide result.
+	 * @return string Empty unless the replay failed with a saved explanation.
+	 */
+	public static function failure_message( $result ) {
+		if ( ! is_array( $result ) || ! isset( $result['status'] ) || 'failed' !== $result['status'] || empty( $result['result'] ) ) {
+			return '';
+		}
+		$why = trim( (string) preg_replace( '/^[a-z0-9_]+:\s*/', '', (string) $result['result'] ) );
+		return __( 'The approved call failed: ', 'bt-mcp' ) . ( '' !== $why ? $why : (string) $result['result'] );
+	}
+
+	/**
 	 * Issue a one-time approval_token for a pending row, for the owner to
 	 * hand to the agent (Safe mode's interactive path). Designated admin
 	 * only; bound to the parking user, tool and stored args; 60 minutes,
@@ -186,6 +200,18 @@ class BT_MCP_Admin_Approvals {
 		$args = BT_MCP_Queue::decrypt( $row['args_enc'] );
 		if ( null === $args ) {
 			return new WP_Error( 'bt_mcp_key_rotated', 'The stored arguments can no longer be decrypted. Reject this row.', array( 'status' => 409 ) );
+		}
+		if ( isset( $row['type'] ) && 'email' === $row['type'] ) {
+			// A held email has no target state: its code is bound to the call
+			// that tried to send it, so repeating that call sends the email.
+			$binding = (string) $row['binding'];
+			if ( '' === $binding || hash_equals( hash( 'sha256', 'email|' . (string) $row['approval_id'] ), $binding ) || ! preg_match( '/^[0-9a-f]{64}$/', $binding ) ) {
+				BT_MCP_Audit::log( 'bt-mcp/queue-token', array( 'id' => (string) $approval_id, 'tool' => $row['tool_name'] ), 'denied', 'bt_mcp_token_unavailable' );
+				return new WP_Error( 'bt_mcp_token_unavailable', 'This held email has no one-time code; send it from this screen.', array( 'status' => 409 ) );
+			}
+			$issued = BT_MCP_Capabilities::issue_approval( (int) $row['user_id'], (string) $row['tool_name'], $args, $binding );
+			BT_MCP_Audit::log( 'bt-mcp/queue-token', array( 'id' => (string) $approval_id, 'tool' => $row['tool_name'] ), is_wp_error( $issued ) ? 'error' : 'ok', 'approval=' . $row['approval_id'] . ' rule=' . $row['rule'] );
+			return $issued;
 		}
 		// The token path must not skip the stale-target confirmation the
 		// screen path requires: no token for a row whose target moved.
@@ -216,6 +242,11 @@ class BT_MCP_Admin_Approvals {
 		// phpcs:enable WordPress.Security.NonceVerification.Missing
 		$result = self::decide( $decision, $id, $confirm );
 		$msg    = is_wp_error( $result ) ? $result->get_error_code() : ( is_array( $result ) && isset( $result['status'] ) ? (string) $result['status'] : 'done' );
+		$failed = self::failure_message( $result );
+		if ( '' !== $failed ) {
+			// A replayed call that failed carries its plain reason: show it, not just "failed".
+			set_transient( 'bt_mcp_decision_error_' . (int) get_current_user_id(), $failed, 5 * MINUTE_IN_SECONDS );
+		}
 		if ( is_wp_error( $result ) ) {
 			// Carry the plain explanation across the redirect so the screen can show it.
 			set_transient( 'bt_mcp_decision_error_' . (int) get_current_user_id(), $result->get_error_message(), 5 * MINUTE_IN_SECONDS );

@@ -178,6 +178,7 @@ function c2_register_abilities() {
 					'id'        => $id,
 					'code'      => (string) $snippets[ $id ]['code'],
 					'code_type' => (string) $snippets[ $id ]['code_type'],
+					'active'    => ! empty( $snippets[ $id ]['active'] ),
 				);
 			},
 			'permission_callback' => function () {

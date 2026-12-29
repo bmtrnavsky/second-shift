@@ -46,6 +46,7 @@ class BT_MCP_Activity {
 			'wp_delete_theme_mod',
 			'wp_update_permalink_structure',
 			'wp_update_site_settings',
+			'wp_run_ability',
 		);
 	}
 
@@ -118,12 +119,12 @@ class BT_MCP_Activity {
 		$detail  = (string) $row['detail'];
 		$snippet = false !== strpos( $detail, 'bt_mcp_snippet_health_failed' );
 		$flipped = false !== strpos( $detail, 'still_broken=1' ) || false !== strpos( $detail, 'rolled_back=0' );
-		$rolled  = 'error' === (string) $row['result'] && (
+		$rolled  = 'error' === (string) $row['result'] && ! $flipped && (
 			false !== strpos( $detail, 'bt_mcp_change_reverted' )
 			|| false !== strpos( $detail, 'bt_mcp_update_rolled_back' )
-			|| ( $snippet && ! $flipped )
+			|| $snippet
 		);
-		$failed = 'error' === (string) $row['result'] && ! $rolled && ( $snippet || false !== strpos( $detail, 'still_broken=1' ) );
+		$failed = 'error' === (string) $row['result'] && ! $rolled && ( $snippet || $flipped );
 		if ( 'ok' !== (string) $row['result'] && ! $rolled && ! $failed ) {
 			return null;
 		}
@@ -218,6 +219,23 @@ class BT_MCP_Activity {
 		}
 		if ( in_array( $tool, array( 'wp_activate_plugin', 'wp_deactivate_plugin' ), true ) ) {
 			return __( 'Turn it on or off under Plugins.', 'bt-mcp' );
+		}
+		if ( 'wp_update_permalink_structure' === $tool ) {
+			return __( 'Put the permalink settings back under Settings → Permalinks.', 'bt-mcp' );
+		}
+		if ( 'wp_update_site_settings' === $tool ) {
+			$names = array();
+			if ( isset( $hint['args'] ) && is_array( $hint['args'] ) ) {
+				if ( isset( $hint['args']['settings'] ) && is_array( $hint['args']['settings'] ) ) {
+					$names = array_map( 'strval', array_keys( $hint['args']['settings'] ) );
+				} elseif ( isset( $hint['args']['structure'] ) ) {
+					$names = array( 'permalink structure', 'category base', 'tag base' );
+				}
+			}
+			if ( $names ) {
+				return sprintf( __( 'Put these back on the Settings screen: %s.', 'bt-mcp' ), implode( ', ', $names ) );
+			}
+			return __( 'Put the saved settings back on the Settings screen.', 'bt-mcp' );
 		}
 		return __( 'Undo by hand', 'bt-mcp' );
 	}
@@ -331,6 +349,11 @@ class BT_MCP_Activity {
 			case 'wp_update_site_settings':
 				$names = isset( $state['options'] ) && is_array( $state['options'] ) ? array_keys( $state['options'] ) : array();
 				return $names ? array( 'settings' => array_fill_keys( $names, null ) ) : array();
+			case 'wp_run_ability':
+				return isset( $state['ability'], $state['id'] ) ? array(
+					'ability' => (string) $state['ability'],
+					'input'   => array( 'id' => (int) $state['id'] ),
+				) : null;
 			default:
 				return in_array( $tool, array( 'wp_update_global_styles', 'wp_update_custom_css', 'wp_update_theme_mod', 'wp_delete_theme_mod', 'wp_update_permalink_structure' ), true ) ? array() : null;
 		}
@@ -364,15 +387,27 @@ class BT_MCP_Activity {
 				return isset( $state['stylesheet'], $state['css'] ) ? array( 'action' => 'custom_css_restore', 'stylesheet' => (string) $state['stylesheet'], 'css' => (string) $state['css'] ) : null;
 			case 'wp_update_theme_mod':
 			case 'wp_delete_theme_mod':
-				return isset( $state['stylesheet'], $state['theme_mods'] ) ? array(
+				if ( ! isset( $state['stylesheet'], $state['theme_mods'] ) ) {
+					return null;
+				}
+				$exists = array_key_exists( 'theme_mods_exists', $state ) ? ! empty( $state['theme_mods_exists'] ) : true;
+				return array(
 					'action'  => 'options_restore',
 					'options' => array(
-						array( 'name' => 'theme_mods_' . (string) $state['stylesheet'], 'value' => $state['theme_mods'], 'exists' => true ),
+						array( 'name' => 'theme_mods_' . (string) $state['stylesheet'], 'value' => $state['theme_mods'], 'exists' => $exists ),
 					),
-				) : null;
+				);
 			case 'wp_update_permalink_structure':
 			case 'wp_update_site_settings':
 				return self::options_recipe( $state, 'wp_update_permalink_structure' === $tool );
+			case 'wp_run_ability':
+				if ( isset( $state['ability'], $state['id'] ) && 'wpcode/set-snippet-status' === (string) $state['ability'] && (int) $state['id'] > 0 && isset( $state['active'] ) && is_bool( $state['active'] ) ) {
+					return array(
+						'action' => $state['active'] ? 'wpcode_on' : 'wpcode_off',
+						'id'     => (int) $state['id'],
+					);
+				}
+				return null;
 			default:
 				return null;
 		}
@@ -439,6 +474,13 @@ class BT_MCP_Activity {
 		$state = json_decode( (string) $row['state'], true );
 		if ( ! is_array( $state ) || self::has_redacted( $state ) ) {
 			return self::manual_error();
+		}
+		if ( in_array( $tool, array( 'wp_activate_plugin', 'wp_deactivate_plugin' ), true ) ) {
+			$plugin = isset( $state['plugin'] ) ? (string) $state['plugin'] : '';
+			if ( '' === $plugin || ! current_user_can( 'activate_plugin', $plugin ) ) {
+				BT_MCP_Audit::log( 'bt-mcp/admin-undo', array( 'undo' => (int) $undo_id ), 'denied', 'bt_mcp_forbidden' );
+				return new WP_Error( 'bt_mcp_forbidden', __( 'Undoing this change needs a higher permission.', 'bt-mcp' ) );
+			}
 		}
 		if ( 'wp_update_custom_css' === $tool && ! current_user_can( 'edit_css' ) ) {
 			BT_MCP_Audit::log( 'bt-mcp/admin-undo', array( 'undo' => (int) $undo_id ), 'denied', 'bt_mcp_forbidden' );

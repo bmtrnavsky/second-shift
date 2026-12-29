@@ -243,6 +243,10 @@ class BT_MCP_Undo {
 	public static function capture( $tool, $args ) {
 		$catalog = bt_mcp_get_tool_catalog();
 		$fn      = isset( $catalog[ $tool ]['capture'] ) ? (string) $catalog[ $tool ]['capture'] : '';
+		if ( '' === $fn && 'wp_run_ability' === $tool && isset( $args['ability'] ) && 0 === strpos( (string) $args['ability'], 'wpcode/' ) ) {
+			// Only a WPCode snippet's status can be put back; other abilities keep no generic capture.
+			$fn = 'bt_mcp_capture_ability';
+		}
 		$loaded  = self::load_tool_file( $tool );
 		if ( is_wp_error( $loaded ) ) {
 			return $loaded;
@@ -252,6 +256,10 @@ class BT_MCP_Undo {
 		}
 		if ( ! function_exists( $fn ) ) {
 			return new WP_Error( 'bt_mcp_capture_missing', 'Capture function ' . $fn . ' is missing.' );
+		}
+		if ( function_exists( 'wp_cache_delete' ) ) {
+			// Read the item fresh: another request may have changed it since the cache filled.
+			wp_cache_delete( 'alloptions', 'options' );
 		}
 		try {
 			$out = call_user_func( $fn, (array) $args, $tool );
@@ -403,6 +411,21 @@ class BT_MCP_Undo {
 		if ( is_array( $capture ) && ! empty( $capture['state_sha'] ) ) {
 			self::set_after( $id, (string) $capture['state_sha'] );
 		}
+	}
+
+	/**
+	 * Remove the after-change fingerprint again when the handler reported
+	 * that nothing changed, so a no-op offers no one-click undo.
+	 *
+	 * @param int $id Ledger id.
+	 */
+	public static function clear_after( $id ) {
+		global $wpdb;
+		if ( (int) $id <= 0 ) {
+			return;
+		}
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- our table; a write is never cached.
+		$wpdb->update( self::table(), array( 'after_sha' => '' ), array( 'id' => (int) $id ) );
 	}
 
 	/**
@@ -1035,11 +1058,19 @@ function bt_mcp_capture_widget( $args ) {
  */
 function bt_mcp_capture_theme_mods( $args ) {
 	$stylesheet = (string) get_option( 'stylesheet' );
-	$mods       = get_option( 'theme_mods_' . $stylesheet, array() );
+	$option     = 'theme_mods_' . $stylesheet;
+	$missing    = new stdClass();
+	if ( function_exists( 'wp_cache_delete' ) ) {
+		wp_cache_delete( $option, 'options' );
+	}
+	$raw     = get_option( $option, $missing );
+	$present = $raw !== $missing;
+	$mods    = is_array( $raw ) ? $raw : array();
 	return array(
 		'state' => array(
-			'stylesheet' => $stylesheet,
-			'theme_mods' => is_array( $mods ) ? $mods : array(),
+			'stylesheet'        => $stylesheet,
+			'theme_mods'        => $mods,
+			'theme_mods_exists' => $present,
 		),
 		'hint'  => array(
 			'tool' => 'wp_update_theme_mod',
@@ -1218,6 +1249,9 @@ function bt_mcp_capture_options( $args, $tool = '' ) {
 	foreach ( array_unique( $names ) as $name ) {
 		if ( 0 === strpos( $name, 'bt_mcp_' ) ) {
 			continue;
+		}
+		if ( function_exists( 'wp_cache_delete' ) ) {
+			wp_cache_delete( $name, 'options' );
 		}
 		$raw             = get_option( $name, $missing );
 		$present         = $raw !== $missing;
@@ -1634,6 +1668,51 @@ function bt_mcp_capture_litespeed_config( $args, $tool = '' ) {
 			'tool' => '' === $tool ? 'wp_update_litespeed_config' : $tool,
 			'args' => array( 'values' => $previous, 'dry_run' => false ),
 			'note' => 'Send the listed ids back with dry_run false to restore them; LiteSpeed re-purges on the reverse write.',
+		),
+	);
+}
+
+/**
+ * WPCode snippet status read through WPCode's own get-snippet ability, for
+ * the one-click undo of wpcode/set-snippet-status. Null for every other
+ * ability: other plugins' code has no generic before-state.
+ *
+ * @param array $args Call arguments (ability, input).
+ * @return array|null
+ */
+function bt_mcp_capture_ability( $args ) {
+	$ability = isset( $args['ability'] ) && is_string( $args['ability'] ) ? $args['ability'] : '';
+	$input   = isset( $args['input'] ) && is_array( $args['input'] ) ? $args['input'] : array();
+	if ( 'wpcode/set-snippet-status' !== $ability || empty( $input['id'] ) || ! is_numeric( $input['id'] ) ) {
+		return null;
+	}
+	$id   = absint( $input['id'] );
+	$read = null;
+	if ( $id > 0 && function_exists( 'wp_get_ability' ) ) {
+		try {
+			$reader = wp_get_ability( 'wpcode/get-snippet' );
+			if ( $reader && method_exists( $reader, 'execute' ) ) {
+				$got = $reader->execute( array( 'id' => $id ) );
+				if ( is_array( $got ) ) {
+					$read = $got;
+				}
+			}
+		} catch ( Throwable $e ) {
+			$read = null;
+		}
+	}
+	if ( $id <= 0 || ! is_array( $read ) || ! array_key_exists( 'active', $read ) ) {
+		return null;
+	}
+	return array(
+		'state' => array(
+			'ability' => $ability,
+			'id'      => $id,
+			'active'  => (bool) $read['active'],
+			'snippet' => $read,
+		),
+		'hint'  => array(
+			'note' => 'Switch the snippet back under Code Snippets.',
 		),
 	);
 }

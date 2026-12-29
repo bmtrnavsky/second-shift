@@ -230,13 +230,21 @@ class BT_MCP_Admin_Screen {
 		$cached = get_transient( 'bt_mcp_screen_health' );
 		if ( ! is_array( $cached ) ) {
 			$snap   = BT_MCP_Site_Check::snapshot( BT_MCP_Site_Check::targets() );
+			$state  = isset( $snap['state'] ) ? (string) $snap['state'] : ( BT_MCP_Site_Check::is_broken( $snap ) ? 'failed' : 'ok' );
 			$cached = array(
-				'site' => BT_MCP_Site_Check::is_broken( $snap ) ? 'broken' : 'ok',
+				'site' => 'failed' === $state ? 'broken' : ( 'unknown' === $state ? 'unknown' : 'ok' ),
 				'at'   => time(),
 			);
 			set_transient( 'bt_mcp_screen_health', $cached, 5 * MINUTE_IN_SECONDS );
 		}
-		return 'broken' === $cached['site'] ? __( 'Site needs a look', 'bt-mcp' ) : __( 'Site is healthy', 'bt-mcp' );
+		$site = isset( $cached['site'] ) ? (string) $cached['site'] : 'ok';
+		if ( 'broken' === $site ) {
+			return __( 'Site needs a look', 'bt-mcp' );
+		}
+		if ( 'unknown' === $site ) {
+			return __( 'Site could not be checked', 'bt-mcp' );
+		}
+		return __( 'Site is healthy', 'bt-mcp' );
 	}
 
 	/**
@@ -264,7 +272,8 @@ class BT_MCP_Admin_Screen {
 		if ( $newest <= 0 ) {
 			return __( 'No backup yet', 'bt-mcp' );
 		}
-		return sprintf( __( 'Backed up %s', 'bt-mcp' ), date_i18n( 'g:i A', $newest ) );
+		$when = function_exists( 'wp_date' ) ? wp_date( 'g:i A', $newest ) : date_i18n( 'g:i A', $newest );
+		return sprintf( __( 'Backed up %s', 'bt-mcp' ), $when );
 	}
 
 	/**
@@ -272,11 +281,13 @@ class BT_MCP_Admin_Screen {
 	 */
 	private static function render_savebar() {
 		$has_backup = BT_MCP_Admin::yolo_backup_provider_active();
-		$confirm    = $has_backup ? 'bt_mcp_yolo_confirm' : 'bt_mcp_yolo_owner_confirm';
 		?>
 		<div class="ss-savebar" id="ss-savebar" hidden>
+			<?php if ( ! $has_backup ) : ?>
+				<input type="hidden" form="bt-mcp-mode-form" name="bt_mcp_yolo_owner_confirm" value="1" />
+			<?php endif; ?>
 			<label id="ss-savebar-yolo" hidden>
-				<input type="checkbox" id="ss-savebar-yolo-box" form="bt-mcp-mode-form" name="<?php echo esc_attr( $confirm ); ?>" value="1" />
+				<input type="checkbox" id="ss-savebar-yolo-box" form="bt-mcp-mode-form" name="bt_mcp_yolo_confirm" value="1" />
 				<span>
 					<?php
 					echo esc_html( $has_backup
@@ -372,7 +383,7 @@ class BT_MCP_Admin_Screen {
 							<input type="radio" name="bt_mcp_mode" value="<?php echo esc_attr( $key ); ?>" <?php checked( $mode, $key ); ?> <?php disabled( $locked ); ?> />
 							<span class="ss-mode-head">
 								<span class="ss-mode-name"><?php echo esc_html( $info[0] ); ?></span>
-								<span class="ss-mode-tag"><?php echo esc_html( $mode === $key ? __( 'Selected', 'bt-mcp' ) : $info[1] ); ?></span>
+								<span class="ss-mode-tag" data-tag="<?php echo esc_attr( $info[1] ); ?>"><?php echo esc_html( $mode === $key ? __( 'Selected', 'bt-mcp' ) : $info[1] ); ?></span>
 							</span>
 							<span class="ss-mode-text"><?php echo esc_html( $info[2] ); ?></span>
 						</label>
@@ -505,11 +516,8 @@ class BT_MCP_Admin_Screen {
 			<p class="ss-note"><?php esc_html_e( 'These start off. Turn one on if you want your agent to need less from you.', 'bt-mcp' ); ?></p>
 			<form method="post" id="bt-mcp-extras-form" class="ss-track" data-submit-name="bt_mcp_save_extra_switches">
 				<?php wp_nonce_field( 'bt_mcp_save_extra_switches' ); ?>
-				<?php if ( 'yolo' !== $mode ) : ?>
-					<?php // Hidden outside YOLO: post the current values so saving this form keeps them. ?>
-					<?php foreach ( array( 'snippet_email', 'snippet_files' ) as $hidden_key ) : ?>
-						<input type="hidden" name="bt_mcp_extra_switches[<?php echo esc_attr( $hidden_key ); ?>]" value="<?php echo ! empty( $all[ $hidden_key ] ) ? '1' : '0'; ?>" />
-					<?php endforeach; ?>
+				<?php if ( 'yolo' === $mode ) : ?>
+					<input type="hidden" name="bt_mcp_extras_yolo" value="1" />
 				<?php endif; ?>
 				<?php foreach ( $rows as $key => $info ) : ?>
 					<?php $on = ! empty( $all[ $key ] ); ?>
@@ -659,10 +667,18 @@ class BT_MCP_Admin_Screen {
 	 * Approvals tab.
 	 */
 	private static function render_approvals() {
-		$can  = BT_MCP_Queue::can_decide();
-		$rows = BT_MCP_Queue::pending();
-		$n    = count( $rows );
-		$msg  = self::take_flash( 'bt_mcp_msg', 'bt_mcp_decision_error' );
+		$can      = BT_MCP_Queue::can_decide();
+		$per_page = BT_MCP_Queue::CAP_PENDING;
+		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- page number only.
+		$paged = isset( $_GET['paged'] ) ? max( 1, absint( wp_unslash( $_GET['paged'] ) ) ) : 1;
+		$rows  = BT_MCP_Queue::pending( $per_page, ( $paged - 1 ) * $per_page );
+		$n     = BT_MCP_Queue::pending_count();
+		if ( ! $rows && $n > 0 && $paged > 1 ) {
+			$paged = 1;
+			$rows  = BT_MCP_Queue::pending( $per_page, 0 );
+		}
+		$pages = max( 1, (int) ceil( $n / $per_page ) );
+		$msg   = self::take_flash( 'bt_mcp_msg', 'bt_mcp_decision_error' );
 		?>
 		<div class="ss-stack" style="gap:16px">
 			<div class="ss-page-head">
@@ -690,6 +706,17 @@ class BT_MCP_Admin_Screen {
 				}
 				?>
 			<?php endforeach; ?>
+			<?php if ( $pages > 1 ) : ?>
+				<nav class="ss-actions-row" aria-label="<?php esc_attr_e( 'Pages', 'bt-mcp' ); ?>">
+					<?php if ( $paged > 1 ) : ?>
+						<a class="button" href="<?php echo esc_url( add_query_arg( array( 'page' => 'bt-mcp', 'tab' => 'approvals', 'paged' => $paged - 1 ), admin_url( 'options-general.php' ) ) ); ?>"><?php esc_html_e( 'Previous page', 'bt-mcp' ); ?></a>
+					<?php endif; ?>
+					<span class="ss-muted"><?php echo esc_html( sprintf( __( 'Page %1$d of %2$d', 'bt-mcp' ), $paged, $pages ) ); ?></span>
+					<?php if ( $paged < $pages ) : ?>
+						<a class="button" href="<?php echo esc_url( add_query_arg( array( 'page' => 'bt-mcp', 'tab' => 'approvals', 'paged' => $paged + 1 ), admin_url( 'options-general.php' ) ) ); ?>"><?php esc_html_e( 'Next page', 'bt-mcp' ); ?></a>
+					<?php endif; ?>
+				</nav>
+			<?php endif; ?>
 			<?php if ( ! is_wp_error( $can ) ) : ?>
 				<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
 					<?php wp_nonce_field( BT_MCP_Admin_Approvals::ACTION ); ?>
@@ -851,6 +878,7 @@ class BT_MCP_Admin_Screen {
 					<button class="button button-primary" name="decision" value="send_email"><?php esc_html_e( 'Send email', 'bt-mcp' ); ?></button>
 					<button class="button" name="decision" value="reject"><?php esc_html_e( 'Decline', 'bt-mcp' ); ?></button>
 				</form>
+				<p style="margin:12px 0 0"><?php self::ap_token_button( $row ); ?></p>
 			<?php endif; ?>
 		</article>
 		<?php

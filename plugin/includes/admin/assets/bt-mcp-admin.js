@@ -34,13 +34,24 @@
     form.dataset.savedMode = modeValue(form);
     form.addEventListener('change', function (e) {
       showBar(form);
-      var sw = form.querySelector('.ss-sw:focus');
-      if (sw) {
+      var sw = e.target && e.target.classList && e.target.classList.contains('ss-sw') ? e.target : form.querySelector('.ss-sw:focus');
+      if (sw && sw.closest('.ss-switch-row')) {
         var state = sw.closest('.ss-switch-row').querySelector('.ss-switch-state');
         if (state) {
           state.textContent = sw.checked ? 'On' : 'Asks';
           state.classList.toggle('is-on', sw.checked);
         }
+      }
+      if (form.id === 'bt-mcp-mode-form') {
+        form.querySelectorAll('.ss-mode').forEach(function (label) {
+          var input = label.querySelector('input[type="radio"]');
+          var on = !!(input && input.checked);
+          label.classList.toggle('is-on', on);
+          var tag = label.querySelector('.ss-mode-tag');
+          if (tag) {
+            tag.textContent = on ? 'Selected' : (tag.dataset.tag || '');
+          }
+        });
       }
       var group = e.target && e.target.closest ? e.target.closest('.ss-seg-group') : null;
       if (group) {

@@ -789,15 +789,18 @@ function bt_mcp_handle_wp_delete_theme_mod( $args ) {
 	}
 
 	if ( $has_many ) {
+		$any_deleted = in_array( true, array_column( $removed, 'deleted' ), true );
 		return array_merge(
 			array(
 				'removed'    => $removed,
-				'deleted'    => in_array( true, array_column( $removed, 'deleted' ), true ),
+				'deleted'    => $any_deleted,
+				'changed'    => $any_deleted,
 				'stylesheet' => (string) get_stylesheet(),
 			),
 			$health
 		);
 	}
 
+	$removed[0]['changed'] = (bool) $removed[0]['deleted'];
 	return array_merge( $removed[0], $health );
 }

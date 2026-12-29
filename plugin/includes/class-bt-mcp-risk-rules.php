@@ -1590,7 +1590,7 @@ class BT_MCP_Risk {
 		if ( true === $ok ) {
 			return self::run( 'B7', 'A covering snapshot exists.' );
 		}
-		return self::park( 'B7', 'No finished snapshot inside ' . $window . ' minutes covers this update. Run wp_create_snapshot with for_update first and the update will run without approval.' );
+		return self::park( 'B7', 'No finished backup from the last ' . $window . ' minutes covers this update. Make a full backup first, and the update will run without approval.' );
 	}
 
 	/**

@@ -897,7 +897,7 @@ function bt_mcp_handle_wp_run_ability( $args ) {
 		$input = is_array( $prep['input'] ) ? $prep['input'] : array();
 		$undo  = BT_MCP_Ability_Owner::undo_for( $name, $input );
 		$opts  = array( 'target' => $name, 'needs_second' => true );
-		if ( isset( $undo['action'] ) && 'wpcode_off' === $undo['action'] && array_key_exists( 'active', $input ) && ! $input['active'] ) {
+		if ( 'wpcode/set-snippet-status' === $name && array_key_exists( 'active', $input ) && ! $input['active'] ) {
 			// Switching a snippet off is a repair, not a change to guard.
 			$opts['repair'] = true;
 		}
@@ -926,7 +926,7 @@ function bt_mcp_handle_wp_run_ability( $args ) {
 		BT_MCP_Change_Guard::cancel_change( $guard );
 		$guard = null;
 	} elseif ( $guard ) {
-		if ( is_array( $result ) && isset( $result['id'] ) && isset( $guard['marker']['undo']['action'] ) && 'wpcode_off' === $guard['marker']['undo']['action'] && empty( $guard['marker']['undo']['id'] ) ) {
+		if ( is_array( $result ) && isset( $result['id'] ) && isset( $guard['marker']['undo']['action'] ) && in_array( $guard['marker']['undo']['action'], array( 'wpcode_off', 'wpcode_on' ), true ) && empty( $guard['marker']['undo']['id'] ) ) {
 			$undo             = $guard['marker']['undo'];
 			$undo['id']       = (int) $result['id'];
 			$guard            = BT_MCP_Change_Guard::update_undo( $guard, $undo );

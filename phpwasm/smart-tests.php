@@ -829,7 +829,7 @@ function test_capture() {
 	// Reverse: every capture function the ledger defines is referenced by
 	// the catalog (no dead capture a catalog edit could silently orphan),
 	// except the documented internal helpers.
-	$helpers = array( 'bt_mcp_capture_id', 'bt_mcp_capture_post_hint', 'bt_mcp_capture_post_state', 'bt_mcp_capture_term_target' );
+	$helpers = array( 'bt_mcp_capture_id', 'bt_mcp_capture_post_hint', 'bt_mcp_capture_post_state', 'bt_mcp_capture_term_target', 'bt_mcp_capture_ability' );
 	$used    = array();
 	foreach ( $catalog as $def ) {
 		if ( ! empty( $def['capture'] ) ) {
@@ -1728,7 +1728,7 @@ function test_no_self_approve() {
 	preg_match_all( '/BT_MCP_Queue::(\w+)/', $reg, $m );
 	$calls = array_values( array_unique( $m[1] ) );
 	sort( $calls );
-	eq( $calls, array( 'approval_fresh', 'approved_open', 'available', 'binding', 'close_by_binding', 'executing', 'finish_open', 'note', 'park', 'pending_rule' ), 'registry queue calls are park/read/close/note only' );
+	eq( $calls, array( 'approval_fresh', 'approved_open', 'available', 'binding', 'close_by_binding', 'executing', 'finish_open', 'note', 'park', 'pending_rule', 'settle_emails_for_binding' ), 'registry queue calls are park/read/close/note only' );
 	// finish_open is only reachable for a row the owner already approved.
 	ok( false !== strpos( $reg, "\$open && \$open['rule'] === \$park['rule']" ), 'finish_open only follows an owner-approved open row' );
 	// Handler map: no tool maps to the queue or approvals file.

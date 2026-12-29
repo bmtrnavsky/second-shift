@@ -34,10 +34,14 @@ class BT_MCP_Admin {
 			check_admin_referer( 'bt_mcp_save_look' );
 			// phpcs:ignore WordPress.Security.NonceVerification.Missing -- verified by check_admin_referer() above.
 			$look = isset( $_POST['bt_mcp_look'] ) ? sanitize_key( wp_unslash( $_POST['bt_mcp_look'] ) ) : '';
+			$uid  = (int) get_current_user_id();
 			if ( in_array( $look, array( 'dark', 'light', 'auto' ), true ) ) {
-				update_user_meta( (int) get_current_user_id(), 'bt_mcp_look', $look );
-				add_settings_error( 'bt_mcp', 'saved', 'Look saved.', 'success' );
+				update_user_meta( $uid, 'bt_mcp_look', $look );
+				$ok = (string) get_user_meta( $uid, 'bt_mcp_look', true ) === $look;
+				BT_MCP_Audit::log( 'bt-mcp/admin-look', array( 'user_id' => $uid ), $ok ? 'ok' : 'error', $ok ? 'look=' . $look : 'read-back mismatch' );
+				add_settings_error( 'bt_mcp', 'saved', $ok ? 'Look saved.' : 'Look NOT saved: WordPress did not store it.', $ok ? 'success' : 'error' );
 			} else {
+				BT_MCP_Audit::log( 'bt-mcp/admin-look', array( 'user_id' => $uid ), 'denied', 'bt_mcp_bad_look' );
 				add_settings_error( 'bt_mcp', 'bt_mcp_bad_look', 'Look NOT saved: choose Dark, Light or Match device.', 'error' );
 			}
 			return;
@@ -186,9 +190,11 @@ class BT_MCP_Admin {
 		if ( isset( $_POST['bt_mcp_save_extra_switches'] ) && current_user_can( 'manage_options' ) ) {
 			check_admin_referer( 'bt_mcp_save_extra_switches' );
 			// phpcs:disable WordPress.Security.NonceVerification.Missing -- verified by check_admin_referer() above.
-			$raw  = isset( $_POST['bt_mcp_extra_switches'] ) && is_array( $_POST['bt_mcp_extra_switches'] ) ? wp_unslash( $_POST['bt_mcp_extra_switches'] ) : array();
+			$raw       = isset( $_POST['bt_mcp_extra_switches'] ) && is_array( $_POST['bt_mcp_extra_switches'] ) ? wp_unslash( $_POST['bt_mcp_extra_switches'] ) : array();
+			$yolo_form = ! empty( $_POST['bt_mcp_extras_yolo'] );
 			// phpcs:enable WordPress.Security.NonceVerification.Missing
-			$result = self::apply_extra_switches( $raw );
+			$show_snippets = $yolo_form && 'yolo' === BT_MCP_Capabilities::mode();
+			$result        = self::apply_extra_switches( $raw, ! $show_snippets );
 			if ( is_wp_error( $result ) ) {
 				add_settings_error( 'bt_mcp', $result->get_error_code(), __( 'Switches NOT saved:', 'bt-mcp' ) . ' ' . $result->get_error_message(), 'error' );
 				return;
@@ -390,13 +396,21 @@ class BT_MCP_Admin {
 	 * Write the three extra switches (customer email, snippet email,
 	 * snippet files), with a read-back and an audit row.
 	 *
-	 * @param array $values Submitted key => truthy.
+	 * @param array $values        Submitted key => truthy.
+	 * @param bool  $keep_snippets Keep the stored snippet switches (they were not shown on the form).
 	 * @return true|WP_Error
 	 */
-	public static function apply_extra_switches( $values ) {
+	public static function apply_extra_switches( $values, $keep_snippets = false ) {
 		if ( ! current_user_can( 'manage_options' ) ) {
 			BT_MCP_Audit::log( 'bt-mcp/admin-extra-switches', array(), 'denied', 'bt_mcp_forbidden' );
 			return new WP_Error( 'bt_mcp_forbidden', 'Changing these switches needs manage_options.' );
+		}
+		$values = is_array( $values ) ? $values : array();
+		if ( $keep_snippets ) {
+			$old = BT_MCP_Mail_File_Switches::all();
+			foreach ( array( 'snippet_email', 'snippet_files' ) as $key ) {
+				$values[ $key ] = ! empty( $old[ $key ] ) ? '1' : '0';
+			}
 		}
 		$next = BT_MCP_Mail_File_Switches::normalize( $values );
 		update_option( BT_MCP_Mail_File_Switches::OPTION, $next, false );

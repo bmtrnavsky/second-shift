@@ -197,7 +197,7 @@ class BT_MCP_Mail_Hold {
 		}
 		self::$message_state[] = 'held';
 		self::detach_other_callbacks();
-		$saved = BT_MCP_Queue::hold_email( $atts, (string) self::$context['tool'] );
+		$saved = BT_MCP_Queue::hold_email( $atts, (string) self::$context['tool'], (array) self::$context['args'] );
 		if ( $saved ) {
 			++self::$held_current;
 			BT_MCP_Audit::log( 'bt-mcp/mail-hold', array(), 'ok', 'message held for approval' );

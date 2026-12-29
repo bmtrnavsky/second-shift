@@ -285,7 +285,9 @@ function bt_mcp_handle_wp_update_template( $args ) {
 		return new WP_Error( 'bt_mcp_not_found', 'The stored template record ' . $post_id . ' is missing or not a template.', array( 'status' => 404 ) );
 	}
 
-	$postarr = array(
+	$before_content = (string) $before->post_content;
+	$before_title   = (string) $before->post_title;
+	$postarr        = array(
 		'ID'           => $post_id,
 		'post_content' => wp_slash( $content ),
 	);
@@ -299,10 +301,10 @@ function bt_mcp_handle_wp_update_template( $args ) {
 	$undo = array(
 		'action'  => 'template_restore',
 		'post_id' => $post_id,
-		'content' => (string) $before->post_content,
+		'content' => $before_content,
 	);
 	if ( array_key_exists( 'post_title', $postarr ) ) {
-		$undo['title'] = (string) $before->post_title;
+		$undo['title'] = $before_title;
 	}
 	$guard = BT_MCP_Change_Guard::begin_change(
 		'wp_update_template',
@@ -322,6 +324,7 @@ function bt_mcp_handle_wp_update_template( $args ) {
 
 	$after  = get_post( $post_id );
 	$now    = $after ? (string) $after->post_content : '';
+	$title  = $after ? (string) $after->post_title : '';
 	$health = BT_MCP_Change_Guard::finish_change( $guard );
 	if ( is_wp_error( $health ) ) {
 		return $health;
@@ -332,13 +335,13 @@ function bt_mcp_handle_wp_update_template( $args ) {
 			'id'              => (string) $template->id,
 			'wp_id'           => $post_id,
 			'type'            => 'wp_template_part' === $type ? 'template_part' : 'template',
-			'previous_length' => strlen( (string) $before->post_content ),
+			'previous_length' => strlen( $before_content ),
 			'length'          => strlen( $now ),
-			'changed'         => $now !== (string) $before->post_content,
+			'changed'         => $now !== $before_content || $title !== $before_title,
 			// Stored-vs-sent: core may filter the markup (kses) or a hook may rewrite it.
 			'verified'        => ( $now === $content ) && ( ! isset( $postarr['post_title'] ) || ( $after && (string) $after->post_title === (string) $postarr['post_title'] ) ),
 			// Full pre-write markup, so a bad write can be undone with this tool alone.
-			'previous'        => (string) $before->post_content,
+			'previous'        => $before_content,
 		),
 		$health
 	);

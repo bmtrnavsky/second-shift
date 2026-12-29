@@ -60,6 +60,18 @@ if ( ! function_exists( 'date_i18n' ) ) {
 	}
 }
 
+if ( ! function_exists( 'wp_date' ) ) {
+	function wp_date( $format, $timestamp = null ) {
+		$ts = null === $timestamp ? time() : (int) $timestamp;
+		try {
+			$tz = new DateTimeZone( wp_timezone_string() );
+		} catch ( Throwable $e ) {
+			$tz = new DateTimeZone( 'UTC' );
+		}
+		return ( new DateTimeImmutable( '@' . $ts ) )->setTimezone( $tz )->format( $format );
+	}
+}
+
 if ( ! function_exists( 'wp_timezone_string' ) ) {
 	function wp_timezone_string() {
 		return 'America/Chicago';

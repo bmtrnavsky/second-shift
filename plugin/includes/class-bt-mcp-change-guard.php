@@ -37,6 +37,59 @@ class BT_MCP_Change_Guard {
 	/** Whether the active-plugins filter changed the saved order. */
 	private static $order_touched = false;
 
+	/** Pending one-click undo row to fingerprint while the lock is held. */
+	private static $undo_after = null;
+
+	/**
+	 * Remember the undo ledger row this call fingerprints once the guarded
+	 * change succeeds, so the capture runs before the lock is released and
+	 * cannot see another request's later write.
+	 *
+	 * @param int    $undo_id Ledger id (0 clears it).
+	 * @param string $tool    Tool name.
+	 * @param array  $args    Handler arguments.
+	 */
+	public static function arm_after( $undo_id, $tool, $args ) {
+		self::$undo_after = ( (int) $undo_id > 0 && '' !== (string) $tool )
+			? array( 'id' => (int) $undo_id, 'tool' => (string) $tool, 'args' => (array) $args )
+			: null;
+	}
+
+	/**
+	 * Drop a pending fingerprint (failed or reverted change).
+	 */
+	public static function disarm_after() {
+		self::$undo_after = null;
+	}
+
+	/**
+	 * Fingerprint the pending undo row now, while the change lock is still
+	 * held. A no-op when the guarded change already recorded it.
+	 */
+	public static function flush_after() {
+		$pending          = self::$undo_after;
+		self::$undo_after = null;
+		if ( ! $pending || ! class_exists( 'BT_MCP_Undo' ) ) {
+			return;
+		}
+		try {
+			BT_MCP_Undo::record_after( $pending['id'], $pending['tool'], $pending['args'] );
+		} catch ( Throwable $e ) {
+			// The fingerprint is only for the owner's one-click undo.
+		}
+	}
+
+	/**
+	 * Close a checked change that succeeded: record the after-change
+	 * fingerprint under the lock, then release it.
+	 *
+	 * @param array $ctx Change context.
+	 */
+	public static function complete_change( $ctx ) {
+		self::flush_after();
+		self::clear_context( $ctx );
+	}
+
 	/**
 	 * Test switch for the disk-full and killed-request fixtures.
 	 *
@@ -1334,7 +1387,7 @@ class BT_MCP_Change_Guard {
 		if ( 'unknown' === $cmp['state'] ) {
 			$out['health_note'] = 'The site could not be fetched from itself, so the change is active but unverified. Check the site in a browser.';
 		}
-		self::clear_context( $ctx );
+		self::complete_change( $ctx );
 		return $out;
 	}
 
@@ -1452,9 +1505,16 @@ class BT_MCP_Change_Guard {
 		$result  = self::apply_undo( array( 'undo' => (array) $recipe ) );
 		$after   = BT_MCP_Site_Check::after( $before, $targets );
 		$cmp     = BT_MCP_Site_Check::compare( $before, $after );
+		$state   = $cmp['state'];
+		// Putting the permalinks back must also pass the post-URL probe.
+		if ( 'failed' !== $state && ! empty( $recipe['flush_rewrite'] ) && class_exists( 'BT_MCP_Site_Check' ) ) {
+			if ( '' !== BT_MCP_Site_Check::permalink_problem() ) {
+				$state = 'failed';
+			}
+		}
 		BT_MCP_Change_Lock::release();
 		$result['reactivate'] = '';
-		$result['site']       = $cmp['state'];
+		$result['site']       = $state;
 		return $result;
 	}
 
@@ -1483,7 +1543,9 @@ class BT_MCP_Change_Guard {
 			case 'global_styles_restore':
 				return self::undo_global_styles( $undo );
 			case 'wpcode_off':
-				return self::undo_wpcode( $undo );
+				return self::undo_wpcode( $undo, false );
+			case 'wpcode_on':
+				return self::undo_wpcode( $undo, true );
 			case 'snippet_off':
 				return self::undo_snippet( $undo, false );
 			case 'snippet_on':
@@ -1767,13 +1829,14 @@ class BT_MCP_Change_Guard {
 	}
 
 	/**
-	 * Undo action: switch a WPCode snippet off through WPCode's own status
-	 * ability.
+	 * Undo action: switch a WPCode snippet on or off through WPCode's own
+	 * status ability.
 	 *
 	 * @param array $undo Undo recipe.
+	 * @param bool  $on   True to switch it on, false to switch it off.
 	 * @return array Result.
 	 */
-	private static function undo_wpcode( $undo ) {
+	private static function undo_wpcode( $undo, $on = false ) {
 		$id     = isset( $undo['id'] ) ? (int) $undo['id'] : 0;
 		$return = array( 'ok' => false, 'done' => array(), 'reason' => 'the WPCode snippet id is missing', 'reactivate' => '' );
 		if ( $id <= 0 || ! function_exists( 'wp_get_ability' ) ) {
@@ -1784,17 +1847,17 @@ class BT_MCP_Change_Guard {
 			$return['reason'] = 'the WPCode status ability is not available';
 			return $return;
 		}
-		$result = $ability->execute( array( 'id' => $id, 'active' => false ) );
+		$result = $ability->execute( array( 'id' => $id, 'active' => (bool) $on ) );
 		if ( is_wp_error( $result ) ) {
 			$return['reason'] = $result->get_error_message();
 			return $return;
 		}
-		if ( is_array( $result ) && array_key_exists( 'active', $result ) && ! empty( $result['active'] ) ) {
-			$return['reason'] = 'the WPCode snippet still reads active';
+		if ( is_array( $result ) && array_key_exists( 'active', $result ) && (bool) $result['active'] !== (bool) $on ) {
+			$return['reason'] = 'the WPCode snippet still reads ' . ( $on ? 'inactive' : 'active' );
 			return $return;
 		}
 		$return['ok'] = true;
-		$return['done'][] = 'switched off WPCode snippet ' . $id . ' through WPCode';
+		$return['done'][] = 'switched ' . ( $on ? 'on' : 'off' ) . ' WPCode snippet ' . $id . ' through WPCode';
 		return $return;
 	}
 

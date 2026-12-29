@@ -287,9 +287,10 @@ function test_render_screen() {
 	c5_ok( false !== strpos( $out, 'bt_mcp_save_mode' ), 'a real mode form Save button exists without JavaScript' );
 	c5_ok( false !== strpos( $out, 'WordPress has the Abilities API' ), 'connection check lists the Abilities API diagnostic' );
 	c5_ok( false !== strpos( $out, 'cannot be confirmed here' ), 'the authorization check does not claim a pass it cannot confirm' );
-	$formpos = strpos( $out, 'id="bt-mcp-extras-form"' );
-	$hidpos  = strpos( $out, 'name="bt_mcp_extra_switches[snippet_email]"' );
-	c5_ok( false !== $formpos && false !== $hidpos && $hidpos > $formpos, 'hidden snippet switches post inside the extras form' );
+	c5_ok( false === strpos( $out, 'name="bt_mcp_extra_switches[snippet_email]"' ), 'the Smart extras form does not post hidden snippet switches' );
+	c5_ok( false !== strpos( $out, 'class="ss-mode-tag" data-tag="' ), 'each mode tag carries its default label for the keyboard update' );
+	c5_ok( false !== strpos( $out, '<input type="hidden" form="bt-mcp-mode-form" name="bt_mcp_yolo_owner_confirm" value="1" />' ), 'the save bar sends the owner backup confirm when no backup plugin is active' );
+	c5_ok( false !== strpos( $out, 'id="ss-savebar-yolo-box" form="bt-mcp-mode-form" name="bt_mcp_yolo_confirm"' ), 'the save bar YOLO box sends the standard confirm too' );
 	c5_ok( false === strpos( $out, 'name="bt_mcp_snapshot_before_update"' ), 'the mode form carries no stale timing field' );
 	c5_ok( false === stripos( $out, 'preflight' ), 'no preflight jargon outside Advanced' );
 	c5_ok( false === strpos( $out, 'UUID' ), 'no UUID jargon on Overview' );
@@ -461,4 +462,357 @@ function test_last_night_counts_changes_only() {
 	$out = ob_get_clean();
 	c5_ok( false !== strpos( $out, '1 changes made' ), 'Last night counts changes, not read calls' );
 	$_GET = array();
+}
+
+function test_undo_after_sha_under_lock() {
+	c5_reset();
+	update_option( 'blogname', 'Old name' );
+	$args    = array( 'settings' => array( 'blogname' => 'New name' ) );
+	$capture = BT_MCP_Undo::capture( 'wp_update_site_settings', $args );
+	$id      = BT_MCP_Undo::store( 1, 'wp_update_site_settings', $args, $capture );
+	c5_ok( (int) $id > 0, 'lock test: ledger row stored' );
+	BT_MCP_Change_Guard::arm_after( (int) $id, 'wp_update_site_settings', $args );
+	$guard = BT_MCP_Change_Guard::begin_change( 'wp_update_site_settings', array(), array( 'target' => 'site_settings', 'option_names' => array( 'blogname' ) ) );
+	c5_noerr( $guard, 'lock test: guarded change opens' );
+	if ( ! is_wp_error( $guard ) ) {
+		update_option( 'blogname', 'New name' );
+		BT_MCP_Change_Guard::complete_change( $guard );
+	}
+	$row = BT_MCP_Undo::row( $id );
+	$now = BT_MCP_Undo::capture( 'wp_update_site_settings', $args );
+	c5_eq( (string) $row['after_sha'], (string) $now['state_sha'], 'guarded change records the after fingerprint before returning' );
+	update_option( 'blogname', 'Later edit' );
+	c5_code( BT_MCP_Activity::undo( (int) $id ), 'bt_mcp_undo_stale', 'a later edit after the guarded change refuses undo' );
+}
+
+function test_undo_eligibility_theme_mod_and_template_title() {
+	c5_reset();
+	update_option( 'theme_mods_blocksy', array( 'existing' => 'yes' ) );
+	$r = bt_mcp_handle_wp_delete_theme_mod( array( 'key' => 'missing_key' ) );
+	c5_noerr( $r, 'deleting an absent theme mod succeeds' );
+	c5_ok( is_array( $r ) && false === $r['deleted'] && false === $r['changed'], 'an absent theme mod reports changed false' );
+	$capture = BT_MCP_Undo::capture( 'wp_delete_theme_mod', array( 'key' => 'missing_key' ) );
+	$id      = BT_MCP_Undo::store( 1, 'wp_delete_theme_mod', array( 'key' => 'missing_key' ), $capture );
+	BT_MCP_Undo::record_after( (int) $id, 'wp_delete_theme_mod', array( 'key' => 'missing_key' ) );
+	BT_MCP_Undo::clear_after( (int) $id );
+	c5_eq( (string) BT_MCP_Undo::row( $id )['after_sha'], '', 'a no-op change is cleared of its fingerprint' );
+
+	$content = '<!-- wp:paragraph --><p>same</p><!-- /wp:paragraph -->';
+	$GLOBALS['posts'][55] = (object) array( 'ID' => 55, 'post_type' => 'wp_template', 'post_title' => 'Old title', 'post_content' => $content, 'post_status' => 'publish' );
+	$GLOBALS['c4b_block_templates']['twentytwentyfive//home'] = (object) array(
+		'id'      => 'twentytwentyfive//home',
+		'type'    => 'wp_template',
+		'title'   => 'Old title',
+		'content' => $content,
+		'source'  => 'theme',
+		'wp_id'   => 55,
+	);
+	$args    = array( 'id' => 'twentytwentyfive//home', 'type' => 'wp_template', 'content' => $content, 'title' => 'New title' );
+	$capture = BT_MCP_Undo::capture( 'wp_update_template', $args );
+	$id      = BT_MCP_Undo::store( 1, 'wp_update_template', $args, $capture );
+	BT_MCP_Change_Guard::arm_after( (int) $id, 'wp_update_template', $args );
+	$r = bt_mcp_handle_wp_update_template( $args );
+	c5_noerr( $r, 'title-only template change succeeds' );
+	c5_ok( is_array( $r ) && true === $r['changed'], 'title-only template change reports changed true' );
+	c5_ok( '' !== (string) BT_MCP_Undo::row( $id )['after_sha'], 'title-only template change gets a fingerprint' );
+}
+
+function test_activity_undo_wpcode() {
+	c5_reset();
+	if ( function_exists( 'wp_has_ability' ) && ! wp_has_ability( 'wpcode/set-snippet-status' ) ) {
+		do_action( 'wp_abilities_api_categories_init' );
+		do_action( 'wp_abilities_api_init' );
+	}
+	update_option( 'bt_mcp_mode', 'yolo' );
+	update_option( 'c2_wpcode_snippets', array( 5 => array( 'code' => 'echo 1;', 'code_type' => 'php', 'active' => false ) ) );
+	$args   = array( 'ability' => 'wpcode/set-snippet-status', 'input' => array( 'id' => 5, 'active' => true ), 'dry_run' => false );
+	$stored = c5_store_and_change( 'wp_run_ability', $args, function () use ( $args ) {
+		bt_mcp_handle_wp_run_ability( $args );
+	} );
+	c5_ok( $stored['id'] > 0, 'wpcode activation ledger row exists' );
+	BT_MCP_Audit::log( 'wp_run_ability', array( 'ability' => 'wpcode/set-snippet-status' ), 'ok', 'undo=' . $stored['id'] );
+	$saved = get_option( 'c2_wpcode_snippets', array() );
+	c5_ok( ! empty( $saved[5]['active'] ), 'wpcode snippet is on after the call' );
+	$found = null;
+	foreach ( BT_MCP_Activity::rows( 'done' ) as $row ) {
+		if ( 'wp_run_ability' === $row['tool'] && $row['undo_id'] > 0 ) {
+			$found = $row;
+			break;
+		}
+	}
+	c5_ok( null !== $found, 'activity offers one-click undo for the WPCode snippet' );
+	if ( $found ) {
+		$r = BT_MCP_Activity::undo( (int) $found['undo_id'] );
+		c5_noerr( $r, 'one-click undo of a WPCode snippet succeeds' );
+		$saved = get_option( 'c2_wpcode_snippets', array() );
+		c5_ok( empty( $saved[5]['active'] ), 'WPCode snippet is off again after undo' );
+	}
+
+	// A theme_mods option absent before the first mod change is deleted again on undo.
+	c5_reset();
+	unset( $GLOBALS['options']['theme_mods_blocksy'] );
+	$stored = c5_store_and_change( 'wp_update_theme_mod', array( 'key' => 'first', 'value' => 'one' ), function () {
+		update_option( 'theme_mods_blocksy', array( 'first' => 'one' ) );
+	} );
+	$r = BT_MCP_Activity::undo( (int) $stored['id'] );
+	c5_noerr( $r, 'one-click undo of a first theme mod succeeds' );
+	c5_ok( ! array_key_exists( 'theme_mods_blocksy', $GLOBALS['options'] ), 'a theme_mods option absent before is deleted again on undo' );
+}
+
+function test_undo_per_target_plugin_and_permalink_probe() {
+	c5_reset();
+	$args = array( 'plugin' => 'hello-dolly/hello.php' );
+	$capture = BT_MCP_Undo::capture( 'wp_activate_plugin', $args );
+	$id = BT_MCP_Undo::store( 1, 'wp_activate_plugin', $args, $capture );
+	$row = BT_MCP_Undo::row( $id );
+	$GLOBALS['tables']['wp_bt_mcp_undo'][ $id ]['after_sha'] = (string) $row['state_sha'];
+	$GLOBALS['caps']['activate_plugins'] = true;
+	$GLOBALS['caps']['activate_plugin_deny'] = array( 'hello-dolly/hello.php' );
+	c5_code( BT_MCP_Activity::undo( (int) $id ), 'bt_mcp_forbidden', 'plugin undo needs activate_plugin for that target' );
+	unset( $GLOBALS['caps']['activate_plugin_deny'] );
+
+	c5_reset();
+	update_option( 'permalink_structure', '' );
+	update_option( 'category_base', '' );
+	update_option( 'tag_base', '' );
+	bt_mcp_test_add_post( 60, array( 'post_name' => 'hello', 'post_status' => 'publish', 'post_type' => 'post' ) );
+	$state = array(
+		'options' => array(
+			'permalink_structure' => '%postname%/',
+			'category_base'       => '',
+			'tag_base'            => '',
+		),
+		'exists'  => array(
+			'permalink_structure' => true,
+			'category_base'       => true,
+			'tag_base'            => true,
+		),
+	);
+	$id = BT_MCP_Undo::store( 1, 'wp_update_permalink_structure', array(), array( 'state' => $state, 'hint' => array() ) );
+	$now = BT_MCP_Undo::capture( 'wp_update_permalink_structure', array() );
+	$GLOBALS['tables']['wp_bt_mcp_undo'][ $id ]['after_sha'] = (string) $now['state_sha'];
+	$GLOBALS['remote_get_handler'] = static function ( $url ) {
+		$code = false !== strpos( (string) $url, 'hello' ) ? 404 : 200;
+		return array( 'response' => array( 'code' => $code ), 'body' => 404 === $code ? 'not found' : 'home content' );
+	};
+	c5_code( BT_MCP_Activity::undo( (int) $id ), 'bt_mcp_undo_site_failed', 'permalink undo fails when the post URL probe fails' );
+}
+
+function test_activity_rollback_labels_and_args_hints() {
+	c5_reset();
+	BT_MCP_Audit::log( 'wp_update_plugin', array( 'plugin' => 'x/x.php' ), 'error', 'bt_mcp_update_rolled_back rolled_back=0' );
+	BT_MCP_Audit::log( 'wp_update_site_settings', array(), 'error', 'bt_mcp_change_reverted still_broken=1' );
+	$needs = 0;
+	foreach ( BT_MCP_Activity::rows( 'all' ) as $row ) {
+		if ( 'failed' === $row['state_key'] && 'Needs a look' === $row['state'] ) {
+			++$needs;
+		}
+	}
+	c5_ok( $needs >= 2, 'failed rollback and still-broken reverts read Needs a look' );
+
+	$GLOBALS['tables']['wp_bt_mcp_undo'][93] = array(
+		'id'           => 93,
+		'tool_name'    => 'wp_update_site_settings',
+		'state'        => '{}',
+		'after_sha'    => '',
+		'status'       => 'linked',
+		'state_sha'    => '',
+		'restore_hint' => wp_json_encode( array( 'tool' => 'wp_update_site_settings', 'args' => array( 'settings' => array( 'blogname' => 'Old' ) ) ) ),
+	);
+	BT_MCP_Audit::log( 'wp_update_site_settings', array(), 'ok', 'undo=93' );
+	$found = null;
+	foreach ( BT_MCP_Activity::rows( 'done' ) as $row ) {
+		if ( 'wp_update_site_settings' === $row['tool'] ) {
+			$found = $row;
+			break;
+		}
+	}
+	c5_ok( null !== $found && false !== strpos( $found['undo'], 'blogname' ) && false === strpos( $found['undo'], 'Undo by hand' ), 'an args-only settings hint names what to put back' );
+}
+
+function test_held_email_token_and_queue_limits() {
+	c5_reset();
+	$GLOBALS['tables']['wp_bt_mcp_pending'] = array();
+	$args = array( 'ability' => 'woocommerce/order-update-status', 'input' => array( 'id' => 7, 'customer_email' => 'cust@example.test' ), 'dry_run' => false );
+	c5_ok( BT_MCP_Queue::hold_email( array( 'to' => 'cust@example.test', 'subject' => 'Hi', 'message' => 'Body' ), 'wp_run_ability', $args ), 'held email row stored' );
+	$rows = BT_MCP_Queue::pending();
+	c5_eq( count( $rows ), 1, 'held email is pending' );
+	$email  = $rows[0];
+	$issued = BT_MCP_Admin_Approvals::issue_token( (string) $email['approval_id'] );
+	c5_noerr( $issued, 'held email can issue a one-time code' );
+	if ( is_array( $issued ) ) {
+		$replay = $args + array( 'approval_token' => (string) $issued['approval_token'] );
+		$check  = BT_MCP_Capabilities::check_approval( 'wp_run_ability', $replay, '', false );
+		c5_ok( ! is_wp_error( $check ), 'the held email code is valid for repeating the call' );
+	}
+	$_GET = array( 'page' => 'bt-mcp', 'tab' => 'approvals' );
+	set_transient( 'bt_mcp_screen_health', array( 'site' => 'ok', 'at' => time() ), 300 );
+	ob_start();
+	BT_MCP_Admin_Screen::render();
+	$out = ob_get_clean();
+	c5_ok( false !== strpos( $out, 'Use a one-time code instead' ), 'held email card has the one-time code button' );
+	$_GET = array();
+	BT_MCP_Queue::settle_emails_for_binding( BT_MCP_Queue::binding( 'wp_run_ability', $args ) );
+	$row = BT_MCP_Queue::get( (string) $email['approval_id'] );
+	c5_eq( (string) $row['status'], 'executed', 'repeating the call settles the held email row' );
+
+	// Expired rows do not count; a full queue refuses another held email.
+	$GLOBALS['tables']['wp_bt_mcp_pending'] = array();
+	$future = gmdate( 'Y-m-d H:i:s', time() + 3600 );
+	$past   = gmdate( 'Y-m-d H:i:s', time() - 60 );
+	$now    = gmdate( 'Y-m-d H:i:s' );
+	for ( $i = 1; $i <= 100; $i++ ) {
+		$GLOBALS['tables']['wp_bt_mcp_pending'][ $i ] = array(
+			'id'          => $i,
+			'type'        => 'call',
+			'approval_id' => sprintf( '%016x', $i ),
+			'status'      => 'pending',
+			'user_id'     => 1,
+			'tool_name'   => 'wp_update_user',
+			'binding'     => hash( 'sha256', 'b' . $i ),
+			'args_enc'    => 'x',
+			'target'      => 't',
+			'rule'        => 'L1',
+			'reason'      => 'r',
+			'before_sha'  => '',
+			'created_at'  => $now,
+			'expires_at'  => $future,
+		);
+	}
+	$GLOBALS['tables']['wp_bt_mcp_pending'][101] = array(
+		'id'          => 101,
+		'type'        => 'call',
+		'approval_id' => sprintf( '%016x', 101 ),
+		'status'      => 'pending',
+		'user_id'     => 1,
+		'tool_name'   => 'wp_update_user',
+		'binding'     => hash( 'sha256', 'b101' ),
+		'args_enc'    => 'x',
+		'target'      => 't',
+		'rule'        => 'L1',
+		'reason'      => 'r',
+		'before_sha'  => '',
+		'created_at'  => $now,
+		'expires_at'  => $past,
+	);
+	c5_eq( BT_MCP_Queue::pending_count(), 100, 'pending count leaves out an expired row' );
+	c5_ok( false === BT_MCP_Queue::hold_email( array( 'to' => 'x@example.test', 'subject' => 's', 'message' => 'm' ), 'wp_run_ability', array( 'ability' => 'a/b', 'dry_run' => false ) ), 'email hold is refused when the queue is full' );
+	$second = BT_MCP_Queue::pending( 10, 10 );
+	c5_eq( count( $second ), 10, 'pending list paginates past the first hundred' );
+	c5_eq( isset( $second[0]['id'] ) ? (int) $second[0]['id'] : 0, 11, 'pending list offset starts at the eleventh row' );
+
+	// The Approvals tab renders page links when legacy rows exceed one page.
+	$GLOBALS['tables']['wp_bt_mcp_pending'][102] = array(
+		'id'          => 102,
+		'type'        => 'call',
+		'approval_id' => sprintf( '%016x', 102 ),
+		'status'      => 'pending',
+		'user_id'     => 1,
+		'tool_name'   => 'wp_update_user',
+		'binding'     => hash( 'sha256', 'b102' ),
+		'args_enc'    => 'x',
+		'target'      => 't',
+		'rule'        => 'L1',
+		'reason'      => 'r',
+		'before_sha'  => '',
+		'created_at'  => $now,
+		'expires_at'  => $future,
+	);
+	$_GET = array( 'page' => 'bt-mcp', 'tab' => 'approvals', 'paged' => 2 );
+	set_transient( 'bt_mcp_screen_health', array( 'site' => 'ok', 'at' => time() ), 300 );
+	ob_start();
+	BT_MCP_Admin_Screen::render();
+	$appr = ob_get_clean();
+	c5_ok( false !== strpos( $appr, 'Page 2 of 2' ) && false !== strpos( $appr, 'Previous page' ), 'Approvals tab paginates when more than 100 rows exist' );
+	$_GET = array();
+}
+
+function test_health_unknown_backup_chip_and_look_readback() {
+	c5_reset();
+	$GLOBALS['remote_get_handler'] = static function () {
+		return new WP_Error( 'http_request_failed', 'loopback down' );
+	};
+	delete_transient( 'bt_mcp_screen_health' );
+	$_GET = array( 'page' => 'bt-mcp', 'tab' => 'overview' );
+	$out = '';
+	ob_start();
+	try {
+		BT_MCP_Admin_Screen::render();
+		$out = ob_get_clean();
+	} catch ( Throwable $e ) {
+		ob_end_clean();
+		c5_ok( false, 'health render threw ' . get_class( $e ) . ': ' . $e->getMessage() . ' @' . $e->getFile() . ':' . $e->getLine() );
+	}
+	c5_ok( false !== strpos( $out, 'Site could not be checked' ), 'an unavailable site check is not shown as healthy' );
+	c5_ok( false === strpos( $out, 'Site is healthy' ), 'unknown health never claims the site is healthy' );
+	delete_transient( 'bt_mcp_screen_health' );
+	$GLOBALS['remote_get_handler'] = 'c5_site_handler';
+	$_GET = array();
+
+	c5_reset();
+	smart_full_provider( true );
+	$GLOBALS['smart_sets'] = array( array( 'timestamp' => 1700000000 ) );
+	set_transient( 'bt_mcp_screen_health', array( 'site' => 'ok', 'at' => time() ), 300 );
+	$_GET = array( 'page' => 'bt-mcp', 'tab' => 'overview' );
+	ob_start();
+	BT_MCP_Admin_Screen::render();
+	$out = ob_get_clean();
+	c5_ok( false !== strpos( $out, 'Backed up ' . wp_date( 'g:i A', 1700000000 ) ), 'the backup chip shows the site-local clock time' );
+	smart_full_provider( false );
+	$_GET = array();
+
+	c5_reset();
+	$GLOBALS['mangle_meta']['bt_mcp_look'] = 'dark';
+	$_POST = array( 'bt_mcp_save_look' => '1', 'bt_mcp_look' => 'light' );
+	BT_MCP_Admin::save();
+	c5_eq( BT_MCP_Admin_Screen::look(), 'dark', 'a look that does not read back is not reported saved' );
+	$audit = end( $GLOBALS['audit_rows'] );
+	c5_ok( is_array( $audit ) && 'bt-mcp/admin-look' === $audit['tool_name'] && 'error' === $audit['result'], 'a failed look save writes an audit row' );
+	$errors = end( $GLOBALS['settings_errors'] );
+	c5_ok( is_array( $errors ) && false !== strpos( implode( ' ', array_map( 'strval', $errors ) ), 'NOT saved' ), 'a failed look save shows an error' );
+	$_POST = array();
+
+	$css = isset( $GLOBALS['card5a_assets']['css'] ) ? (string) $GLOBALS['card5a_assets']['css'] : '';
+	$js  = isset( $GLOBALS['card5a_assets']['js'] ) ? (string) $GLOBALS['card5a_assets']['js'] : '';
+	c5_ok( '' !== $css && false === strpos( $css, 'body.bt-mcp-screen {' ) && false !== strpos( $css, '.ss[data-look="dark"]' ), 'palette variables live on the screen wrapper' );
+	c5_ok( false !== strpos( $css, 'outline: 2px solid var(--leadh)' ), 'focus outline uses a light-mode contrast color' );
+	c5_ok( false !== strpos( $css, '#wpfooter a { color: #6EA8FF; }' ), 'footer links get the dark link color' );
+	c5_ok( '' !== $js && false !== strpos( $js, '.ss-mode-tag' ), 'keyboard mode change updates the visible Selected label' );
+}
+
+function test_approve_failure_message_and_b7_reason() {
+	c5_reset();
+	$msg = BT_MCP_Admin_Approvals::failure_message( array( 'status' => 'failed', 'result' => 'bt_mcp_forbidden: You cannot do that.' ) );
+	c5_ok( false !== strpos( $msg, 'You cannot do that.' ) && false === strpos( $msg, 'bt_mcp_forbidden' ), 'approve replay failure carries the explanation without the code' );
+	c5_eq( BT_MCP_Admin_Approvals::failure_message( array( 'status' => 'executed', 'result' => 'ok' ) ), '', 'a successful approve has no failure message' );
+
+	smart_full_provider( true );
+	$GLOBALS['smart_sets'] = array();
+	$v = BT_MCP_Risk::classify( 'wp_update_plugin', array( 'plugin' => 'hello-dolly/hello.php' ) );
+	c5_eq( isset( $v['rule'] ) ? $v['rule'] : '', 'B7', 'update without a covering backup parks under B7' );
+	$reason = isset( $v['reason'] ) ? (string) $v['reason'] : '';
+	c5_ok( false !== strpos( $reason, 'backup' ) && false === strpos( $reason, 'wp_create_snapshot' ), 'B7 reason is plain words without tool syntax' );
+	smart_full_provider( false );
+
+	// Save bar YOLO switch without a backup plugin needs both confirms.
+	c5_reset();
+	$_POST = array(
+		'bt_mcp_save_mode'          => '1',
+		'bt_mcp_mode'               => 'yolo',
+		'bt_mcp_yolo_confirm'       => '1',
+		'bt_mcp_yolo_backup'        => 'owner_confirmed',
+		'bt_mcp_yolo_owner_confirm' => '1',
+	);
+	BT_MCP_Admin::save();
+	c5_eq( BT_MCP_Capabilities::mode(), 'yolo', 'the save bar YOLO switch saves without a backup plugin' );
+	$_POST = array();
+
+	// A Smart tab cannot overwrite snippet switches it never showed.
+	c5_reset();
+	update_option( 'bt_mcp_extra_switches', array( 'customer_email' => '0', 'snippet_email' => '1', 'snippet_files' => '0' ) );
+	$_POST = array( 'bt_mcp_save_extra_switches' => '1', 'bt_mcp_extra_switches' => array( 'customer_email' => '1' ) );
+	BT_MCP_Admin::save();
+	$sw = BT_MCP_Mail_File_Switches::all();
+	c5_ok( true === $sw['customer_email'] && true === $sw['snippet_email'] && false === $sw['snippet_files'], 'saving the Smart extras form keeps the hidden snippet switches' );
+	$_POST = array();
 }

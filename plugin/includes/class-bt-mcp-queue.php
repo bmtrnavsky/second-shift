@@ -325,28 +325,30 @@ class BT_MCP_Queue {
 	/**
 	 * Pending rows (status pending or stale).
 	 *
-	 * @param int $limit Limit.
+	 * @param int $limit  Limit.
+	 * @param int $offset Offset.
 	 * @return array
 	 */
-	public static function pending( $limit = 100 ) {
+	public static function pending( $limit = 100, $offset = 0 ) {
 		global $wpdb;
 		self::sweep();
 		$table = self::table();
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $table is $wpdb->prefix plus a constant; values are bound by prepare(); queue state is read live, never cached.
-		$rows = $wpdb->get_results( $wpdb->prepare( "SELECT * FROM {$table} WHERE status IN ('pending','stale') ORDER BY id ASC LIMIT %d", max( 1, (int) $limit ) ), ARRAY_A );
+		$rows = $wpdb->get_results( $wpdb->prepare( "SELECT * FROM {$table} WHERE status IN ('pending','stale') ORDER BY id ASC LIMIT %d OFFSET %d", max( 1, (int) $limit ), max( 0, (int) $offset ) ), ARRAY_A );
 		return is_array( $rows ) ? $rows : array();
 	}
 
 	/**
-	 * Count of pending rows (badge, cap, digest).
+	 * Count of pending rows (badge, cap, digest). Expired rows are left
+	 * out even before the next sweep.
 	 *
 	 * @return int
 	 */
 	public static function pending_count() {
 		global $wpdb;
 		$table = self::table();
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $table is $wpdb->prefix plus a constant; fixed query, no input; the count is read live.
-		return (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$table} WHERE status IN ('pending','stale')" );
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $table is $wpdb->prefix plus a constant; the cut-off is bound; the count is read live.
+		return (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$table} WHERE status IN ('pending','stale') AND expires_at > %s", gmdate( 'Y-m-d H:i:s' ) ) );
 	}
 
 	/**
@@ -386,7 +388,7 @@ class BT_MCP_Queue {
 		self::sweep();
 		$user    = (int) get_current_user_id();
 		$binding = self::binding( $tool, $args );
-		$dup     = self::find( "user_id = %d AND binding = %s AND status IN ('pending','stale')", array( $user, $binding ) );
+		$dup     = self::find( "user_id = %d AND binding = %s AND type = 'call' AND status IN ('pending','stale')", array( $user, $binding ) );
 		if ( $dup ) {
 			return $dup;
 		}
@@ -490,11 +492,12 @@ class BT_MCP_Queue {
 	 * Store one held email message, encrypted, as a pending queue row of
 	 * type email with rule H4. Returns false when the row cannot be saved.
 	 *
-	 * @param array  $atts wp_mail() attributes.
-	 * @param string $tool Tool that was running.
+	 * @param array  $atts      wp_mail() attributes.
+	 * @param string $tool      Tool that was running.
+	 * @param array  $call_args Arguments of the call that tried to send.
 	 * @return bool
 	 */
-	public static function hold_email( $atts, $tool = '' ) {
+	public static function hold_email( $atts, $tool = '', $call_args = array() ) {
 		global $wpdb;
 		$atts    = is_array( $atts ) ? $atts : array();
 		$files   = isset( $atts['attachments'] ) ? $atts['attachments'] : array();
@@ -512,6 +515,9 @@ class BT_MCP_Queue {
 			'attachments' => $files,
 			'embeds'      => isset( $atts['embeds'] ) ? $atts['embeds'] : array(),
 		);
+		if ( self::pending_count() >= self::CAP_PENDING ) {
+			return false;
+		}
 		$enc = self::encrypt( $message );
 		if ( false === $enc ) {
 			return false;
@@ -519,13 +525,16 @@ class BT_MCP_Queue {
 		$approval_id = bin2hex( random_bytes( 8 ) );
 		$scope       = ( class_exists( 'BT_MCP_Presets' ) && method_exists( 'BT_MCP_Presets', 'request_scope' ) ) ? BT_MCP_Presets::request_scope() : 'full';
 		$scope       = in_array( $scope, array( 'full', 'content', 'read' ), true ) ? $scope : 'read';
+		// Keep the call's binding so the owner's one-time code can be
+		// redeemed by repeating that exact call.
+		$binding     = '' !== (string) $tool ? self::binding( (string) $tool, (array) $call_args ) : hash( 'sha256', 'email|' . $approval_id );
 		$row         = array(
 			'type'            => 'email',
 			'approval_id'     => $approval_id,
 			'token_hash'      => hash( 'sha256', bin2hex( random_bytes( 24 ) ) ),
 			'user_id'         => (int) get_current_user_id(),
 			'tool_name'       => substr( (string) $tool, 0, 120 ),
-			'binding'         => hash( 'sha256', 'email|' . $approval_id ),
+			'binding'         => $binding,
 			'args_enc'        => $enc,
 			'target'          => __( 'Held email', 'bt-mcp' ),
 			'rule'            => 'H4',
@@ -642,6 +651,22 @@ class BT_MCP_Queue {
 	}
 
 	/**
+	 * Settle the pending held email rows of one call binding after the
+	 * owner's one-time code let that call send its email.
+	 *
+	 * @param string $binding Call binding.
+	 * @return int Rows settled.
+	 */
+	public static function settle_emails_for_binding( $binding ) {
+		global $wpdb;
+		$binding = (string) $binding;
+		$table   = self::table();
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- $table is prefix plus constant; values are bound by prepare(); a write is never cached.
+		$n = $wpdb->query( $wpdb->prepare( "UPDATE {$table} SET status = 'executed', args_enc = '', decided_by = %d, decided_at = %s, result = 'sent with a one-time code' WHERE type = 'email' AND binding = %s AND status IN ('pending','stale')", (int) get_current_user_id(), gmdate( 'Y-m-d H:i:s' ), $binding ) );
+		return (int) $n;
+	}
+
+	/**
 	 * Noted rows: calls noted with note(), newest first.
 	 *
 	 * @param int $limit Max rows.
@@ -691,7 +716,7 @@ class BT_MCP_Queue {
 	 * @return array|null
 	 */
 	private static function pending_row( $tool, $args ) {
-		return self::find( "user_id = %d AND binding = %s AND status IN ('pending','stale')", array( (int) get_current_user_id(), self::binding( $tool, $args ) ) );
+		return self::find( "user_id = %d AND binding = %s AND type = 'call' AND status IN ('pending','stale')", array( (int) get_current_user_id(), self::binding( $tool, $args ) ) );
 	}
 
 	/**

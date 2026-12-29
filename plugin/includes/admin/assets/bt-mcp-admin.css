@@ -1,7 +1,7 @@
 /* Second Shift settings screen. Loaded only on that screen. */
-/* Each palette value is set once here; the look classes only point the
-   screen's own semantic variables at one column or the other. */
-body.bt-mcp-screen {
+/* Each palette value is set once on the screen's own wrapper; the look
+   attribute only points the semantic variables at one column or the other. */
+.ss {
 	--d-page: #0F1216;
 	--d-card: #151C25;
 	--d-soft: #1F2837;
@@ -67,7 +67,7 @@ body.bt-mcp-screen {
 	--l-grey: #E6EBF0;
 	--l-off: #6B7885;
 }
-body.bt-mcp-screen.bt-mcp-look-dark {
+.ss[data-look="dark"] {
 	color-scheme: dark;
 	--page: var(--d-page); --card: var(--d-card); --soft: var(--d-soft); --ink: var(--d-ink);
 	--mut: var(--d-mut); --line: var(--d-line); --box: var(--d-box); --edge: var(--d-edge);
@@ -78,8 +78,8 @@ body.bt-mcp-screen.bt-mcp-look-dark {
 	--askln: var(--d-askln); --warnbg: var(--d-warnbg); --warnln: var(--d-warnln); --warntx: var(--d-warntx);
 	--okbg: var(--d-okbg); --okt: var(--d-okt); --grey: var(--d-grey); --off: var(--d-off);
 }
-body.bt-mcp-screen.bt-mcp-look-light,
-body.bt-mcp-screen.bt-mcp-look-auto {
+.ss[data-look="light"],
+.ss[data-look="auto"] {
 	color-scheme: light;
 	--page: var(--l-page); --card: var(--l-card); --soft: var(--l-soft); --ink: var(--l-ink);
 	--mut: var(--l-mut); --line: var(--l-line); --box: var(--l-box); --edge: var(--l-edge);
@@ -91,7 +91,7 @@ body.bt-mcp-screen.bt-mcp-look-auto {
 	--okbg: var(--l-okbg); --okt: var(--l-okt); --grey: var(--l-grey); --off: var(--l-off);
 }
 @media (prefers-color-scheme: dark) {
-	body.bt-mcp-screen.bt-mcp-look-auto {
+.ss[data-look="auto"] {
 		color-scheme: dark;
 		--page: var(--d-page); --card: var(--d-card); --soft: var(--d-soft); --ink: var(--d-ink);
 		--mut: var(--d-mut); --line: var(--d-line); --box: var(--d-box); --edge: var(--d-edge);
@@ -113,21 +113,47 @@ body.bt-mcp-screen.bt-mcp-look-auto {
 	padding-bottom: 48px;
 }
 
-/* Full-bleed background on this screen only, including behind the footer. */
+/* Full-bleed background on this screen only, including behind the footer.
+   The palette itself stays on .ss; these page wrappers only need the page color. */
 body.bt-mcp-screen #wpwrap,
 body.bt-mcp-screen #wpcontent,
 body.bt-mcp-screen #wpbody,
-body.bt-mcp-screen #wpbody-content { background: var(--page); }
+body.bt-mcp-screen #wpbody-content { background: #F0F0F1; }
+body.bt-mcp-screen.bt-mcp-look-dark #wpwrap,
+body.bt-mcp-screen.bt-mcp-look-dark #wpcontent,
+body.bt-mcp-screen.bt-mcp-look-dark #wpbody,
+body.bt-mcp-screen.bt-mcp-look-dark #wpbody-content { background: #0F1216; }
+@media (prefers-color-scheme: dark) {
+	body.bt-mcp-screen.bt-mcp-look-auto #wpwrap,
+	body.bt-mcp-screen.bt-mcp-look-auto #wpcontent,
+	body.bt-mcp-screen.bt-mcp-look-auto #wpbody,
+	body.bt-mcp-screen.bt-mcp-look-auto #wpbody-content { background: #0F1216; }
+}
 body.bt-mcp-screen #wpcontent { padding-left: 0; }
 body.bt-mcp-screen #wpbody-content { padding-bottom: 0; }
-body.bt-mcp-screen #wpfooter { color: var(--mut); }
+body.bt-mcp-screen #wpfooter { color: #4A5665; }
+body.bt-mcp-screen #wpfooter a { color: #2559D6; }
+body.bt-mcp-screen.bt-mcp-look-dark #wpfooter { color: #ACB7C6; }
+body.bt-mcp-screen.bt-mcp-look-dark #wpfooter a { color: #6EA8FF; }
+@media (prefers-color-scheme: dark) {
+	body.bt-mcp-screen.bt-mcp-look-auto #wpfooter { color: #ACB7C6; }
+	body.bt-mcp-screen.bt-mcp-look-auto #wpfooter a { color: #6EA8FF; }
+}
 body.bt-mcp-screen .wrap.bt-mcp-wrap { margin: 0; max-width: none; }
 body.bt-mcp-screen #wpbody-content > .notice { margin: 0 20px 12px; }
 
 .ss button, .ss input, .ss select { font: inherit; box-sizing: border-box; }
 .ss button { cursor: pointer; }
 .ss h1, .ss h2, .ss h3 { font-weight: 600; }
-.ss :focus-visible, .ss label:has(input:focus-visible) { outline: 2px solid #6EA8FF; outline-offset: 2px; }
+.ss :focus-visible, .ss label:has(input:focus-visible) { outline: 2px solid var(--leadh); outline-offset: 2px; }
+.ss[data-look="light"] .ss-header :focus-visible,
+.ss[data-look="light"] .ss-header label:has(input:focus-visible),
+.ss[data-look="auto"] .ss-header :focus-visible,
+.ss[data-look="auto"] .ss-header label:has(input:focus-visible) { outline-color: #fff; }
+@media (prefers-color-scheme: dark) {
+	.ss[data-look="auto"] .ss-header :focus-visible,
+	.ss[data-look="auto"] .ss-header label:has(input:focus-visible) { outline-color: var(--leadh); }
+}
 
 .ss .ss-inner { max-width: 1120px; margin: 0 auto; padding: 24px 20px 0; box-sizing: border-box; }
 .ss-header { background: var(--head); color: #fff; }

@@ -167,9 +167,10 @@ class BT_MCP_Ability_Owner {
 	public static function undo_for( $name, $input ) {
 		$name = (string) $name;
 		if ( 0 === strpos( $name, 'wpcode/' ) ) {
-			$input = is_array( $input ) ? $input : array();
+			$input  = is_array( $input ) ? $input : array();
+			$active = isset( $input['active'] ) ? $input['active'] : null;
 			return array(
-				'action'  => 'wpcode_off',
+				'action'  => ( false === $active || '0' === (string) $active || 0 === $active || 'false' === strtolower( (string) $active ) ) ? 'wpcode_on' : 'wpcode_off',
 				'id'      => isset( $input['id'] ) ? (int) $input['id'] : 0,
 				'ability' => true,
 			);

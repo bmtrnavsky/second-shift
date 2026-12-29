@@ -89,6 +89,14 @@ const GROUPS = [
   'test_activity_undo_deletes_absent_option',
   'test_undo_permission_parity',
   'test_last_night_counts_changes_only',
+  'test_undo_after_sha_under_lock',
+  'test_undo_eligibility_theme_mod_and_template_title',
+  'test_activity_undo_wpcode',
+  'test_undo_per_target_plugin_and_permalink_probe',
+  'test_activity_rollback_labels_and_args_hints',
+  'test_held_email_token_and_queue_limits',
+  'test_health_unknown_backup_chip_and_look_readback',
+  'test_approve_failure_message_and_b7_reason',
 ];
 
 function walk(dir, out = []) {
@@ -140,6 +148,10 @@ const makePhp = async () => {
     sources[path.relative(PLUGIN, f).replace(/\\/g, '/')] = fs.readFileSync(f, 'utf8').replace(/\r\n/g, '\n');
   }
   const srcB64 = Buffer.from(JSON.stringify(sources), 'utf8').toString('base64');
+  const assetB64 = Buffer.from(JSON.stringify({
+    css: fs.readFileSync(path.join(PLUGIN, 'includes/admin/assets/bt-mcp-admin.css'), 'utf8'),
+    js: fs.readFileSync(path.join(PLUGIN, 'includes/admin/assets/bt-mcp-admin.js'), 'utf8'),
+  }), 'utf8').toString('base64');
   const stubs = STUBS.map((f) => stripOpen(fs.readFileSync(f, 'utf8'))).join('\n');
   const coreApi = CORE_API.map((f) => stripDeclare(stripOpen(fs.readFileSync(f, 'utf8')))).join('\n');
   const fixture = stripOpen(fs.readFileSync(FIXTURE, 'utf8'));
@@ -151,6 +163,7 @@ const makePhp = async () => {
 
   const footer =
     "\n$GLOBALS['plugin_sources'] = json_decode( base64_decode('" + srcB64 + "'), true );\n" +
+    "$GLOBALS['card5a_assets'] = json_decode( base64_decode('" + assetB64 + "'), true );\n" +
     "BT_MCP_Ability_Owner::watch();\n" +
     "add_action( 'wp_abilities_api_categories_init', 'c2_register_categories' );\n" +
     "add_action( 'wp_abilities_api_init', 'c2_register_abilities' );\n" +

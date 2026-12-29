@@ -24,6 +24,7 @@ define( 'BT_MCP_VERSION', '0.1.0' );
 define( 'BT_MCP_DIR', WP_PLUGIN_DIR . '/bt-mcp/' );
 define( 'BT_MCP_FILE', WP_PLUGIN_DIR . '/bt-mcp/bt-mcp.php' );
 define( 'HOUR_IN_SECONDS', 3600 );
+define( 'MINUTE_IN_SECONDS', 60 );
 define( 'DAY_IN_SECONDS', 86400 );
 define( 'ARRAY_A', 'ARRAY_A' );
 
@@ -590,6 +591,9 @@ function current_user_can( $cap, $object_id = null ) {
 		return ! empty( $GLOBALS['caps']['promote_users'] );
 	}
 	if ( 'activate_plugin' === $cap ) {
+		if ( ! empty( $GLOBALS['caps']['activate_plugin_deny'] ) && in_array( (string) $object_id, (array) $GLOBALS['caps']['activate_plugin_deny'], true ) ) {
+			return false;
+		}
 		return ! empty( $GLOBALS['caps']['activate_plugins'] );
 	}
 	$me = get_userdata( (int) $GLOBALS['user_id'] );
@@ -1292,8 +1296,8 @@ function bt_mcp_test_table_select( $table, $sql ) {
 	if ( preg_match( '/ORDER BY id DESC/', $sql ) ) {
 		$out = array_reverse( $out );
 	}
-	if ( preg_match( '/LIMIT\s+(\d+)/', $sql, $l ) ) {
-		$out = array_slice( $out, 0, (int) $l[1] );
+	if ( preg_match( '/LIMIT\s+(\d+)(?:\s+OFFSET\s+(\d+))?/', $sql, $l ) ) {
+		$out = array_slice( $out, isset( $l[2] ) ? (int) $l[2] : 0, (int) $l[1] );
 	}
 	return $out;
 }

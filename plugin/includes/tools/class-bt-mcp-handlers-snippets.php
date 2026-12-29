@@ -1267,7 +1267,7 @@ function bt_mcp_handle_wp_activate_snippet( $args ) {
 	);
 	if ( ! $health ) {
 		$out['health_note'] = 'The site check was not run for this activation.';
-		BT_MCP_Change_Guard::cancel_change( $guard );
+		BT_MCP_Change_Guard::complete_change( $guard );
 		return $out;
 	}
 
@@ -1319,7 +1319,7 @@ function bt_mcp_handle_wp_activate_snippet( $args ) {
 	if ( 'unknown' === $cmp['state'] ) {
 		$out['health_note'] = 'The site could not be fetched from itself (loopback), so the snippet is active but unverified. Check the site in a browser.';
 	}
-	BT_MCP_Change_Guard::cancel_change( $guard );
+	BT_MCP_Change_Guard::complete_change( $guard );
 	return $out;
 }
 

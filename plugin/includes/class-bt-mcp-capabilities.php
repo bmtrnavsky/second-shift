@@ -487,12 +487,13 @@ class BT_MCP_Capabilities {
 	 * parking user, tool and arguments; valid 60 minutes, once. Only the
 	 * hash is stored.
 	 *
-	 * @param int    $user_id   User the call runs as.
-	 * @param string $tool_name Tool name.
-	 * @param array  $args      Call arguments.
+	 * @param int         $user_id   User the call runs as.
+	 * @param string      $tool_name Tool name.
+	 * @param array       $args      Call arguments.
+	 * @param string|null $binding   Precomputed binding (a held email's call), or null to derive it from args.
 	 * @return array|WP_Error {approval_token, expires_at}
 	 */
-	public static function issue_approval( $user_id, $tool_name, $args ) {
+	public static function issue_approval( $user_id, $tool_name, $args, $binding = null ) {
 		$token   = bin2hex( random_bytes( 24 ) );
 		$expires = time() + HOUR_IN_SECONDS;
 		$rows    = self::approvals();
@@ -500,7 +501,7 @@ class BT_MCP_Capabilities {
 			'hash'    => hash( 'sha256', $token ),
 			'user_id' => (int) $user_id,
 			'tool'    => (string) $tool_name,
-			'binding' => self::binding( $tool_name, (array) $args ),
+			'binding' => null === $binding ? self::binding( $tool_name, (array) $args ) : (string) $binding,
 			'expires' => $expires,
 			'used'    => 0,
 		);

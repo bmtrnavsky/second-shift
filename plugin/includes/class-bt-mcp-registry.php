@@ -1312,6 +1312,10 @@ public static function search_tools( $args ) {
 		}
 
 		$hold_started = false;
+		if ( class_exists( 'BT_MCP_Change_Guard' ) ) {
+			// The guarded change fingerprints the undo row itself, under its lock.
+			BT_MCP_Change_Guard::arm_after( $undo_id, $name, $handler_args );
+		}
 		if ( class_exists( 'BT_MCP_Mail_Hold' ) && ! BT_MCP_Risk::is_preview( $name, $handler_args ) ) {
 			BT_MCP_Mail_Hold::start( $name, $handler_args, self::mail_context( $name, $handler_args, $verdict, $exec, $open_row, $approval ) );
 			$hold_started = true;
@@ -1334,6 +1338,9 @@ public static function search_tools( $args ) {
 			self::$approved_call = false;
 		} catch ( Throwable $e ) {
 			self::$approved_call = false;
+			if ( class_exists( 'BT_MCP_Change_Guard' ) ) {
+				BT_MCP_Change_Guard::disarm_after();
+			}
 			if ( $hold_started ) {
 				BT_MCP_Mail_Hold::finish();
 			}
@@ -1391,13 +1398,26 @@ public static function search_tools( $args ) {
 		// retry needs a fresh token from the owner.
 		if ( $undo_id > 0 ) {
 			BT_MCP_Undo::link( $undo_id, $result );
-			if ( ! is_wp_error( $result ) && ! $no_change && ! BT_MCP_Risk::is_preview( $name, $handler_args ) ) {
-				try {
-					BT_MCP_Undo::record_after( $undo_id, $name, $handler_args );
-				} catch ( Throwable $e ) {
-					// The fingerprint is only for the owner's one-click undo.
+			if ( is_wp_error( $result ) ) {
+				BT_MCP_Undo::clear_after( $undo_id );
+			} elseif ( ! BT_MCP_Risk::is_preview( $name, $handler_args ) ) {
+				if ( $no_change ) {
+					// A no-op offers no one-click undo, even if the lock guard stamped one.
+					BT_MCP_Undo::clear_after( $undo_id );
+				} elseif ( class_exists( 'BT_MCP_Change_Guard' ) ) {
+					// Unguarded tools record here; a guarded change already did, under its lock.
+					BT_MCP_Change_Guard::flush_after();
+				} else {
+					try {
+						BT_MCP_Undo::record_after( $undo_id, $name, $handler_args );
+					} catch ( Throwable $e ) {
+						// The fingerprint is only for the owner's one-click undo.
+					}
 				}
 			}
+		}
+		if ( class_exists( 'BT_MCP_Change_Guard' ) ) {
+			BT_MCP_Change_Guard::disarm_after();
 		}
 		if ( $open_row ) {
 			// The claimed row is consumed: final steps close it; a non-final
@@ -1425,6 +1445,10 @@ public static function search_tools( $args ) {
 			return self::with_mode( $result );
 		}
 		self::close( $attempt_id, $name, $tool_args, 'ok', $tail );
+		if ( '' !== $approval && class_exists( 'BT_MCP_Queue' ) ) {
+			// A token issued for a held email lets the repeated call send it and close that row.
+			BT_MCP_Queue::settle_emails_for_binding( BT_MCP_Queue::binding( $name, $handler_args ) );
+		}
 		if ( $yolo_risky ) {
 			$audit_ref = $attempt_id > 0 ? $attempt_id : 0;
 			$noted_id  = BT_MCP_Queue::available() ? BT_MCP_Queue::note( $name, $handler_args, $smart_park, $mode, $audit_ref, $undo_id ) : false;
