@@ -278,24 +278,44 @@ class BT_MCP_Accounts {
 	/**
 	 * Lock the list while one change reads, edits and writes it, so two
 	 * requests cannot both save a whole list and undo each other. Uses the
-	 * site's one-at-a-time change lock (a database named lock when the host
-	 * supports it).
+	 * database named lock; a host without it refuses the change instead of
+	 * risking two writers.
 	 *
 	 * @return true|WP_Error
 	 */
 	private static function lock_acquire() {
-		$got = BT_MCP_Change_Lock::acquire();
-		if ( is_wp_error( $got ) ) {
-			return new WP_Error( 'bt_mcp_accounts_busy', 'Another change to the allowed accounts is in progress. Reload the page and try again.' );
+		global $wpdb;
+		if ( ! is_object( $wpdb ) || ! method_exists( $wpdb, 'get_var' ) ) {
+			return new WP_Error( 'bt_mcp_accounts_busy', 'The allowed accounts cannot be changed right now. Try again.' );
 		}
-		return true;
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared -- SELECT GET_LOCK is a locking call, not a row read; the name is bound by prepare().
+		$got = $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, 0)', self::lock_name() ) );
+		if ( '1' === (string) $got || 1 === $got ) {
+			return true;
+		}
+		return new WP_Error( 'bt_mcp_accounts_busy', 'Another change to the allowed accounts is in progress. Reload the page and try again.' );
 	}
 
 	/**
-	 * Release the change lock held for this list write.
+	 * Release the database named lock held for this list write.
 	 */
 	private static function lock_release() {
-		BT_MCP_Change_Lock::release();
+		global $wpdb;
+		if ( is_object( $wpdb ) && method_exists( $wpdb, 'get_var' ) ) {
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared -- RELEASE_LOCK releases the named lock; the name is bound by prepare().
+			$wpdb->get_var( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', self::lock_name() ) );
+		}
+	}
+
+	/**
+	 * Named lock name: table prefix plus a fixed suffix, capped for MySQL.
+	 *
+	 * @return string
+	 */
+	private static function lock_name() {
+		global $wpdb;
+		$prefix = is_object( $wpdb ) && isset( $wpdb->prefix ) ? (string) $wpdb->prefix : '';
+		return substr( 'bt_mcp_' . $prefix . 'accounts', 0, 64 );
 	}
 
 	/**
@@ -339,9 +359,6 @@ class BT_MCP_Accounts {
 				if ( '' !== $entry['uuid'] && '' !== $row['uuid'] && hash_equals( $row['uuid'], $entry['uuid'] ) ) {
 					return new WP_Error( 'bt_mcp_uuid_in_use', 'That Application Password is already used by another account on the list.', array( 'status' => 409 ) );
 				}
-			}
-			if ( ! BT_MCP_Change_Lock::held() ) {
-				return new WP_Error( 'bt_mcp_accounts_busy', 'Another change to the allowed accounts is in progress. Reload the page and try again.' );
 			}
 			$list[] = $entry;
 			$before = self::stored();
@@ -424,9 +441,6 @@ class BT_MCP_Accounts {
 			if ( ! $found ) {
 				return new WP_Error( 'bt_mcp_account_missing', 'That account is not on the list. Nothing changed.', array( 'status' => 404 ) );
 			}
-			if ( ! BT_MCP_Change_Lock::held() ) {
-				return new WP_Error( 'bt_mcp_accounts_busy', 'Another change to the allowed accounts is in progress. Reload the page and try again.' );
-			}
 			$before = self::stored();
 			if ( ! self::save( $kept ) ) {
 				BT_MCP_Audit::log( 'bt-mcp/admin-accounts', array(), 'error', 'allowed account remove read-back mismatch' );
@@ -490,6 +504,10 @@ class BT_MCP_Accounts {
 	 * @return true|WP_Error
 	 */
 	public static function approval_error( $row ) {
+		if ( function_exists( 'wp_cache_delete' ) ) {
+			// Another request may have changed the list since this one started.
+			wp_cache_delete( self::OPTION, 'options' );
+		}
 		$user_id = isset( $row['user_id'] ) ? (int) $row['user_id'] : 0;
 		$list    = self::all();
 		$entry   = $list ? self::entry_for_user( $user_id ) : null;

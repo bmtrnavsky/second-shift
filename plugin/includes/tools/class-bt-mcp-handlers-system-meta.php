@@ -176,11 +176,13 @@ function bt_mcp_handle_wp_audit_list( $args ) {
 		$tool_name = isset( $row['tool_name'] ) ? (string) $row['tool_name'] : '';
 		$detail    = isset( $row['detail'] ) ? (string) $row['detail'] : '';
 		$target    = isset( $row['target'] ) ? (string) $row['target'] : '';
+		$args_hash = isset( $row['args_hash'] ) ? (string) $row['args_hash'] : '';
 		if ( 'bt-mcp/admin-pin' === $tool_name ) {
 			// Pin rows name the allowed account and password prefix; MCP
 			// must not expose who is on the allowed-account list.
-			$detail = 'pin settings changed';
-			$target = '';
+			$detail    = 'pin settings changed';
+			$target    = '';
+			$args_hash = '';
 		}
 		$item = array(
 			'id'         => (int) $row['id'],
@@ -188,7 +190,7 @@ function bt_mcp_handle_wp_audit_list( $args ) {
 			'tool_name'  => $tool_name,
 			'result'     => isset( $row['result'] ) ? (string) $row['result'] : '',
 			'user_id'    => isset( $row['user_id'] ) ? (int) $row['user_id'] : 0,
-			'args_hash'  => isset( $row['args_hash'] ) ? (string) $row['args_hash'] : '',
+			'args_hash'  => $args_hash,
 			'target'     => bt_mcp_system_redact( $target ),
 			'detail'     => bt_mcp_system_redact( $detail ),
 		);

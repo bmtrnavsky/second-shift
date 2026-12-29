@@ -444,7 +444,7 @@ function test_activity_isolation() {
 			$pin = $item;
 		}
 	}
-	c5b_ok( $pin && '' === (string) $pin['target'] && 'pin settings changed' === (string) $pin['detail'], 'wp_audit_list hides the allowed account and UUID on pin rows' );
+	c5b_ok( $pin && '' === (string) $pin['target'] && '' === (string) $pin['args_hash'] && 'pin settings changed' === (string) $pin['detail'], 'wp_audit_list hides the allowed account, args hash and UUID on pin rows' );
 }
 
 function test_morning_report_account() {
@@ -836,11 +836,11 @@ function test_account_save_rollback_and_screen() {
 	c5b_eq( 2, count( BT_MCP_Accounts::all() ), 'failed decline left the account on the list' );
 	c5b_eq( 'pending', (string) BT_MCP_Queue::get( $row['approval_id'] )['status'], 'failed decline left the waiting call pending' );
 
-	// Without named locks, the change lock falls back to an option row and releases it.
+	// A host without database named locks refuses the change (no unsafe fallback).
 	$GLOBALS['no_named_lock'] = true;
 	$r = BT_MCP_Accounts::add( 4, '', '', true );
 	$GLOBALS['no_named_lock'] = false;
-	c5b_ok( is_array( $r ) && null === get_option( 'bt_mcp_change_lock', null ), 'account change uses the option lock fallback when named locks are unavailable' );
+	c5b_code( $r, 'bt_mcp_accounts_busy', 'account change is refused when the database lock feature is unavailable' );
 }
 
 function test_held_email_settle_account_scope() {

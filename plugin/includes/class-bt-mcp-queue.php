@@ -516,7 +516,7 @@ class BT_MCP_Queue {
 	 * @param WP_Error $error Refusal.
 	 */
 	private static function decline_row( $id, $error ) {
-		self::update(
+		$ok = self::update(
 			(int) $id,
 			array(
 				'status'     => 'rejected',
@@ -525,6 +525,9 @@ class BT_MCP_Queue {
 				'result'     => substr( 'declined: ' . $error->get_error_code(), 0, 1000 ),
 			)
 		);
+		if ( ! $ok && class_exists( 'BT_MCP_Audit' ) ) {
+			BT_MCP_Audit::log( 'bt-mcp/admin-accounts', array(), 'error', 'waiting call not declined' );
+		}
 	}
 
 	/**
@@ -893,8 +896,12 @@ class BT_MCP_Queue {
 	 */
 	public static function close_by_binding( $tool, $args, $approval_id = '' ) {
 		global $wpdb;
-		$row = self::pending_row( $tool, $args );
-		if ( ! $row || ( '' !== (string) $approval_id && (string) $row['approval_id'] !== (string) $approval_id ) ) {
+		if ( '' !== (string) $approval_id ) {
+			$row = self::find( "user_id = %d AND approval_id = %s AND type = 'call' AND status IN ('pending','stale')", array( (int) get_current_user_id(), (string) $approval_id ) );
+		} else {
+			$row = self::pending_row( $tool, $args );
+		}
+		if ( ! $row ) {
 			return true;
 		}
 		$table = self::table();
