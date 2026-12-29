@@ -2338,6 +2338,8 @@ function test_ability_policy() {
 	// The settings POST refuses a stale form that omits the state field.
 	$GLOBALS['user_id'] = 1;
 	$GLOBALS['settings_errors'] = array();
+	$GLOBALS['pagenow'] = 'options-general.php';
+	$_GET = array( 'page' => 'bt-mcp' );
 	$_POST = array(
 		'bt_mcp_save_ability_policy'          => 'Save',
 		'bt_mcp_ability_policy'               => array( 'pa/fp-test' => 'run' ),
@@ -2346,6 +2348,8 @@ function test_ability_policy() {
 	);
 	BT_MCP_Admin::save();
 	$_POST = array();
+	$_GET = array();
+	unset( $GLOBALS['pagenow'] );
 	$last = end( $GLOBALS['settings_errors'] );
 	eq( is_array( $last ) ? $last[0] : '', 'bt_mcp_policy_stale', 'stale-post: missing state refused' );
 	eq( get_option( 'bt_mcp_ability_policy' )['pa/fp-test']['choice'], 'ask', 'stale-post: Ask kept' );

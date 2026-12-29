@@ -496,6 +496,20 @@ class BT_MCP_Audit {
 	}
 
 	/**
+	 * Highest row id for one user, so an approval replay reports only its
+	 * own account's audit row.
+	 *
+	 * @param int $user_id User ID.
+	 * @return int
+	 */
+	public static function max_id_for_user( $user_id ) {
+		global $wpdb;
+		$table = self::table();
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $table is $wpdb->prefix plus a constant; the user id is bound.
+		return (int) $wpdb->get_var( $wpdb->prepare( "SELECT MAX(id) FROM {$table} WHERE user_id = %d", (int) $user_id ) );
+	}
+
+	/**
 	 * Delete rows older than the retention window.
 	 */
 	public static function prune() {

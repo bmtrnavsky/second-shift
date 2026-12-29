@@ -1446,8 +1446,11 @@ public static function search_tools( $args ) {
 		}
 		self::close( $attempt_id, $name, $tool_args, 'ok', $tail );
 		if ( '' !== $approval && class_exists( 'BT_MCP_Queue' ) ) {
-			// A token issued for a held email lets the repeated call send it and close that row.
-			BT_MCP_Queue::settle_emails_for_binding( BT_MCP_Queue::binding( $name, $handler_args ) );
+			// A token issued for a held email lets the repeated call send it
+			// and closes only the row the token was issued for.
+			$approval_row = class_exists( 'BT_MCP_Capabilities' ) && method_exists( 'BT_MCP_Capabilities', 'approval_row' ) ? BT_MCP_Capabilities::approval_row( $approval ) : null;
+			$approval_id  = is_array( $approval_row ) && ! empty( $approval_row['approval_id'] ) ? (string) $approval_row['approval_id'] : '';
+			BT_MCP_Queue::settle_emails_for_binding( BT_MCP_Queue::binding( $name, $handler_args ), $approval_id );
 		}
 		if ( $yolo_risky ) {
 			$audit_ref = $attempt_id > 0 ? $attempt_id : 0;

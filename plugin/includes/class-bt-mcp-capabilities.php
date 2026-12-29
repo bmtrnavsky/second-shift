@@ -452,6 +452,22 @@ class BT_MCP_Capabilities {
 	}
 
 	/**
+	 * One stored approval-token row by its hash, or null.
+	 *
+	 * @param string $hash SHA-256 token hash.
+	 * @return array|null
+	 */
+	public static function approval_row( $hash ) {
+		$hash = (string) $hash;
+		foreach ( self::approvals() as $row ) {
+			if ( isset( $row['hash'] ) && hash_equals( (string) $row['hash'], $hash ) ) {
+				return $row;
+			}
+		}
+		return null;
+	}
+
+	/**
 	 * Save approvals and verify by read-back.
 	 *
 	 * @param array $rows Rows.

@@ -134,6 +134,17 @@ function bt_mcp_rest_credential_guard( $route ) {
 }
 
 /**
+ * Whether a validated REST route targets the users collection.
+ *
+ * @param string $route Validated route.
+ * @return bool
+ */
+function bt_mcp_rest_users_route( $route ) {
+	$segments = explode( '/', ltrim( strtolower( (string) $route ), '/' ) );
+	return isset( $segments[2] ) && 'users' === $segments[2];
+}
+
+/**
  * Allowlist for wp_rest_write: the collections an agent may write through the
  * escape hatch. Everything else (users, plugins, themes, settings, block
  * directory, application passwords, any CPT or third-party route) has a
@@ -252,6 +263,9 @@ function bt_mcp_handle_wp_rest_read( $args ) {
 	$credential = bt_mcp_rest_credential_guard( $route );
 	if ( is_wp_error( $credential ) ) {
 		return $credential;
+	}
+	if ( bt_mcp_rest_users_route( $route ) && ! current_user_can( 'list_users' ) ) {
+		return new WP_Error( 'bt_mcp_route_refused', 'Reading the users collection needs list_users. Use the dedicated users tools if your account is allowed.', array( 'status' => 403 ) );
 	}
 
 	$request = new WP_REST_Request( 'GET', $route );

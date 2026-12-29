@@ -157,6 +157,8 @@ function bt_mcp_test_reset() {
 	$GLOBALS['table_insert_fail'] = array();
 	$GLOBALS['table_mangle']   = array();
 	$GLOBALS['audit_insert_fail'] = false;
+	$GLOBALS['query_fail_pattern'] = '';
+	$GLOBALS['audit_global_max_bump'] = 0;
 	$GLOBALS['next_user_id']   = 10;
 	$GLOBALS['next_post_id']   = 100;
 	$GLOBALS['plugin_updates'] = array();
@@ -1088,7 +1090,16 @@ class BT_MCP_Test_WPDB {
 			return 1;
 		}
 		if ( preg_match( '/^SELECT MAX\(id\) FROM wp_bt_mcp_audit$/', trim( $sql ) ) ) {
-			return count( $GLOBALS['audit_rows'] );
+			return count( $GLOBALS['audit_rows'] ) + (int) ( $GLOBALS['audit_global_max_bump'] ?? 0 );
+		}
+		if ( preg_match( '/^SELECT MAX\(id\) FROM wp_bt_mcp_audit WHERE user_id = (\d+)$/', trim( $sql ), $mm ) ) {
+			$max = 0;
+			foreach ( $GLOBALS['audit_rows'] as $i => $r ) {
+				if ( (int) ( isset( $r['user_id'] ) ? $r['user_id'] : 0 ) === (int) $mm[1] ) {
+					$max = $i + 1;
+				}
+			}
+			return $max;
 		}
 		if ( preg_match( '/^SELECT COUNT\(\*\) FROM wp_bt_mcp_audit(.*)$/s', trim( $sql ), $am ) ) {
 			$where = $am[1];
@@ -1152,6 +1163,9 @@ class BT_MCP_Test_WPDB {
 
 	public function query( $sql ) {
 		$this->queries[] = $sql;
+		if ( ! empty( $GLOBALS['query_fail_pattern'] ) && preg_match( $GLOBALS['query_fail_pattern'], $sql ) ) {
+			return false;
+		}
 		if ( preg_match( "/^DELETE FROM wp_options WHERE option_name = '((?:[^'\\\\]|\\\\.)*)' AND option_value = '((?:[^'\\\\]|\\\\.)*)'$/s", trim( $sql ), $m ) ) {
 			$name = stripslashes( $m[1] );
 			$want = stripslashes( $m[2] );

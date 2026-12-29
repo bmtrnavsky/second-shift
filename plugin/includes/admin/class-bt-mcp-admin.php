@@ -329,11 +329,11 @@ class BT_MCP_Admin {
 	 */
 	private static function on_own_screen() {
 		global $pagenow;
-		if ( isset( $pagenow ) && 'options-general.php' !== (string) $pagenow ) {
+		if ( ! isset( $pagenow ) || 'options-general.php' !== (string) $pagenow ) {
 			return false;
 		}
 		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- page address only.
-		if ( isset( $_GET['page'] ) && 'bt-mcp' !== sanitize_key( wp_unslash( $_GET['page'] ) ) ) {
+		if ( ! isset( $_GET['page'] ) || ! is_string( $_GET['page'] ) || 'bt-mcp' !== wp_unslash( $_GET['page'] ) ) {
 			return false;
 		}
 		return true;
@@ -398,7 +398,7 @@ class BT_MCP_Admin {
 			return $pins;
 		}
 		$old_connecting = (int) get_option( 'bt_mcp_connecting_user', 0 );
-		$old_admin      = (int) get_option( 'bt_mcp_admin_user', 0 );
+		$old_admin      = class_exists( 'BT_MCP_Capabilities' ) ? (int) BT_MCP_Capabilities::admin_user_id() : (int) get_option( 'bt_mcp_admin_user', 0 );
 		$old_uuid       = (string) get_option( 'bt_mcp_app_password_uuid', '' );
 		if ( class_exists( 'BT_MCP_Accounts' ) ) {
 			// The allowed-account list is changed only by Add account and
@@ -462,7 +462,7 @@ class BT_MCP_Admin {
 			BT_MCP_Audit::log( 'bt-mcp/admin-pin', $args, 'denied', 'bt_mcp_admin_lacks_cap' );
 			return new WP_Error( 'bt_mcp_admin_lacks_cap', 'The admin user (dangerous tools) must hold manage_options.' );
 		}
-		$old = (int) get_option( 'bt_mcp_admin_user', 0 );
+		$old = class_exists( 'BT_MCP_Capabilities' ) ? (int) BT_MCP_Capabilities::admin_user_id() : (int) get_option( 'bt_mcp_admin_user', 0 );
 		if ( $old > 0 && $old !== (int) get_current_user_id() && get_userdata( $old ) ) {
 			// Only the designated admin may hand over the approvals role; a
 			// second administrator on the allow list cannot take it.

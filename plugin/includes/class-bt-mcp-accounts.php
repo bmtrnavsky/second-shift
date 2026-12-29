@@ -264,50 +264,38 @@ class BT_MCP_Accounts {
 		if ( ! $ok ) {
 			return false;
 		}
-		$user_id = (int) $legacy[0]['user_id'];
-		$pending = '';
 		if ( class_exists( 'BT_MCP_Queue' ) && method_exists( 'BT_MCP_Queue', 'decline_pending' ) ) {
 			// 1.0.2 waiting rows never recorded their password, so they
 			// cannot be checked against a deletion or a rotated pin.
-			$n       = BT_MCP_Queue::decline_pending( $user_id, '', 'declined: password not recorded before upgrade' );
-			$pending = ' declined=' . (int) $n;
+			BT_MCP_Queue::decline_pending( (int) $legacy[0]['user_id'], '', 'declined: password not recorded before upgrade' );
 		}
 		if ( class_exists( 'BT_MCP_Audit' ) ) {
-			BT_MCP_Audit::log( 'bt-mcp/admin-accounts', array( 'user_id' => $user_id ), 'ok', 'migrated account=' . $user_id . ' password=' . ( '' !== $legacy[0]['uuid'] ? 'pinned' : 'any' ) . $pending );
+			BT_MCP_Audit::log( 'bt-mcp/admin-accounts', array(), 'ok', 'allowed accounts moved from the old single account' );
 		}
 		return $ok;
 	}
 
 	/**
-	 * Keep the first entry in step with the old single-account save.
+	 * Lock the list while one change reads, edits and writes it, so two
+	 * requests cannot both save a whole list and undo each other. Uses the
+	 * site's one-at-a-time change lock (a database named lock when the host
+	 * supports it).
 	 *
-	 * @param int    $user_id User ID.
-	 * @param string $uuid    Application Password UUID or ''.
-	 * @return bool
+	 * @return true|WP_Error
 	 */
-	public static function sync_first( $user_id, $uuid ) {
-		$user_id = (int) $user_id;
-		if ( $user_id <= 0 ) {
-			return false;
+	private static function lock_acquire() {
+		$got = BT_MCP_Change_Lock::acquire();
+		if ( is_wp_error( $got ) ) {
+			return new WP_Error( 'bt_mcp_accounts_busy', 'Another change to the allowed accounts is in progress. Reload the page and try again.' );
 		}
-		$limit = '';
-		$rows  = array();
-		foreach ( self::all() as $entry ) {
-			if ( (int) $entry['user_id'] === $user_id ) {
-				$limit = (string) $entry['limit'];
-				continue;
-			}
-			$rows[] = $entry;
-		}
-		array_unshift(
-			$rows,
-			array(
-				'user_id' => $user_id,
-				'uuid'    => strtolower( trim( (string) $uuid ) ),
-				'limit'   => $limit,
-			)
-		);
-		return self::save( $rows );
+		return true;
+	}
+
+	/**
+	 * Release the change lock held for this list write.
+	 */
+	private static function lock_release() {
+		BT_MCP_Change_Lock::release();
 	}
 
 	/**
@@ -322,11 +310,11 @@ class BT_MCP_Accounts {
 	public static function add( $user_id, $uuid, $limit, $confirm ) {
 		$user_id = (int) $user_id;
 		if ( ! current_user_can( 'manage_options' ) ) {
-			BT_MCP_Audit::log( 'bt-mcp/admin-accounts', array( 'user_id' => $user_id ), 'denied', 'bt_mcp_forbidden add' );
+			BT_MCP_Audit::log( 'bt-mcp/admin-accounts', array(), 'denied', 'bt_mcp_forbidden add' );
 			return new WP_Error( 'bt_mcp_forbidden', 'Changing the allowed accounts needs manage_options.', array( 'status' => 403 ) );
 		}
 		if ( true !== $confirm ) {
-			BT_MCP_Audit::log( 'bt-mcp/admin-accounts', array( 'user_id' => $user_id ), 'denied', 'bt_mcp_confirm_required add' );
+			BT_MCP_Audit::log( 'bt-mcp/admin-accounts', array(), 'denied', 'bt_mcp_confirm_required add' );
 			return new WP_Error( 'bt_mcp_confirm_required', 'Tick the confirm box to add this account. Nothing changed.', array( 'status' => 409 ) );
 		}
 		if ( $user_id <= 0 || ! get_userdata( $user_id ) ) {
@@ -334,30 +322,38 @@ class BT_MCP_Accounts {
 		}
 		$entry = self::clean_entry( $user_id, $uuid, $limit );
 		if ( is_wp_error( $entry ) ) {
-			BT_MCP_Audit::log( 'bt-mcp/admin-accounts', array( 'user_id' => $user_id ), 'denied', $entry->get_error_code() . ' add' );
+			BT_MCP_Audit::log( 'bt-mcp/admin-accounts', array(), 'denied', $entry->get_error_code() . ' add' );
 			return $entry;
 		}
-		$list = self::all();
-		foreach ( $list as $row ) {
-			if ( (int) $row['user_id'] === $user_id ) {
-				return new WP_Error( 'bt_mcp_account_exists', 'That account is already on the list. Remove it first to change its settings.', array( 'status' => 409 ) );
+		$lock = self::lock_acquire();
+		if ( is_wp_error( $lock ) ) {
+			BT_MCP_Audit::log( 'bt-mcp/admin-accounts', array(), 'denied', $lock->get_error_code() . ' add' );
+			return $lock;
+		}
+		try {
+			$list = self::all();
+			foreach ( $list as $row ) {
+				if ( (int) $row['user_id'] === $user_id ) {
+					return new WP_Error( 'bt_mcp_account_exists', 'That account is already on the list. Remove it first to change its settings.', array( 'status' => 409 ) );
+				}
+				if ( '' !== $entry['uuid'] && '' !== $row['uuid'] && hash_equals( $row['uuid'], $entry['uuid'] ) ) {
+					return new WP_Error( 'bt_mcp_uuid_in_use', 'That Application Password is already used by another account on the list.', array( 'status' => 409 ) );
+				}
 			}
-			if ( '' !== $entry['uuid'] && '' !== $row['uuid'] && hash_equals( $row['uuid'], $entry['uuid'] ) ) {
-				return new WP_Error( 'bt_mcp_uuid_in_use', 'That Application Password is already used by another account on the list.', array( 'status' => 409 ) );
+			$list[] = $entry;
+			$before = self::stored();
+			if ( ! self::save( $list ) ) {
+				BT_MCP_Audit::log( 'bt-mcp/admin-accounts', array(), 'error', 'allowed account add read-back mismatch' );
+				return new WP_Error( 'bt_mcp_write_mismatch', 'The account list did not read back as written. Nothing changed.', array( 'status' => 500 ) );
 			}
+			if ( ! BT_MCP_Audit::log( 'bt-mcp/admin-accounts', array(), 'ok', 'allowed account added' ) ) {
+				self::restore_stored( $before );
+				return new WP_Error( 'bt_mcp_audit_failed', 'The audit row could not be written, so the account list was left unchanged. Nothing changed.', array( 'status' => 500 ) );
+			}
+			return $entry;
+		} finally {
+			self::lock_release();
 		}
-		$list[] = $entry;
-		$detail = 'add account=' . $user_id . ' password=' . ( '' !== $entry['uuid'] ? 'pinned' : 'any' ) . ' limit=' . ( '' !== $entry['limit'] ? $entry['limit'] : 'none' );
-		$before = self::stored();
-		if ( ! self::save( $list ) ) {
-			BT_MCP_Audit::log( 'bt-mcp/admin-accounts', array( 'user_id' => $user_id ), 'error', $detail . ' read-back mismatch' );
-			return new WP_Error( 'bt_mcp_write_mismatch', 'The account list did not read back as written. Nothing changed.', array( 'status' => 500 ) );
-		}
-		if ( ! BT_MCP_Audit::log( 'bt-mcp/admin-accounts', array( 'user_id' => $user_id ), 'ok', $detail ) ) {
-			self::restore_stored( $before );
-			return new WP_Error( 'bt_mcp_audit_failed', 'The audit row could not be written, so the account list was left unchanged. Nothing changed.', array( 'status' => 500 ) );
-		}
-		return $entry;
 	}
 
 	/**
@@ -399,37 +395,51 @@ class BT_MCP_Accounts {
 	public static function remove( $user_id, $confirm ) {
 		$user_id = (int) $user_id;
 		if ( ! current_user_can( 'manage_options' ) ) {
-			BT_MCP_Audit::log( 'bt-mcp/admin-accounts', array( 'user_id' => $user_id ), 'denied', 'bt_mcp_forbidden remove' );
+			BT_MCP_Audit::log( 'bt-mcp/admin-accounts', array(), 'denied', 'bt_mcp_forbidden remove' );
 			return new WP_Error( 'bt_mcp_forbidden', 'Changing the allowed accounts needs manage_options.', array( 'status' => 403 ) );
 		}
 		if ( true !== $confirm ) {
-			BT_MCP_Audit::log( 'bt-mcp/admin-accounts', array( 'user_id' => $user_id ), 'denied', 'bt_mcp_confirm_required remove' );
+			BT_MCP_Audit::log( 'bt-mcp/admin-accounts', array(), 'denied', 'bt_mcp_confirm_required remove' );
 			return new WP_Error( 'bt_mcp_confirm_required', 'Tick the confirm box to remove this account. Nothing changed.', array( 'status' => 409 ) );
 		}
-		$list = self::all();
-		$kept = array();
-		$found = false;
-		foreach ( $list as $row ) {
-			if ( (int) $row['user_id'] === $user_id ) {
-				$found = true;
-				continue;
+		$lock = self::lock_acquire();
+		if ( is_wp_error( $lock ) ) {
+			BT_MCP_Audit::log( 'bt-mcp/admin-accounts', array(), 'denied', $lock->get_error_code() . ' remove' );
+			return $lock;
+		}
+		try {
+			$list  = self::all();
+			$kept  = array();
+			$found = false;
+			foreach ( $list as $row ) {
+				if ( (int) $row['user_id'] === $user_id ) {
+					$found = true;
+					continue;
+				}
+				$kept[] = $row;
 			}
-			$kept[] = $row;
+			if ( ! $found ) {
+				return new WP_Error( 'bt_mcp_account_missing', 'That account is not on the list. Nothing changed.', array( 'status' => 404 ) );
+			}
+			$before = self::stored();
+			if ( ! self::save( $kept ) ) {
+				BT_MCP_Audit::log( 'bt-mcp/admin-accounts', array(), 'error', 'allowed account remove read-back mismatch' );
+				return new WP_Error( 'bt_mcp_write_mismatch', 'The account list did not read back as written. Nothing changed.', array( 'status' => 500 ) );
+			}
+			$declined = class_exists( 'BT_MCP_Queue' ) && method_exists( 'BT_MCP_Queue', 'decline_pending' ) ? BT_MCP_Queue::decline_pending( $user_id, '', 'declined: account removed' ) : 0;
+			if ( false === $declined ) {
+				self::restore_stored( $before );
+				BT_MCP_Audit::log( 'bt-mcp/admin-accounts', array(), 'error', 'allowed account remove: waiting calls not declined' );
+				return new WP_Error( 'bt_mcp_accounts_decline_failed', 'The waiting calls for this account could not be declined, so the account was left on the list. Try again.', array( 'status' => 500 ) );
+			}
+			if ( ! BT_MCP_Audit::log( 'bt-mcp/admin-accounts', array(), 'ok', 'allowed account removed' ) ) {
+				self::restore_stored( $before );
+				return new WP_Error( 'bt_mcp_audit_failed', 'The audit row could not be written, so the account list was left unchanged.', array( 'status' => 500 ) );
+			}
+			return true;
+		} finally {
+			self::lock_release();
 		}
-		if ( ! $found ) {
-			return new WP_Error( 'bt_mcp_account_missing', 'That account is not on the list. Nothing changed.', array( 'status' => 404 ) );
-		}
-		$before = self::stored();
-		if ( ! self::save( $kept ) ) {
-			BT_MCP_Audit::log( 'bt-mcp/admin-accounts', array( 'user_id' => $user_id ), 'error', 'remove account=' . $user_id . ' read-back mismatch' );
-			return new WP_Error( 'bt_mcp_write_mismatch', 'The account list did not read back as written. Nothing changed.', array( 'status' => 500 ) );
-		}
-		$declined = class_exists( 'BT_MCP_Queue' ) && method_exists( 'BT_MCP_Queue', 'decline_pending' ) ? BT_MCP_Queue::decline_pending( $user_id, '', 'declined: account removed' ) : 0;
-		if ( ! BT_MCP_Audit::log( 'bt-mcp/admin-accounts', array( 'user_id' => $user_id ), 'ok', 'remove account=' . $user_id . ' declined=' . (int) $declined ) ) {
-			self::restore_stored( $before );
-			return new WP_Error( 'bt_mcp_audit_failed', 'The audit row could not be written, so the account list was left unchanged.', array( 'status' => 500 ) );
-		}
-		return true;
 	}
 
 	/**
@@ -458,7 +468,10 @@ class BT_MCP_Accounts {
 			return;
 		}
 		if ( class_exists( 'BT_MCP_Queue' ) && method_exists( 'BT_MCP_Queue', 'decline_pending' ) ) {
-			BT_MCP_Queue::decline_pending( (int) $user_id, $uuid, 'declined: password deleted' );
+			$declined = BT_MCP_Queue::decline_pending( (int) $user_id, $uuid, 'declined: password deleted' );
+			if ( false === $declined && class_exists( 'BT_MCP_Audit' ) ) {
+				BT_MCP_Audit::log( 'bt-mcp/admin-accounts', array(), 'error', 'password deletion: waiting calls not declined' );
+			}
 		}
 	}
 

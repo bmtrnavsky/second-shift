@@ -701,18 +701,26 @@ class BT_MCP_Queue {
 	}
 
 	/**
-	 * Settle the pending held email rows of one call binding after the
-	 * owner's one-time code let that call send its email.
+	 * Settle the held email row a one-time code was issued for after that
+	 * call sends its email. Only that row, the asking account and its
+	 * password are settled, so other held emails stay waiting.
 	 *
-	 * @param string $binding Call binding.
+	 * @param string $binding     Call binding.
+	 * @param string $approval_id Queue row the token was issued for.
 	 * @return int Rows settled.
 	 */
-	public static function settle_emails_for_binding( $binding ) {
+	public static function settle_emails_for_binding( $binding, $approval_id = '' ) {
 		global $wpdb;
-		$binding = (string) $binding;
-		$table   = self::table();
+		$binding     = (string) $binding;
+		$approval_id = (string) $approval_id;
+		if ( '' === $approval_id ) {
+			return 0;
+		}
+		$table = self::table();
+		$user  = (int) get_current_user_id();
+		$uuid  = self::current_app_password_uuid();
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- $table is prefix plus constant; values are bound by prepare(); a write is never cached.
-		$n = $wpdb->query( $wpdb->prepare( "UPDATE {$table} SET status = 'executed', args_enc = '', decided_by = %d, decided_at = %s, result = 'sent with a one-time code' WHERE type = 'email' AND binding = %s AND status IN ('pending','stale')", (int) get_current_user_id(), gmdate( 'Y-m-d H:i:s' ), $binding ) );
+		$n = $wpdb->query( $wpdb->prepare( "UPDATE {$table} SET status = 'executed', args_enc = '', decided_by = %d, decided_at = %s, result = 'sent with a one-time code' WHERE type = 'email' AND approval_id = %s AND binding = %s AND user_id = %d AND app_password_uuid = %s AND status IN ('pending','stale')", $user, gmdate( 'Y-m-d H:i:s' ), $approval_id, $binding, $user, $uuid ) );
 		return (int) $n;
 	}
 
@@ -997,7 +1005,7 @@ class BT_MCP_Queue {
 	 * @param int    $user_id User ID.
 	 * @param string $uuid    Application Password UUID, or '' for every call.
 	 * @param string $result  Short result note.
-	 * @return int Rows declined.
+	 * @return int|false Rows declined, or false when the database write failed.
 	 */
 	public static function decline_pending( $user_id, $uuid = '', $result = '' ) {
 		global $wpdb;
@@ -1008,15 +1016,19 @@ class BT_MCP_Queue {
 		$user  = (int) $user_id;
 		if ( '' === (string) $uuid ) {
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- $table is prefix plus a constant; all values are bound by prepare(); a write is never cached.
-			return (int) $wpdb->query( $wpdb->prepare( $sql, array( $now, $note, $user ) ) );
+			$n = $wpdb->query( $wpdb->prepare( $sql, array( $now, $note, $user ) ) );
+			return false === $n ? false : (int) $n;
 		}
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- $table is prefix plus a constant; all values are bound by prepare(); a write is never cached.
-		$n = (int) $wpdb->query( $wpdb->prepare( $sql . ' AND app_password_uuid = %s', array( $now, $note, $user, strtolower( trim( (string) $uuid ) ) ) ) );
+		$n = $wpdb->query( $wpdb->prepare( $sql . ' AND app_password_uuid = %s', array( $now, $note, $user, strtolower( trim( (string) $uuid ) ) ) ) );
+		if ( false === $n ) {
+			return false;
+		}
 		// A row with no recorded password (carried over from 1.0.2) cannot
 		// be attributed: a password delete declines it too.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- $table is prefix plus a constant; all values are bound by prepare(); a write is never cached.
-		$n += (int) $wpdb->query( $wpdb->prepare( $sql . " AND app_password_uuid = ''", array( $now, $note, $user ) ) );
-		return $n;
+		$m = $wpdb->query( $wpdb->prepare( $sql . " AND app_password_uuid = ''", array( $now, $note, $user ) ) );
+		return false === $m ? false : (int) $n + (int) $m;
 	}
 
 	/**
@@ -1172,7 +1184,7 @@ class BT_MCP_Queue {
 			'rule'    => (string) $row['rule'],
 			'id'      => (int) $row['id'],
 		);
-		$before = BT_MCP_Audit::max_id();
+		$before = BT_MCP_Audit::max_id_for_user( (int) $row['user_id'] );
 		$scope  = isset( $row['scope'] ) && in_array( $row['scope'], array( 'full', 'content', 'read' ), true ) ? (string) $row['scope'] : 'full';
 		if ( class_exists( 'BT_MCP_Accounts' ) && method_exists( 'BT_MCP_Accounts', 'limit_for_user' ) ) {
 			$scope = BT_MCP_Presets::stricter_scope( $scope, BT_MCP_Accounts::limit_for_user( (int) $row['user_id'] ) );
@@ -1206,7 +1218,7 @@ class BT_MCP_Queue {
 				wp_set_current_user( $approver );
 			}
 		}
-		$audit_id    = BT_MCP_Audit::max_id();
+		$audit_id    = BT_MCP_Audit::max_id_for_user( (int) $row['user_id'] );
 		$undo_id     = is_array( $result ) && isset( $result['undo_id'] ) ? (int) $result['undo_id'] : 0;
 		$held_emails = is_array( $result ) && ! empty( $result['held_emails'] ) ? (int) $result['held_emails'] : 0;
 		$final       = ! ( is_array( $result ) && isset( $result['approval_final'] ) && false === $result['approval_final'] );

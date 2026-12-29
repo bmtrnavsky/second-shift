@@ -221,6 +221,8 @@ function test_activity_rows() {
 function test_look_save() {
 	c5_reset();
 	c5_eq( BT_MCP_Admin_Screen::look(), 'dark', 'dark is the default look' );
+	$GLOBALS['pagenow'] = 'options-general.php';
+	$_GET = array( 'page' => 'bt-mcp' );
 	$_POST = array( 'bt_mcp_save_look' => '1', 'bt_mcp_look' => 'light' );
 	BT_MCP_Admin::save();
 	c5_eq( BT_MCP_Admin_Screen::look(), 'light', 'saved light look reads back' );
@@ -233,11 +235,15 @@ function test_look_save() {
 	BT_MCP_Admin::save();
 	c5_eq( BT_MCP_Admin_Screen::look(), 'auto', 'saved Match device look reads back' );
 	$_POST = array();
+	$_GET = array();
+	unset( $GLOBALS['pagenow'] );
 }
 
 function test_timing_hours_save() {
 	c5_reset();
 	update_option( 'bt_mcp_mode', 'smart' );
+	$GLOBALS['pagenow'] = 'options-general.php';
+	$_GET = array( 'page' => 'bt-mcp' );
 	$_POST = array(
 		'bt_mcp_save_mode'          => '1',
 		'bt_mcp_timing_only'        => '1',
@@ -258,6 +264,8 @@ function test_timing_hours_save() {
 	c5_eq( (int) get_option( 'bt_mcp_snapshot_before_update', 0 ), 120, 'the mode form does not overwrite the backup window' );
 	c5_eq( (int) BT_MCP_Queue::expiry_hours(), 48, 'the mode form does not overwrite the approval expiry' );
 	$_POST = array();
+	$_GET = array();
+	unset( $GLOBALS['pagenow'] );
 }
 
 function test_old_approvals_address() {
@@ -652,7 +660,7 @@ function test_held_email_token_and_queue_limits() {
 	$out = ob_get_clean();
 	c5_ok( false !== strpos( $out, 'Use a one-time code instead' ), 'held email card has the one-time code button' );
 	$_GET = array();
-	BT_MCP_Queue::settle_emails_for_binding( BT_MCP_Queue::binding( 'wp_run_ability', $args ) );
+	BT_MCP_Queue::settle_emails_for_binding( BT_MCP_Queue::binding( 'wp_run_ability', $args ), (string) $email['approval_id'] );
 	$row = BT_MCP_Queue::get( (string) $email['approval_id'] );
 	c5_eq( (string) $row['status'], 'executed', 'repeating the call settles the held email row' );
 
@@ -763,6 +771,8 @@ function test_health_unknown_backup_chip_and_look_readback() {
 
 	c5_reset();
 	$GLOBALS['mangle_meta']['bt_mcp_look'] = 'dark';
+	$GLOBALS['pagenow'] = 'options-general.php';
+	$_GET = array( 'page' => 'bt-mcp' );
 	$_POST = array( 'bt_mcp_save_look' => '1', 'bt_mcp_look' => 'light' );
 	BT_MCP_Admin::save();
 	c5_eq( BT_MCP_Admin_Screen::look(), 'dark', 'a look that does not read back is not reported saved' );
@@ -771,6 +781,8 @@ function test_health_unknown_backup_chip_and_look_readback() {
 	$errors = end( $GLOBALS['settings_errors'] );
 	c5_ok( is_array( $errors ) && false !== strpos( implode( ' ', array_map( 'strval', $errors ) ), 'NOT saved' ), 'a failed look save shows an error' );
 	$_POST = array();
+	$_GET = array();
+	unset( $GLOBALS['pagenow'] );
 
 	$css = isset( $GLOBALS['card5a_assets']['css'] ) ? (string) $GLOBALS['card5a_assets']['css'] : '';
 	$js  = isset( $GLOBALS['card5a_assets']['js'] ) ? (string) $GLOBALS['card5a_assets']['js'] : '';
@@ -796,6 +808,8 @@ function test_approve_failure_message_and_b7_reason() {
 
 	// Save bar YOLO switch without a backup plugin needs both confirms.
 	c5_reset();
+	$GLOBALS['pagenow'] = 'options-general.php';
+	$_GET = array( 'page' => 'bt-mcp' );
 	$_POST = array(
 		'bt_mcp_save_mode'          => '1',
 		'bt_mcp_mode'               => 'yolo',
@@ -815,4 +829,6 @@ function test_approve_failure_message_and_b7_reason() {
 	$sw = BT_MCP_Mail_File_Switches::all();
 	c5_ok( true === $sw['customer_email'] && true === $sw['snippet_email'] && false === $sw['snippet_files'], 'saving the Smart extras form keeps the hidden snippet switches' );
 	$_POST = array();
+	$_GET = array();
+	unset( $GLOBALS['pagenow'] );
 }
