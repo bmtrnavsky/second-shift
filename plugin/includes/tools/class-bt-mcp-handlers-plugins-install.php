@@ -317,9 +317,30 @@ function bt_mcp_handle_wp_install_plugin( $args ) {
 		$on            = bt_mcp_handle_wp_activate_plugin( array( 'plugin' => $file ) );
 		$out['active'] = is_plugin_active( $file );
 		if ( is_wp_error( $on ) ) {
+			if ( 'bt_mcp_change_reverted' === $on->get_error_code() ) {
+				$data = $on->get_error_data();
+				$data = is_array( $data ) ? $data : array();
+				$data['installed'] = true;
+				$data['plugin']    = $file;
+				if ( ! empty( $data['still_broken'] ) ) {
+					$suffix = ' The plugin files were installed; the site still fails, so check it by hand.';
+				} elseif ( ! empty( $data['reverted'] ) ) {
+					$suffix = ' The plugin files were installed and left inactive.';
+				} else {
+					$suffix = ' The plugin files were installed, and the switch-off could not be confirmed; check the Plugins screen.';
+				}
+				return new WP_Error( $on->get_error_code(), $on->get_error_message() . $suffix, $data );
+			}
 			$out['activation_error'] = $on->get_error_code() . ': ' . bt_mcp_plugins_safe_text( $on->get_error_message() );
-		} elseif ( ! empty( $on['warning'] ) ) {
-			$out['warning'] = $on['warning'];
+		} else {
+			foreach ( array( 'health', 'health_checks', 'health_notes', 'health_note' ) as $health_key ) {
+				if ( array_key_exists( $health_key, $on ) ) {
+					$out[ $health_key ] = $on[ $health_key ];
+				}
+			}
+			if ( ! empty( $on['warning'] ) ) {
+				$out['warning'] = $on['warning'];
+			}
 		}
 	}
 	return $out;

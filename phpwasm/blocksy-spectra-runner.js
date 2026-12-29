@@ -16,6 +16,9 @@ const TESTS = path.join(__dirname, 'blocksy-spectra-tests.php');
 const SOURCES = [
   '../bt-mcp-text.php', // shared NUL helper (A-6), always loaded by bt-mcp.php
   '../bt-mcp-args.php', // shared unknown-arg validator, always loaded by bt-mcp.php
+  '../class-bt-mcp-change-lock.php',
+  '../class-bt-mcp-site-check.php',
+  '../class-bt-mcp-change-guard.php',
   'class-bt-mcp-handlers-posts.php',
   'class-bt-mcp-precise-edit.php',
   'class-bt-mcp-block-tree.php',

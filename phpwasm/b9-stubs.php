@@ -1368,6 +1368,8 @@ function activate_plugin( $plugin, $redirect = '', $network_wide = false, $silen
 	if ( isset( $GLOBALS['plugin_activate_output'][ $plugin ] ) ) {
 		if ( ! in_array( $plugin, $GLOBALS['active_plugins'], true ) ) {
 			$GLOBALS['active_plugins'][] = $plugin;
+			$GLOBALS['active_plugins'] = array_values( $GLOBALS['active_plugins'] );
+			update_option( 'active_plugins', $GLOBALS['active_plugins'] );
 		}
 		return new WP_Error( 'unexpected_output', $GLOBALS['plugin_activate_output'][ $plugin ] );
 	}
@@ -1376,6 +1378,8 @@ function activate_plugin( $plugin, $redirect = '', $network_wide = false, $silen
 	}
 	if ( ! in_array( $plugin, $GLOBALS['active_plugins'], true ) ) {
 		$GLOBALS['active_plugins'][] = $plugin;
+		$GLOBALS['active_plugins'] = array_values( $GLOBALS['active_plugins'] );
+		update_option( 'active_plugins', $GLOBALS['active_plugins'] );
 	}
 	return null;
 }
@@ -1388,6 +1392,7 @@ function deactivate_plugins( $plugins, $silent = false, $network_wide = null ) {
 		}
 	}
 	$GLOBALS['active_plugins'] = array_values( $GLOBALS['active_plugins'] );
+	update_option( 'active_plugins', $GLOBALS['active_plugins'] );
 	return null;
 }
 

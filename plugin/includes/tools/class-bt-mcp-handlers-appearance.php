@@ -665,12 +665,27 @@ function bt_mcp_handle_wp_update_theme_mod( $args ) {
 
 	$base     = bt_mcp_appearance_mod_base( $key );
 	$previous = bt_mcp_appearance_mod_get( $key );
-	$written  = bt_mcp_appearance_mod_set( $key, $value );
+	$mods_opt = 'theme_mods_' . (string) get_option( 'stylesheet' );
+	$guard    = BT_MCP_Change_Guard::begin_change(
+		'wp_update_theme_mod',
+		array(),
+		array( 'target' => $key, 'option_names' => array( $mods_opt ) )
+	);
+	if ( is_wp_error( $guard ) ) {
+		return $guard;
+	}
+	$written = bt_mcp_appearance_mod_set( $key, $value );
 	if ( is_wp_error( $written ) ) {
+		BT_MCP_Change_Guard::cancel_change( $guard );
 		return $written;
 	}
+	BT_MCP_Change_Guard::maybe_kill( 'after_change' );
 
 	$stored = bt_mcp_appearance_mod_get( $key );
+	$health = BT_MCP_Change_Guard::finish_change( $guard );
+	if ( is_wp_error( $health ) ) {
+		return $health;
+	}
 	$out    = array(
 		'key'      => $key,
 		'base'     => $base,
@@ -682,7 +697,7 @@ function bt_mcp_handle_wp_update_theme_mod( $args ) {
 	if ( wp_json_encode( $stored ) !== wp_json_encode( $value ) ) {
 		$out['warning'] = 'WordPress stored a different value than the one sent (compare "value" with "stored"), or a filter on this site changed it. Nothing else was written.';
 	}
-	return $out;
+	return array_merge( $out, $health );
 }
 
 /**
@@ -747,6 +762,16 @@ function bt_mcp_handle_wp_delete_theme_mod( $args ) {
 		return new WP_Error( 'bt_mcp_forbidden', 'You cannot edit theme options.', array( 'status' => 403 ) );
 	}
 
+	$mods_opt = 'theme_mods_' . (string) get_option( 'stylesheet' );
+	$guard    = BT_MCP_Change_Guard::begin_change(
+		'wp_delete_theme_mod',
+		array(),
+		array( 'target' => implode( ',', $keys ), 'option_names' => array( $mods_opt ) )
+	);
+	if ( is_wp_error( $guard ) ) {
+		return $guard;
+	}
+
 	$removed = array();
 	foreach ( $keys as $key ) {
 		$previous  = bt_mcp_appearance_mod_get( $key );
@@ -758,14 +783,21 @@ function bt_mcp_handle_wp_delete_theme_mod( $args ) {
 			'value'    => bt_mcp_appearance_mod_get( $key ),
 		);
 	}
+	$health = BT_MCP_Change_Guard::finish_change( $guard );
+	if ( is_wp_error( $health ) ) {
+		return $health;
+	}
 
 	if ( $has_many ) {
-		return array(
-			'removed'    => $removed,
-			'deleted'    => in_array( true, array_column( $removed, 'deleted' ), true ),
-			'stylesheet' => (string) get_stylesheet(),
+		return array_merge(
+			array(
+				'removed'    => $removed,
+				'deleted'    => in_array( true, array_column( $removed, 'deleted' ), true ),
+				'stylesheet' => (string) get_stylesheet(),
+			),
+			$health
 		);
 	}
 
-	return $removed[0];
+	return array_merge( $removed[0], $health );
 }

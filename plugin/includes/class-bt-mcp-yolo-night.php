@@ -605,13 +605,19 @@ class BT_MCP_Morning_Report {
 			}
 			$rolled     = false !== strpos( $detail, 'bt_mcp_update_rolled_back' ) || false !== strpos( $detail, 'bt_mcp_change_reverted' );
 			$is_unknown = false !== strpos( $detail, 'health=unknown' );
-			if ( 'error' !== $result && ! $rolled && ! $is_unknown ) {
+			$still      = false !== strpos( $detail, 'still_broken=1' );
+			$open       = 'attempt' === $result;
+			if ( 'error' !== $result && ! $rolled && ! $is_unknown && ! $still && ! $open ) {
 				continue;
 			}
 			$code = strtok( trim( $detail ), ' ' );
 			$line = '- ' . $tool . ' on ' . self::target_text( (string) $row['target'] ) . ' at ' . (string) $row['logged_at'] . ' site time' . ( '' !== $code && false !== $code ? ': ' . $code : '' );
 			if ( $is_unknown ) {
 				$unknown[] = $line . ' (site health unknown)';
+			} elseif ( $still ) {
+				$unknown[] = $line . ' (site still broken)';
+			} elseif ( $open ) {
+				$unknown[] = $line . ' (unfinished; check the site)';
 			} else {
 				$lines[] = $line;
 			}

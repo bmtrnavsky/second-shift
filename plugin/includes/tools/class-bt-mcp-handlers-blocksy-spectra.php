@@ -394,15 +394,29 @@ function bt_mcp_handle_wp_toggle_blocksy_extension( $args ) {
 	}
 
 	$sha_before = hash( 'sha256', wp_json_encode( $active ) );
+	$guard      = BT_MCP_Change_Guard::begin_change(
+		'wp_toggle_blocksy_extension',
+		array(),
+		array( 'target' => $slug, 'option_names' => array( BT_MCP_BLOCKSY_EXTENSIONS_OPTION ) )
+	);
+	if ( is_wp_error( $guard ) ) {
+		return $guard;
+	}
 
 	$acted = bt_mcp_blockspec_blocksy_set( $slug, $enable );
 	if ( is_wp_error( $acted ) ) {
+		BT_MCP_Change_Guard::cancel_change( $guard );
 		return $acted;
 	}
+	BT_MCP_Change_Guard::maybe_kill( 'after_change' );
 
 	$stored    = bt_mcp_blockspec_blocksy_active();
 	$stored_on = in_array( $slug, array_map( 'strtolower', $stored ), true );
 	if ( $stored_on !== $enable ) {
+		$health = BT_MCP_Change_Guard::finish_change( $guard );
+		if ( is_wp_error( $health ) ) {
+			return $health;
+		}
 		return new WP_Error(
 			'bt_mcp_toggle_failed',
 			'The extension did not read back as ' . ( $enable ? 'active' : 'inactive' ) . ' after the write. Active now: ' . implode( ', ', $stored ) . '.',
@@ -410,18 +424,25 @@ function bt_mcp_handle_wp_toggle_blocksy_extension( $args ) {
 		);
 	}
 
-	return array(
-		'extension'    => $slug,
-		'enable'       => $enable,
-		'previous'     => $previous,
-		'stored'       => $stored_on,
-		'changed'      => true,
-		'would_change' => false,
-		'dry_run'      => false,
-		'applied'      => true,
-		'sha256_before' => $sha_before,
-		'sha256_after'  => hash( 'sha256', wp_json_encode( $stored ) ),
-		'verified'      => true,
+	$health = BT_MCP_Change_Guard::finish_change( $guard );
+	if ( is_wp_error( $health ) ) {
+		return $health;
+	}
+	return array_merge(
+		array(
+			'extension'    => $slug,
+			'enable'       => $enable,
+			'previous'     => $previous,
+			'stored'       => $stored_on,
+			'changed'      => true,
+			'would_change' => false,
+			'dry_run'      => false,
+			'applied'      => true,
+			'sha256_before' => $sha_before,
+			'sha256_after'  => hash( 'sha256', wp_json_encode( $stored ) ),
+			'verified'      => true,
+		),
+		$health
 	);
 }
 

@@ -37,6 +37,68 @@ function trailingslashit( $value ) {
 	return rtrim( (string) $value, '/' ) . '/';
 }
 
+function add_option( $name, $value = '', $deprecated = '', $autoload = 'yes' ) {
+	if ( isset( $GLOBALS['options'] ) && array_key_exists( $name, $GLOBALS['options'] ) ) {
+		return false;
+	}
+	$GLOBALS['options'][ $name ] = $value;
+	return true;
+}
+
+function is_multisite() {
+	return false;
+}
+
+function wp_cache_delete( $key, $group = '' ) {
+	return true;
+}
+
+function remove_filter( $tag, $callback, $priority = 10 ) {
+	return true;
+}
+
+function home_url( $path = '' ) {
+	return 'https://example.test' . ( '' === $path ? '' : '/' . ltrim( (string) $path, '/' ) );
+}
+
+function site_url( $path = '' ) {
+	return 'http://example.test/' . ltrim( (string) $path, '/' );
+}
+
+function admin_url( $path = '' ) {
+	return 'https://example.test/wp-admin/' . ltrim( (string) $path, '/' );
+}
+
+if ( ! function_exists( 'wp_parse_url' ) ) {
+	function wp_parse_url( $url, $component = -1 ) {
+		return parse_url( (string) $url, $component );
+	}
+}
+
+if ( ! function_exists( 'add_query_arg' ) ) {
+	function add_query_arg( $key, $value, $url ) {
+		return $url . ( false === strpos( $url, '?' ) ? '?' : '&' ) . $key . '=' . rawurlencode( (string) $value );
+	}
+}
+
+if ( ! function_exists( 'wp_remote_get' ) ) {
+	function wp_remote_get( $url, $args = array() ) {
+		return array( 'response' => array( 'code' => 200 ), 'body' => '<html>ok</html>' );
+	}
+}
+
+if ( ! function_exists( 'wp_remote_retrieve_response_code' ) ) {
+	function wp_remote_retrieve_response_code( $response ) {
+		return is_array( $response ) && isset( $response['response']['code'] ) ? $response['response']['code'] : '';
+	}
+}
+
+if ( ! function_exists( 'wp_remote_retrieve_body' ) ) {
+	function wp_remote_retrieve_body( $response ) {
+		return is_array( $response ) && isset( $response['body'] ) ? $response['body'] : '';
+	}
+}
+
 function get_stylesheet() {
 	return 'blocksy';
 }

@@ -1372,6 +1372,8 @@ function activate_plugin( $plugin, $redirect = '', $network_wide = false, $silen
 	if ( isset( $GLOBALS['plugin_activate_output'][ $plugin ] ) ) {
 		if ( ! in_array( $plugin, $GLOBALS['active_plugins'], true ) ) {
 			$GLOBALS['active_plugins'][] = $plugin;
+			$GLOBALS['active_plugins'] = array_values( $GLOBALS['active_plugins'] );
+			update_option( 'active_plugins', $GLOBALS['active_plugins'] );
 		}
 		return new WP_Error( 'unexpected_output', $GLOBALS['plugin_activate_output'][ $plugin ] );
 	}
@@ -1380,6 +1382,8 @@ function activate_plugin( $plugin, $redirect = '', $network_wide = false, $silen
 	}
 	if ( ! in_array( $plugin, $GLOBALS['active_plugins'], true ) ) {
 		$GLOBALS['active_plugins'][] = $plugin;
+		$GLOBALS['active_plugins'] = array_values( $GLOBALS['active_plugins'] );
+		update_option( 'active_plugins', $GLOBALS['active_plugins'] );
 	}
 	return null;
 }
@@ -1392,6 +1396,7 @@ function deactivate_plugins( $plugins, $silent = false, $network_wide = null ) {
 		}
 	}
 	$GLOBALS['active_plugins'] = array_values( $GLOBALS['active_plugins'] );
+	update_option( 'active_plugins', $GLOBALS['active_plugins'] );
 	return null;
 }
 
@@ -4978,10 +4983,23 @@ function bt_mcp_handle_wp_activate_plugin( $args ) {
 		);
 	}
 
+	$guard = BT_MCP_Change_Guard::begin_change(
+		'wp_activate_plugin',
+		array(
+			'action' => 'plugin_off',
+			'plugin' => $plugin,
+		),
+		array( 'target' => $plugin )
+	);
+	if ( is_wp_error( $guard ) ) {
+		return $guard;
+	}
+
 	$result  = activate_plugin( $plugin, '', false, true );
 	$warning = '';
 	if ( is_wp_error( $result ) ) {
 		if ( 'unexpected_output' !== $result->get_error_code() || ! is_plugin_active( $plugin ) ) {
+			BT_MCP_Change_Guard::cancel_change( $guard );
 			return new WP_Error( 'bt_mcp_activate_failed', wp_strip_all_tags( (string) $result->get_error_message() ), array( 'status' => 500 ) );
 		}
 		$warning = 'The plugin produced output while activating (it is active now): ' . bt_mcp_system_plain_text( $result->get_error_message(), 300 );
@@ -4995,6 +5013,7 @@ function bt_mcp_handle_wp_activate_plugin( $args ) {
 		update_option( 'recently_activated', $recent, false );
 	}
 
+	BT_MCP_Change_Guard::maybe_kill( 'after_change' );
 	$active = is_plugin_active( $plugin );
 	$fresh  = bt_mcp_plugins_header( $plugin );
 	$out    = array(
@@ -5009,10 +5028,16 @@ function bt_mcp_handle_wp_activate_plugin( $args ) {
 		$out['warning'] = $warning;
 	}
 	if ( ! $active ) {
+		BT_MCP_Change_Guard::cancel_change( $guard );
 		$out['error']   = 'bt_mcp_activate_unverified';
 		$out['message'] = 'WordPress reported no error but is_plugin_active() is still false. Treat the plugin as inactive.';
+		return $out;
 	}
-	return $out;
+	$health = BT_MCP_Change_Guard::finish_change( $guard );
+	if ( is_wp_error( $health ) ) {
+		return $health;
+	}
+	return array_merge( $out, $health );
 }
 
 /**
@@ -5075,9 +5100,22 @@ function bt_mcp_handle_wp_deactivate_plugin( $args ) {
 		);
 	}
 
+	$guard = BT_MCP_Change_Guard::begin_change(
+		'wp_deactivate_plugin',
+		array(
+			'action' => 'plugin_on',
+			'plugin' => $plugin,
+		),
+		array( 'target' => $plugin, 'repair' => true )
+	);
+	if ( is_wp_error( $guard ) ) {
+		return $guard;
+	}
+
 	deactivate_plugins( array( $plugin ), true );
+	BT_MCP_Change_Guard::maybe_kill( 'after_change' );
 	$inactive = ! is_plugin_active( $plugin );
-	return array(
+	$out      = array(
 		'deactivated' => $inactive,
 		'changed'     => $inactive,
 		'plugin'      => $plugin,
@@ -5085,6 +5123,15 @@ function bt_mcp_handle_wp_deactivate_plugin( $args ) {
 		'version'     => $version,
 		'verified'    => $inactive,
 	);
+	if ( ! $inactive ) {
+		BT_MCP_Change_Guard::cancel_change( $guard );
+		return $out;
+	}
+	$health = BT_MCP_Change_Guard::finish_change( $guard );
+	if ( is_wp_error( $health ) ) {
+		return $health;
+	}
+	return array_merge( $out, $health );
 }
 
 /**
@@ -5563,9 +5610,30 @@ function bt_mcp_handle_wp_install_plugin( $args ) {
 		$on            = bt_mcp_handle_wp_activate_plugin( array( 'plugin' => $file ) );
 		$out['active'] = is_plugin_active( $file );
 		if ( is_wp_error( $on ) ) {
+			if ( 'bt_mcp_change_reverted' === $on->get_error_code() ) {
+				$data = $on->get_error_data();
+				$data = is_array( $data ) ? $data : array();
+				$data['installed'] = true;
+				$data['plugin']    = $file;
+				if ( ! empty( $data['still_broken'] ) ) {
+					$suffix = ' The plugin files were installed; the site still fails, so check it by hand.';
+				} elseif ( ! empty( $data['reverted'] ) ) {
+					$suffix = ' The plugin files were installed and left inactive.';
+				} else {
+					$suffix = ' The plugin files were installed, and the switch-off could not be confirmed; check the Plugins screen.';
+				}
+				return new WP_Error( $on->get_error_code(), $on->get_error_message() . $suffix, $data );
+			}
 			$out['activation_error'] = $on->get_error_code() . ': ' . bt_mcp_plugins_safe_text( $on->get_error_message() );
-		} elseif ( ! empty( $on['warning'] ) ) {
-			$out['warning'] = $on['warning'];
+		} else {
+			foreach ( array( 'health', 'health_checks', 'health_notes', 'health_note' ) as $health_key ) {
+				if ( array_key_exists( $health_key, $on ) ) {
+					$out[ $health_key ] = $on[ $health_key ];
+				}
+			}
+			if ( ! empty( $on['warning'] ) ) {
+				$out['warning'] = $on['warning'];
+			}
 		}
 	}
 	return $out;
@@ -7378,6 +7446,15 @@ function bt_mcp_handle_wp_update_site_settings( $args ) {
 		return new WP_Error( 'bt_mcp_conflicting_args', 'Send either timezone_string or gmt_offset: WordPress ignores gmt_offset while timezone_string is set, so writing both reports a change to one that has no effect.', array( 'status' => 400 ) );
 	}
 
+	$guard = BT_MCP_Change_Guard::begin_change(
+		'wp_update_site_settings',
+		array(),
+		array( 'target' => 'site_settings', 'option_names' => array_keys( $values ) )
+	);
+	if ( is_wp_error( $guard ) ) {
+		return $guard;
+	}
+
 	$changed   = array();
 	$unchanged = array();
 	foreach ( $values as $option => $clean ) {
@@ -7398,6 +7475,7 @@ function bt_mcp_handle_wp_update_site_settings( $args ) {
 			if ( $values[ $option ] !== $previous[ $option ] ) {
 				update_option( $option, $previous[ $option ] );
 			}
+			BT_MCP_Change_Guard::cancel_change( $guard );
 			return new WP_Error(
 				'bt_mcp_write_mismatch',
 				'WordPress stored a different value for ' . $option . ' (' . wp_json_encode( $stored ) . ' instead of ' . wp_json_encode( $clean ) . '); every option this call changed was restored.',
@@ -7411,14 +7489,22 @@ function bt_mcp_handle_wp_update_site_settings( $args ) {
 	foreach ( $values as $option => $meta ) {
 		$saved[ $option ] = bt_mcp_site_read( $option, $map[ $option ][0] );
 	}
-	return array(
-		'updated'   => ! empty( $changed ),
-		'changed'   => $changed,
-		'unchanged' => $unchanged,
-		'saved'     => $saved,
-		'previous'  => $previous,
-		'verified'  => true,
-		'refused'   => $refused,
+	BT_MCP_Change_Guard::maybe_kill( 'after_change' );
+	$health = BT_MCP_Change_Guard::finish_change( $guard );
+	if ( is_wp_error( $health ) ) {
+		return $health;
+	}
+	return array_merge(
+		array(
+			'updated'   => ! empty( $changed ),
+			'changed'   => $changed,
+			'unchanged' => $unchanged,
+			'saved'     => $saved,
+			'previous'  => $previous,
+			'verified'  => true,
+			'refused'   => $refused,
+		),
+		$health
 	);
 }
 
@@ -7659,6 +7745,14 @@ function bt_mcp_handle_wp_update_permalink_structure( $args ) {
 		'category_base' => get_option( 'category_base', '' ),
 		'tag_base'      => get_option( 'tag_base', '' ),
 	);
+	$guard = BT_MCP_Change_Guard::begin_change(
+		'wp_update_permalink_structure',
+		array(),
+		array( 'target' => 'permalinks', 'needs_second' => true, 'require_post_found' => true, 'option_names' => array( 'permalink_structure', 'category_base', 'tag_base' ), 'flush_rewrite' => true )
+	);
+	if ( is_wp_error( $guard ) ) {
+		return $guard;
+	}
 	$wp_rewrite->set_permalink_structure( $structure );
 	foreach ( $bases as $base_key => $base ) {
 		update_option( $base_key, $base );
@@ -7684,6 +7778,7 @@ function bt_mcp_handle_wp_update_permalink_structure( $args ) {
 			}
 		}
 		flush_rewrite_rules( false );
+		BT_MCP_Change_Guard::cancel_change( $guard );
 		return new WP_Error(
 			'bt_mcp_write_mismatch',
 			'WordPress stored "' . $stored . '" instead of "' . $structure . '"; the previous structure was restored and the rules re-flushed.',
@@ -7691,20 +7786,27 @@ function bt_mcp_handle_wp_update_permalink_structure( $args ) {
 		);
 	}
 
-	$rules = get_option( 'rewrite_rules' );
-	return array(
-		'updated'         => $stored !== $previous,
-		'previous'        => $previous,
-		'current'         => $stored,
-		'plain'           => '' === $stored,
-		'bases'           => array(
-			'category_base' => (string) get_option( 'category_base', '' ),
-			'tag_base'      => (string) get_option( 'tag_base', '' ),
+	$rules  = get_option( 'rewrite_rules' );
+	$health = BT_MCP_Change_Guard::finish_change( $guard );
+	if ( is_wp_error( $health ) ) {
+		return $health;
+	}
+	return array_merge(
+		array(
+			'updated'         => $stored !== $previous,
+			'previous'        => $previous,
+			'current'         => $stored,
+			'plain'           => '' === $stored,
+			'bases'           => array(
+				'category_base' => (string) get_option( 'category_base', '' ),
+				'tag_base'      => (string) get_option( 'tag_base', '' ),
+			),
+			'flushed'         => true,
+			'rewrite_rules_stored' => is_array( $rules ) && ! empty( $rules ),
+			'sample_urls'     => bt_mcp_site_permalink_samples( $stored ),
+			'verified'        => true,
 		),
-		'flushed'         => true,
-		'rewrite_rules_stored' => is_array( $rules ) && ! empty( $rules ),
-		'sample_urls'     => bt_mcp_site_permalink_samples( $stored ),
-		'verified'        => true,
+		$health
 	);
 }
 
@@ -11560,6 +11662,41 @@ class BT_MCP_Site_Check {
 	public static function is_broken( $snapshot ) {
 		return isset( $snapshot['state'] ) && 'failed' === $snapshot['state'];
 	}
+
+	/**
+	 * Why the first published post's current URL is not found or fails, for
+	 * a permalink change. Returns '' when the post loads or the site has none.
+	 *
+	 * @return string
+	 */
+	public static function permalink_problem() {
+		if ( ! function_exists( 'get_posts' ) || ! function_exists( 'get_permalink' ) ) {
+			return '';
+		}
+		$ids = get_posts(
+			array(
+				'numberposts' => 1,
+				'post_status' => 'publish',
+				'post_type'   => 'post',
+				'fields'      => 'ids',
+			)
+		);
+		if ( ! is_array( $ids ) || empty( $ids ) ) {
+			return '';
+		}
+		$url = get_permalink( (int) $ids[0] );
+		if ( ! is_string( $url ) || '' === $url ) {
+			return '';
+		}
+		$page = self::fetch_one( $url );
+		if ( isset( $page['status'] ) && in_array( (int) $page['status'], array( 404, 410 ), true ) ) {
+			return 'the published post URL returns HTTP ' . (int) $page['status'] . ' after the permalink change';
+		}
+		if ( 'failed' === $page['state'] ) {
+			return 'the published post ' . $page['detail'] . ' after the permalink change';
+		}
+		return '';
+	}
 }
 
 /**
@@ -12306,6 +12443,40 @@ class BT_MCP_Change_Guard {
 	 * @return bool Whether every saved option reads back as saved.
 	 */
 	private static function restore_state( $marker ) {
+		// Write the saved order exactly, without the open-change filter moving
+		// Second Shift first again before the comparison.
+		remove_filter( 'pre_update_option_active_plugins', array( __CLASS__, 'force_plugin_first' ) );
+		if ( 'change' === ( isset( $marker['type'] ) ? $marker['type'] : '' ) && isset( $marker['undo']['action'] ) && 'plugin_off' === $marker['undo']['action'] && ! empty( $marker['undo']['ability'] ) ) {
+			// Another plugin's action broke the site: recovery switches its
+			// owning plugin off instead of restoring the saved active list.
+			$plugin = isset( $marker['undo']['plugin'] ) ? (string) $marker['undo']['plugin'] : '';
+			$want   = array_values(
+				array_filter(
+					(array) get_option( 'active_plugins', array() ),
+					static function ( $entry ) use ( $plugin ) {
+						return (string) $entry !== $plugin;
+					}
+				)
+			);
+			update_option( 'active_plugins', $want );
+			return array_values( (array) get_option( 'active_plugins', array() ) ) === $want;
+		}
+		if ( 'change' === ( isset( $marker['type'] ) ? $marker['type'] : '' ) && isset( $marker['undo']['action'] ) && 'theme_back' === $marker['undo']['action'] ) {
+			// A theme change crash is undone by the saved theme pair only.
+			if ( ! empty( $marker['undo']['stylesheet'] ) ) {
+				update_option( 'stylesheet', (string) $marker['undo']['stylesheet'] );
+				if ( (string) get_option( 'stylesheet', '' ) !== (string) $marker['undo']['stylesheet'] ) {
+					return false;
+				}
+			}
+			if ( ! empty( $marker['undo']['template'] ) ) {
+				update_option( 'template', (string) $marker['undo']['template'] );
+				if ( (string) get_option( 'template', '' ) !== (string) $marker['undo']['template'] ) {
+					return false;
+				}
+			}
+			return true;
+		}
 		if ( isset( $marker['before_active_plugins'] ) && is_array( $marker['before_active_plugins'] ) ) {
 			$want = array_values( $marker['before_active_plugins'] );
 			update_option( 'active_plugins', $want );
@@ -12326,6 +12497,30 @@ class BT_MCP_Change_Guard {
 			}
 		}
 		return true;
+	}
+
+	/**
+	 * Drop a plugin from the list WordPress already built to include on this
+	 * request, so an early recovery does not load the plugin it just switched
+	 * off.
+	 *
+	 * @param string $plugin Plugin entry file.
+	 */
+	private static function skip_current_plugin_load( $plugin ) {
+		$plugin = (string) $plugin;
+		if ( '' === $plugin || ! function_exists( 'wp_get_active_and_valid_plugins' ) || empty( $GLOBALS['plugins'] ) || ! is_array( $GLOBALS['plugins'] ) ) {
+			return;
+		}
+		$needle = '/' . ltrim( str_replace( '\\', '/', $plugin ), '/' );
+		$keep   = array();
+		foreach ( $GLOBALS['plugins'] as $file ) {
+			$norm = str_replace( '\\', '/', (string) $file );
+			if ( substr( $norm, -strlen( $needle ) ) === $needle ) {
+				continue;
+			}
+			$keep[] = $file;
+		}
+		$GLOBALS['plugins'] = $keep;
 	}
 
 	/**
@@ -12375,8 +12570,23 @@ class BT_MCP_Change_Guard {
 		if ( ! self::$order_touched ) {
 			return true;
 		}
-		$active = is_array( $before ) ? array_values( $before ) : array_values( (array) get_option( 'active_plugins', array() ) );
-		if ( ! is_array( $before ) ) {
+		$current = array_values( (array) get_option( 'active_plugins', array() ) );
+		if ( is_array( $before ) ) {
+			// Restore the saved order but keep this change's membership
+			// (a plugin switched on stays on, one switched off stays off).
+			$active = array();
+			foreach ( $before as $plugin ) {
+				if ( in_array( $plugin, $current, true ) ) {
+					$active[] = $plugin;
+				}
+			}
+			foreach ( $current as $plugin ) {
+				if ( ! in_array( $plugin, $active, true ) ) {
+					$active[] = $plugin;
+				}
+			}
+		} else {
+			$active = $current;
 			sort( $active );
 		}
 		self::$order_touched = false;
@@ -12420,6 +12630,18 @@ class BT_MCP_Change_Guard {
 		}
 		if ( ! BT_MCP_Change_Lock::held() ) {
 			self::abandon_context();
+			return;
+		}
+		if ( 'change' === ( isset( $marker['type'] ) ? $marker['type'] : '' ) ) {
+			$result = self::apply_undo( $marker );
+			if ( ! $result['ok'] || ! self::restore_state( $marker ) ) {
+				self::abandon_context();
+				return;
+			}
+			$before = isset( $marker['before_active_plugins'] ) && is_array( $marker['before_active_plugins'] ) ? $marker['before_active_plugins'] : null;
+			self::stop_open_change( $before );
+			delete_option( self::MARKER );
+			BT_MCP_Change_Lock::release();
 			return;
 		}
 		if ( empty( $marker['committed'] ) ) {
@@ -12495,6 +12717,10 @@ class BT_MCP_Change_Guard {
 			define( 'CODE_SNIPPETS_SAFE_MODE', true );
 		}
 		if ( empty( $marker['first_done'] ) ) {
+			if ( 'change' === $marker['type'] && ! self::early_undo( $marker ) ) {
+				BT_MCP_Change_Lock::release();
+				return false;
+			}
 			$restored = self::restore_recorded( $marker );
 			if ( is_wp_error( $restored ) ) {
 				BT_MCP_Change_Lock::release();
@@ -12503,6 +12729,9 @@ class BT_MCP_Change_Guard {
 			if ( ! self::restore_state( $marker ) ) {
 				BT_MCP_Change_Lock::release();
 				return false;
+			}
+			if ( 'change' === $marker['type'] && isset( $marker['undo']['action'] ) && 'plugin_off' === $marker['undo']['action'] ) {
+				self::skip_current_plugin_load( isset( $marker['undo']['plugin'] ) ? $marker['undo']['plugin'] : '' );
 			}
 		}
 		if ( ! empty( $marker['needs_second'] ) ) {
@@ -12589,10 +12818,622 @@ class BT_MCP_Change_Guard {
 	 */
 	private static function finish_second_part( $marker ) {
 		$undo = isset( $marker['undo'] ) && is_array( $marker['undo'] ) ? $marker['undo'] : array();
-		if ( empty( $undo['action'] ) || 'snippet_off' !== $undo['action'] ) {
+		if ( ! empty( $undo['action'] ) && 'snippet_off' === $undo['action'] ) {
+			return self::deactivate_snippet( isset( $undo['id'] ) ? (int) $undo['id'] : 0 );
+		}
+		if ( 'change' === ( isset( $marker['type'] ) ? $marker['type'] : '' ) ) {
+			$result = self::apply_undo( $marker );
+			if ( ! $result['ok'] ) {
+				return new WP_Error( 'bt_mcp_change_recovery_failed', isset( $result['reason'] ) ? $result['reason'] : 'The interrupted change could not be undone.' );
+			}
 			return true;
 		}
-		return self::deactivate_snippet( isset( $undo['id'] ) ? (int) $undo['id'] : 0 );
+		return true;
+	}
+
+	/**
+	 * Undo what can be put back before WordPress and other plugins load.
+	 *
+	 * @param array $marker Marker.
+	 * @return bool Whether the early undo succeeded.
+	 */
+	private static function early_undo( $marker ) {
+		$undo = isset( $marker['undo'] ) && is_array( $marker['undo'] ) ? $marker['undo'] : array();
+		if ( empty( $undo['action'] ) || 'options_restore' !== $undo['action'] ) {
+			return true;
+		}
+		return self::restore_options( $undo );
+	}
+
+	/**
+	 * Tools whose change waits in YOLO when the undo before-state cannot be
+	 * saved, because there would be nothing to put back.
+	 *
+	 * @param string $tool Tool name.
+	 * @return bool
+	 */
+	public static function requires_before_state( $tool ) {
+		return in_array( (string) $tool, array( 'wp_switch_theme', 'wp_install_theme', 'wp_update_template', 'wp_update_global_styles', 'wp_update_custom_css', 'wp_update_theme_mod', 'wp_delete_theme_mod', 'wp_update_permalink_structure', 'wp_update_site_settings' ), true );
+	}
+
+	/**
+	 * Undo recipe snapshotting the named options as they are now.
+	 *
+	 * @param string[] $names Option names.
+	 * @param bool     $flush Whether restoring also needs a rewrite flush.
+	 * @return array Undo recipe for options_restore.
+	 */
+	public static function options_recipe( $names, $flush = false ) {
+		$entries = array();
+		foreach ( (array) $names as $name ) {
+			$name = (string) $name;
+			if ( '' === $name ) {
+				continue;
+			}
+			$raw    = get_option( $name, '__bt_mcp_missing__' );
+			$exists = '__bt_mcp_missing__' !== $raw;
+			$entries[] = array(
+				'name'   => $name,
+				'value'  => $exists ? $raw : null,
+				'exists' => $exists,
+			);
+		}
+		return array(
+			'action'        => 'options_restore',
+			'options'       => $entries,
+			'flush_rewrite' => (bool) $flush,
+		);
+	}
+
+	/**
+	 * Start a checked change: lock, before snapshot, optional broken-site
+	 * refusal and the open-change marker.
+	 *
+	 * @param string $tool Tool name.
+	 * @param array  $undo Undo recipe.
+	 * @param array  $opts target, repair (allow an already broken site), needs_second, require_post_found.
+	 * @return array|WP_Error Context or refusal.
+	 */
+	public static function begin_change( $tool, $undo, $opts = array() ) {
+		$lock = BT_MCP_Change_Lock::acquire();
+		if ( is_wp_error( $lock ) ) {
+			return $lock;
+		}
+		if ( ! empty( $opts['option_names'] ) && is_array( $opts['option_names'] ) ) {
+			// Snapshot under the lock so a concurrent save cannot go stale.
+			$undo = self::options_recipe( $opts['option_names'], ! empty( $opts['flush_rewrite'] ) );
+		}
+		$targets = BT_MCP_Site_Check::targets();
+		$before  = BT_MCP_Site_Check::snapshot( $targets );
+		if ( empty( $opts['repair'] ) ) {
+			$pre = BT_MCP_Site_Check::precheck( $before );
+			if ( is_wp_error( $pre ) ) {
+				BT_MCP_Change_Lock::release();
+				return $pre;
+			}
+		}
+		$marker = array(
+			'id'                    => bin2hex( random_bytes( 8 ) ),
+			'type'                  => 'change',
+			'tool'                  => (string) $tool,
+			'target'                => isset( $opts['target'] ) ? (string) $opts['target'] : (string) $tool,
+			'started'               => time(),
+			'undo'                  => $undo,
+			'before_active_plugins' => array_values( (array) get_option( 'active_plugins', array() ) ),
+			'before_stylesheet'     => (string) get_option( 'stylesheet', '' ),
+			'before_template'       => (string) get_option( 'template', '' ),
+			'needs_second'          => ! empty( $opts['needs_second'] ),
+		);
+		if ( ! self::save_marker( $marker ) ) {
+			BT_MCP_Change_Lock::release();
+			return self::marker_failed();
+		}
+		self::$current_id = $marker['id'];
+		self::start_open_change();
+		if ( ! self::move_plugin_first() ) {
+			self::$current_id = '';
+			delete_option( self::MARKER );
+			self::stop_open_change();
+			BT_MCP_Change_Lock::release();
+			return self::order_failed();
+		}
+		return array(
+			'marker'  => $marker,
+			'before'  => $before,
+			'targets' => $targets,
+			'opts'    => is_array( $opts ) ? $opts : array(),
+			'kind'    => 'change',
+			'target'  => $marker['target'],
+		);
+	}
+
+	/**
+	 * Check the site after a change, undo it when it broke, and close the
+	 * context otherwise.
+	 *
+	 * @param array $ctx Change context from begin_change().
+	 * @return array|WP_Error Health fields, or a reverted refusal.
+	 */
+	public static function finish_change( $ctx ) {
+		$health = self::check_now( $ctx );
+		$cmp    = $health[0];
+		$lock   = self::ensure_context_lock( $ctx );
+		if ( is_wp_error( $lock ) ) {
+			self::abandon_context();
+			return self::lost_lock_error();
+		}
+		if ( 'failed' === $cmp['state'] ) {
+			return self::revert_change( $ctx, $cmp );
+		}
+		$out = array(
+			'health'        => $cmp['state'],
+			'health_checks' => $cmp['checks'],
+		);
+		if ( $cmp['notes'] ) {
+			$out['health_notes'] = $cmp['notes'];
+		}
+		if ( 'unknown' === $cmp['state'] ) {
+			$out['health_note'] = 'The site could not be fetched from itself, so the change is active but unverified. Check the site in a browser.';
+		}
+		self::clear_context( $ctx );
+		return $out;
+	}
+
+	/**
+	 * Replace the undo recipe of an open change (for an id learned from the
+	 * handler's result).
+	 *
+	 * @param array $ctx  Change context.
+	 * @param array $undo New undo recipe.
+	 * @return array Updated context.
+	 */
+	public static function update_undo( $ctx, $undo ) {
+		$ctx['marker']['undo'] = $undo;
+		update_option( self::MARKER, $ctx['marker'], false );
+		return $ctx;
+	}
+
+	/**
+	 * Compare the site now with the context baseline.
+	 *
+	 * @param array $ctx Change context.
+	 * @return array{0:array,1:array} Comparison and after snapshot.
+	 */
+	private static function check_now( $ctx ) {
+		$after = BT_MCP_Site_Check::after( $ctx['before'], $ctx['targets'] );
+		$cmp   = BT_MCP_Site_Check::compare( $ctx['before'], $after );
+		if ( ! empty( $ctx['opts']['require_post_found'] ) && 'failed' !== $cmp['state'] ) {
+			$problem = BT_MCP_Site_Check::permalink_problem();
+			if ( '' !== $problem ) {
+				$cmp['state']          = 'failed';
+				$cmp['failed']['post'] = $problem;
+			}
+		}
+		return array( $cmp, $after );
+	}
+
+	/**
+	 * Undo a change that broke the site, check again and report what happened.
+	 *
+	 * @param array $ctx Change context.
+	 * @param array $cmp Comparison that failed.
+	 * @return WP_Error
+	 */
+	private static function revert_change( $ctx, $cmp ) {
+		$lock = self::ensure_context_lock( $ctx );
+		if ( is_wp_error( $lock ) ) {
+			self::abandon_context();
+			return self::lost_lock_error();
+		}
+		$undo = self::apply_undo( isset( $ctx['marker'] ) ? $ctx['marker'] : array() );
+		$recheck = self::check_now( $ctx );
+		$still   = 'failed' === $recheck[0]['state'];
+		$undo    = self::reactivate_if_still( $undo, $still );
+		$lock    = self::ensure_context_lock( $ctx );
+		if ( is_wp_error( $lock ) ) {
+			self::abandon_context();
+			return self::lost_lock_error();
+		}
+		if ( $undo['ok'] ) {
+			self::clear_context( $ctx );
+		} else {
+			self::abandon_context();
+		}
+		return self::reverted_error( $ctx, $cmp['failed'], $undo, $still, $recheck[1] );
+	}
+
+	/**
+	 * Turn an owning plugin back on when switching it off did not fix the
+	 * site, as for another plugin's settings or code action.
+	 *
+	 * @param array $undo  Undo result.
+	 * @param bool  $still Whether the site still fails.
+	 * @return array Undo result.
+	 */
+	private static function reactivate_if_still( $undo, $still ) {
+		if ( ! $still || empty( $undo['reactivate'] ) || '' === (string) $undo['reactivate'] ) {
+			return $undo;
+		}
+		$plugin = (string) $undo['reactivate'];
+		$done   = false;
+		if ( function_exists( 'activate_plugin' ) ) {
+			$result = activate_plugin( $plugin, '', false, true );
+			$done   = ( ! is_wp_error( $result ) || 'unexpected_output' === $result->get_error_code() ) && function_exists( 'is_plugin_active' ) && is_plugin_active( $plugin );
+		}
+		$undo['reactivated'] = $done;
+		if ( $done ) {
+			$undo['done'][] = 'switched ' . $plugin . ' back on because the site still failed';
+		}
+		return $undo;
+	}
+
+	/**
+	 * Apply a marker's undo recipe.
+	 *
+	 * @param array $marker Marker.
+	 * @return array{ok:bool,done:array,reason:string,reactivate:string}
+	 */
+	private static function apply_undo( $marker ) {
+		$undo = isset( $marker['undo'] ) && is_array( $marker['undo'] ) ? $marker['undo'] : array();
+		$action = isset( $undo['action'] ) ? (string) $undo['action'] : '';
+		switch ( $action ) {
+			case 'plugin_off':
+				return self::undo_plugin_off( $undo );
+			case 'plugin_on':
+				return self::undo_plugin_on( $undo );
+			case 'theme_back':
+				return self::undo_theme_back( $undo );
+			case 'options_restore':
+				return self::undo_options( $undo );
+			case 'template_restore':
+				return self::undo_template( $undo );
+			case 'custom_css_restore':
+				return self::undo_custom_css( $undo );
+			case 'global_styles_restore':
+				return self::undo_global_styles( $undo );
+			case 'wpcode_off':
+				return self::undo_wpcode( $undo );
+			case 'none':
+				return array(
+					'ok'         => true,
+					'done'       => array(),
+					'reason'     => isset( $undo['reason'] ) ? (string) $undo['reason'] : '',
+					'reactivate' => '',
+				);
+		}
+		return array( 'ok' => true, 'done' => array(), 'reason' => '', 'reactivate' => '' );
+	}
+
+	/**
+	 * Whether a plugin entry file is Second Shift or the MCP Adapter.
+	 *
+	 * @param string $plugin Plugin entry file.
+	 * @return bool
+	 */
+	private static function protected_plugin( $plugin ) {
+		$ours = defined( 'BT_MCP_FILE' ) && function_exists( 'plugin_basename' ) ? plugin_basename( BT_MCP_FILE ) : 'bt-mcp/bt-mcp.php';
+		$slug = strtok( (string) $plugin, '/' );
+		return $plugin === $ours || in_array( $slug, array( 'bt-mcp', 'mcp-adapter' ), true );
+	}
+
+	/**
+	 * Undo action: switch a plugin off.
+	 *
+	 * @param array $undo Undo recipe.
+	 * @return array Result.
+	 */
+	private static function undo_plugin_off( $undo ) {
+		$plugin = isset( $undo['plugin'] ) ? (string) $undo['plugin'] : '';
+		$return = array( 'ok' => false, 'done' => array(), 'reason' => 'the plugin to switch off is missing', 'reactivate' => '' );
+		if ( '' === $plugin || self::protected_plugin( $plugin ) ) {
+			$return['reason'] = 'Second Shift or the MCP Adapter is never switched off';
+			return $return;
+		}
+		if ( function_exists( 'deactivate_plugins' ) ) {
+			deactivate_plugins( array( $plugin ), true );
+		}
+		$off = function_exists( 'is_plugin_active' ) ? ! is_plugin_active( $plugin ) : false;
+		$return['ok'] = $off;
+		if ( $off ) {
+			$return['done'][] = 'switched off ' . $plugin;
+			if ( ! empty( $undo['reactivate_if_still'] ) ) {
+				$return['reactivate'] = $plugin;
+			}
+		} else {
+			$return['reason'] = $plugin . ' could not be switched off';
+		}
+		return $return;
+	}
+
+	/**
+	 * Undo action: switch a plugin back on.
+	 *
+	 * @param array $undo Undo recipe.
+	 * @return array Result.
+	 */
+	private static function undo_plugin_on( $undo ) {
+		$plugin = isset( $undo['plugin'] ) ? (string) $undo['plugin'] : '';
+		$return = array( 'ok' => false, 'done' => array(), 'reason' => 'the plugin to switch back on is missing', 'reactivate' => '' );
+		if ( '' === $plugin ) {
+			return $return;
+		}
+		if ( function_exists( 'activate_plugin' ) ) {
+			$result = activate_plugin( $plugin, '', false, true );
+			if ( is_wp_error( $result ) && 'unexpected_output' !== $result->get_error_code() ) {
+				$return['reason'] = $plugin . ' could not be switched back on: ' . $result->get_error_message();
+				return $return;
+			}
+		}
+		$on = function_exists( 'is_plugin_active' ) && is_plugin_active( $plugin );
+		$return['ok'] = $on;
+		if ( $on ) {
+			$return['done'][] = 'switched ' . $plugin . ' back on';
+		} else {
+			$return['reason'] = $plugin . ' did not read back as active';
+		}
+		return $return;
+	}
+
+	/**
+	 * Undo action: switch back to the saved theme.
+	 *
+	 * @param array $undo Undo recipe.
+	 * @return array Result.
+	 */
+	private static function undo_theme_back( $undo ) {
+		$stylesheet = isset( $undo['stylesheet'] ) ? (string) $undo['stylesheet'] : '';
+		$return     = array( 'ok' => false, 'done' => array(), 'reason' => 'the previous theme is missing', 'reactivate' => '' );
+		if ( '' === $stylesheet ) {
+			return $return;
+		}
+		if ( function_exists( 'switch_theme' ) ) {
+			switch_theme( $stylesheet );
+		}
+		$back = function_exists( 'get_stylesheet' ) && get_stylesheet() === $stylesheet;
+		$return['ok'] = $back;
+		if ( $back ) {
+			$return['done'][] = 'switched back to theme ' . $stylesheet;
+		} else {
+			$return['reason'] = 'theme ' . $stylesheet . ' did not become active again';
+		}
+		return $return;
+	}
+
+	/**
+	 * Undo action: restore saved option values.
+	 *
+	 * @param array $undo Undo recipe.
+	 * @return array Result.
+	 */
+	private static function undo_options( $undo ) {
+		$ok = self::restore_options( $undo );
+		$return = array( 'ok' => $ok, 'done' => array(), 'reason' => $ok ? '' : 'a saved option value did not read back', 'reactivate' => '' );
+		if ( $ok ) {
+			$return['done'][] = 'put the saved settings back';
+			if ( ! empty( $undo['flush_rewrite'] ) ) {
+				global $wp_rewrite;
+				if ( is_object( $wp_rewrite ) ) {
+					$structure = (string) get_option( 'permalink_structure', '' );
+					if ( method_exists( $wp_rewrite, 'set_permalink_structure' ) ) {
+						$wp_rewrite->set_permalink_structure( $structure );
+					}
+					if ( isset( $wp_rewrite->category_base ) ) {
+						$wp_rewrite->category_base = (string) get_option( 'category_base', '' );
+					}
+					if ( isset( $wp_rewrite->tag_base ) ) {
+						$wp_rewrite->tag_base = (string) get_option( 'tag_base', '' );
+					}
+				}
+				if ( function_exists( 'flush_rewrite_rules' ) ) {
+					flush_rewrite_rules( false );
+				}
+				$return['done'][] = 'flushed the rewrite rules';
+			}
+		}
+		return $return;
+	}
+
+	/**
+	 * Put option values (or missing rows) back from an undo recipe.
+	 *
+	 * @param array $undo Undo recipe.
+	 * @return bool
+	 */
+	private static function restore_options( $undo ) {
+		$options = isset( $undo['options'] ) && is_array( $undo['options'] ) ? $undo['options'] : array();
+		foreach ( $options as $entry ) {
+			$name = isset( $entry['name'] ) ? (string) $entry['name'] : '';
+			if ( '' === $name ) {
+				return false;
+			}
+			if ( ! empty( $entry['exists'] ) ) {
+				$value = isset( $entry['value'] ) ? $entry['value'] : null;
+				update_option( $name, $value );
+				$back = get_option( $name, '__bt_mcp_missing__' );
+				if ( maybe_serialize( $back ) !== maybe_serialize( $value ) ) {
+					return false;
+				}
+			} else {
+				delete_option( $name );
+				if ( '__bt_mcp_missing__' !== get_option( $name, '__bt_mcp_missing__' ) ) {
+					return false;
+				}
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * Undo action: put a block template's previous content back.
+	 *
+	 * @param array $undo Undo recipe.
+	 * @return array Result.
+	 */
+	private static function undo_template( $undo ) {
+		$post_id = isset( $undo['post_id'] ) ? (int) $undo['post_id'] : 0;
+		$content = isset( $undo['content'] ) ? (string) $undo['content'] : '';
+		$return  = array( 'ok' => false, 'done' => array(), 'reason' => 'the saved template is missing', 'reactivate' => '' );
+		if ( $post_id <= 0 || ! function_exists( 'wp_update_post' ) ) {
+			return $return;
+		}
+		$postarr = array(
+			'ID'           => $post_id,
+			'post_content' => wp_slash( $content ),
+		);
+		if ( array_key_exists( 'title', $undo ) ) {
+			$postarr['post_title'] = wp_slash( (string) $undo['title'] );
+		}
+		$updated = wp_update_post( $postarr, true );
+		if ( is_wp_error( $updated ) ) {
+			$return['reason'] = $updated->get_error_message();
+			return $return;
+		}
+		$post = function_exists( 'get_post' ) ? get_post( $post_id ) : null;
+		$ok   = $post && (string) $post->post_content === $content;
+		if ( $ok && array_key_exists( 'title', $undo ) ) {
+			$ok = (string) $post->post_title === (string) $undo['title'];
+		}
+		$return['ok'] = $ok;
+		if ( $ok ) {
+			$return['done'][] = 'put the old template back';
+		} else {
+			$return['reason'] = 'the old template did not read back';
+		}
+		return $return;
+	}
+
+	/**
+	 * Undo action: put a theme's Additional CSS back.
+	 *
+	 * @param array $undo Undo recipe.
+	 * @return array Result.
+	 */
+	private static function undo_custom_css( $undo ) {
+		$stylesheet = isset( $undo['stylesheet'] ) ? (string) $undo['stylesheet'] : '';
+		$css        = isset( $undo['css'] ) ? (string) $undo['css'] : '';
+		$return     = array( 'ok' => false, 'done' => array(), 'reason' => 'the saved CSS is missing', 'reactivate' => '' );
+		if ( '' === $stylesheet || ! function_exists( 'wp_update_custom_css_post' ) ) {
+			return $return;
+		}
+		$saved = wp_update_custom_css_post( $css, array( 'stylesheet' => $stylesheet ) );
+		if ( is_wp_error( $saved ) ) {
+			$return['reason'] = $saved->get_error_message();
+			return $return;
+		}
+		$post = function_exists( 'wp_get_custom_css_post' ) ? wp_get_custom_css_post( $stylesheet ) : null;
+		$ok   = $post && (string) $post->post_content === $css;
+		$return['ok'] = $ok;
+		if ( $ok ) {
+			$return['done'][] = 'put the old Additional CSS back';
+		} else {
+			$return['reason'] = 'the old Additional CSS did not read back';
+		}
+		return $return;
+	}
+
+	/**
+	 * Undo action: put global styles content back.
+	 *
+	 * @param array $undo Undo recipe.
+	 * @return array Result.
+	 */
+	private static function undo_global_styles( $undo ) {
+		$post_id = isset( $undo['post_id'] ) ? (int) $undo['post_id'] : 0;
+		$content = isset( $undo['content'] ) ? (string) $undo['content'] : '';
+		$return  = array( 'ok' => false, 'done' => array(), 'reason' => 'the saved global styles are missing', 'reactivate' => '' );
+		if ( $post_id <= 0 || ! function_exists( 'wp_update_post' ) ) {
+			return $return;
+		}
+		$updated = wp_update_post(
+			array(
+				'ID'           => $post_id,
+				'post_content' => wp_slash( $content ),
+			),
+			true
+		);
+		if ( is_wp_error( $updated ) ) {
+			$return['reason'] = $updated->get_error_message();
+			return $return;
+		}
+		$post = function_exists( 'get_post' ) ? get_post( $post_id ) : null;
+		$ok   = $post && (string) $post->post_content === $content;
+		$return['ok'] = $ok;
+		if ( $ok ) {
+			$return['done'][] = 'put the old global styles back';
+		} else {
+			$return['reason'] = 'the old global styles did not read back';
+		}
+		return $return;
+	}
+
+	/**
+	 * Undo action: switch a WPCode snippet off through WPCode's own status
+	 * ability.
+	 *
+	 * @param array $undo Undo recipe.
+	 * @return array Result.
+	 */
+	private static function undo_wpcode( $undo ) {
+		$id     = isset( $undo['id'] ) ? (int) $undo['id'] : 0;
+		$return = array( 'ok' => false, 'done' => array(), 'reason' => 'the WPCode snippet id is missing', 'reactivate' => '' );
+		if ( $id <= 0 || ! function_exists( 'wp_get_ability' ) ) {
+			return $return;
+		}
+		$ability = wp_get_ability( 'wpcode/set-snippet-status' );
+		if ( ! $ability || ! method_exists( $ability, 'execute' ) ) {
+			$return['reason'] = 'the WPCode status ability is not available';
+			return $return;
+		}
+		$result = $ability->execute( array( 'id' => $id, 'active' => false ) );
+		if ( is_wp_error( $result ) ) {
+			$return['reason'] = $result->get_error_message();
+			return $return;
+		}
+		if ( is_array( $result ) && array_key_exists( 'active', $result ) && ! empty( $result['active'] ) ) {
+			$return['reason'] = 'the WPCode snippet still reads active';
+			return $return;
+		}
+		$return['ok'] = true;
+		$return['done'][] = 'switched off WPCode snippet ' . $id . ' through WPCode';
+		return $return;
+	}
+
+	/**
+	 * The refusal returned when a change broke the site and was undone.
+	 *
+	 * @param array $ctx    Change context.
+	 * @param array $failed Failed pages and reasons.
+	 * @param array $undo   Undo result.
+	 * @param bool  $still  Whether the site still fails.
+	 * @param array $after  After snapshot.
+	 * @return WP_Error
+	 */
+	private static function reverted_error( $ctx, $failed, $undo, $still, $after ) {
+		$tool = isset( $ctx['marker']['tool'] ) ? (string) $ctx['marker']['tool'] : 'The change';
+		$what = isset( $ctx['target'] ) && '' !== (string) $ctx['target'] ? ' on ' . $ctx['target'] : '';
+		$done = isset( $undo['done'] ) && is_array( $undo['done'] ) ? $undo['done'] : array();
+		if ( ! $undo['ok'] ) {
+			$message = $tool . $what . ' broke the site and could not be undone: ' . ( isset( $undo['reason'] ) ? $undo['reason'] : 'unknown error' ) . '. Fix the site by hand; do not try the same change again.';
+		} elseif ( ! $done ) {
+			$reason = isset( $undo['reason'] ) && '' !== $undo['reason'] ? $undo['reason'] : 'nothing was undone';
+			$message = $tool . $what . ' broke the site, but ' . $reason . '. Fix the site by hand; do not try the same change again.';
+		} elseif ( $still ) {
+			$message = $tool . $what . ' broke the site. It was undone (' . implode( '; ', $done ) . '), and the site still fails. Fix the site by hand; do not try the same change again.';
+		} else {
+			$message = $tool . $what . ' broke the site, so it was undone (' . implode( '; ', $done ) . '). The site loads again. Do not try the same change again.';
+		}
+		return new WP_Error(
+			'bt_mcp_change_reverted',
+			$message,
+			array(
+				'status'      => 409,
+				'reverted'    => (bool) $undo['ok'] && ! empty( $done ),
+				'done'        => $done,
+				'failed'      => $failed,
+				'still_broken' => (bool) $still,
+				'checks'      => isset( $after['pages'] ) ? $after['pages'] : array(),
+			)
+		);
 	}
 
 	/**
@@ -13226,13 +14067,19 @@ class BT_MCP_Morning_Report {
 			}
 			$rolled     = false !== strpos( $detail, 'bt_mcp_update_rolled_back' ) || false !== strpos( $detail, 'bt_mcp_change_reverted' );
 			$is_unknown = false !== strpos( $detail, 'health=unknown' );
-			if ( 'error' !== $result && ! $rolled && ! $is_unknown ) {
+			$still      = false !== strpos( $detail, 'still_broken=1' );
+			$open       = 'attempt' === $result;
+			if ( 'error' !== $result && ! $rolled && ! $is_unknown && ! $still && ! $open ) {
 				continue;
 			}
 			$code = strtok( trim( $detail ), ' ' );
 			$line = '- ' . $tool . ' on ' . self::target_text( (string) $row['target'] ) . ' at ' . (string) $row['logged_at'] . ' site time' . ( '' !== $code && false !== $code ? ': ' . $code : '' );
 			if ( $is_unknown ) {
 				$unknown[] = $line . ' (site health unknown)';
+			} elseif ( $still ) {
+				$unknown[] = $line . ' (site still broken)';
+			} elseif ( $open ) {
+				$unknown[] = $line . ' (unfinished; check the site)';
 			} else {
 				$lines[] = $line;
 			}
@@ -19627,6 +20474,20 @@ public static function search_tools( $args ) {
 				}
 			}
 			if ( is_wp_error( $capture ) ) {
+				$needs_before = 'yolo' === $mode && ! $human && ! $accept_l1 && class_exists( 'BT_MCP_Change_Guard' ) && BT_MCP_Change_Guard::requires_before_state( $name );
+				if ( $needs_before ) {
+					self::release( $approval, $open_row );
+					return self::park_call(
+						$name,
+						$handler_args,
+						array(
+							'verdict' => 'park',
+							'rule'    => 'L1',
+							'reason'  => 'The before-state could not be captured (' . $capture->get_error_code() . '), so the call waits in YOLO too: there would be nothing to put back if it broke the site.',
+						),
+						$attempt_id
+					);
+				}
 				if ( 'yolo' === $mode || $accept_l1 ) {
 					if ( 'yolo' === $mode ) {
 						if ( ! $yolo_risky ) {
@@ -19736,7 +20597,14 @@ public static function search_tools( $args ) {
 			}
 		}
 		$health_tail = ( is_array( $result ) && isset( $result['health'] ) && 'unknown' === $result['health'] ) ? ' health=unknown' : '';
-		$tail = ( $undo_id > 0 ? 'undo=' . $undo_id : $undo_note ) . ( '' !== $yolo_backup ? ' backup=' . $yolo_backup : '' ) . $health_tail;
+		$still_tail  = '';
+		if ( is_wp_error( $result ) ) {
+			$error_data = $result->get_error_data();
+			if ( is_array( $error_data ) && ! empty( $error_data['still_broken'] ) ) {
+				$still_tail = ' still_broken=1';
+			}
+		}
+		$tail = ( $undo_id > 0 ? 'undo=' . $undo_id : $undo_note ) . ( '' !== $yolo_backup ? ' backup=' . $yolo_backup : '' ) . $health_tail . $still_tail;
 		if ( is_wp_error( $result ) ) {
 			self::close( $attempt_id, $name, $tool_args, 'error', trim( $result->get_error_code() . ' ' . $tail ) );
 			return self::with_mode( $result );

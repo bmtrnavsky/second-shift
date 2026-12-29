@@ -296,25 +296,51 @@ function bt_mcp_handle_wp_update_template( $args ) {
 		$postarr['post_title'] = sanitize_text_field( $args['title'] );
 	}
 
-	$updated = wp_update_post( $postarr, true );
-	if ( is_wp_error( $updated ) ) {
-		return new WP_Error( 'bt_mcp_update_failed', wp_strip_all_tags( (string) $updated->get_error_message() ), array( 'status' => 500 ) );
+	$undo = array(
+		'action'  => 'template_restore',
+		'post_id' => $post_id,
+		'content' => (string) $before->post_content,
+	);
+	if ( array_key_exists( 'post_title', $postarr ) ) {
+		$undo['title'] = (string) $before->post_title;
+	}
+	$guard = BT_MCP_Change_Guard::begin_change(
+		'wp_update_template',
+		$undo,
+		array( 'target' => (string) $template->id, 'needs_second' => true )
+	);
+	if ( is_wp_error( $guard ) ) {
+		return $guard;
 	}
 
-	$after = get_post( $post_id );
-	$now   = $after ? (string) $after->post_content : '';
+	$updated = wp_update_post( $postarr, true );
+	if ( is_wp_error( $updated ) ) {
+		BT_MCP_Change_Guard::cancel_change( $guard );
+		return new WP_Error( 'bt_mcp_update_failed', wp_strip_all_tags( (string) $updated->get_error_message() ), array( 'status' => 500 ) );
+	}
+	BT_MCP_Change_Guard::maybe_kill( 'after_change' );
 
-	return array(
-		'id'              => (string) $template->id,
-		'wp_id'           => $post_id,
-		'type'            => 'wp_template_part' === $type ? 'template_part' : 'template',
-		'previous_length' => strlen( (string) $before->post_content ),
-		'length'          => strlen( $now ),
-		'changed'         => $now !== (string) $before->post_content,
-		// Stored-vs-sent: core may filter the markup (kses) or a hook may rewrite it.
-		'verified'        => ( $now === $content ) && ( ! isset( $postarr['post_title'] ) || ( $after && (string) $after->post_title === (string) $postarr['post_title'] ) ),
-		// Full pre-write markup, so a bad write can be undone with this tool alone.
-		'previous'        => (string) $before->post_content,
+	$after  = get_post( $post_id );
+	$now    = $after ? (string) $after->post_content : '';
+	$health = BT_MCP_Change_Guard::finish_change( $guard );
+	if ( is_wp_error( $health ) ) {
+		return $health;
+	}
+
+	return array_merge(
+		array(
+			'id'              => (string) $template->id,
+			'wp_id'           => $post_id,
+			'type'            => 'wp_template_part' === $type ? 'template_part' : 'template',
+			'previous_length' => strlen( (string) $before->post_content ),
+			'length'          => strlen( $now ),
+			'changed'         => $now !== (string) $before->post_content,
+			// Stored-vs-sent: core may filter the markup (kses) or a hook may rewrite it.
+			'verified'        => ( $now === $content ) && ( ! isset( $postarr['post_title'] ) || ( $after && (string) $after->post_title === (string) $postarr['post_title'] ) ),
+			// Full pre-write markup, so a bad write can be undone with this tool alone.
+			'previous'        => (string) $before->post_content,
+		),
+		$health
 	);
 }
 
@@ -480,6 +506,21 @@ function bt_mcp_handle_wp_update_global_styles( $args ) {
 		$body['settings'] = $merge ? bt_mcp_appearance_deep_merge( $body['settings'], $sent ) : $sent;
 	}
 
+	$raw_before     = get_post( $id );
+	$content_before = $raw_before ? (string) $raw_before->post_content : '';
+	$guard          = BT_MCP_Change_Guard::begin_change(
+		'wp_update_global_styles',
+		array(
+			'action'  => 'global_styles_restore',
+			'post_id' => (int) $id,
+			'content' => $content_before,
+		),
+		array( 'target' => 'global_styles:' . (int) $id, 'needs_second' => true )
+	);
+	if ( is_wp_error( $guard ) ) {
+		return $guard;
+	}
+
 	$saved = bt_mcp_appearance_rest(
 		'POST',
 		'/wp/v2/global-styles/' . $id,
@@ -489,7 +530,12 @@ function bt_mcp_handle_wp_update_global_styles( $args ) {
 		)
 	);
 	if ( is_wp_error( $saved ) ) {
+		BT_MCP_Change_Guard::cancel_change( $guard );
 		return $saved;
+	}
+	$health = BT_MCP_Change_Guard::finish_change( $guard );
+	if ( is_wp_error( $health ) ) {
+		return $health;
 	}
 
 	$after = bt_mcp_appearance_rest( 'GET', '/wp/v2/global-styles/' . $id, array( 'context' => 'edit' ) );
@@ -497,17 +543,20 @@ function bt_mcp_handle_wp_update_global_styles( $args ) {
 		return $after;
 	}
 
-	return array(
-		'id'         => (int) $id,
-		'stylesheet' => (string) get_stylesheet(),
-		'merge'      => $merge,
-		'settings'   => isset( $after['settings'] ) ? $after['settings'] : new stdClass(),
-		'styles'     => isset( $after['styles'] ) ? $after['styles'] : new stdClass(),
-		'changed'    => wp_json_encode( isset( $before['styles'] ) ? $before['styles'] : array() ) !== wp_json_encode( isset( $after['styles'] ) ? $after['styles'] : array() )
-			|| wp_json_encode( isset( $before['settings'] ) ? $before['settings'] : array() ) !== wp_json_encode( isset( $after['settings'] ) ? $after['settings'] : array() ),		// The full stored object before this write (Smart Mode spec 5.2).
-		'previous'   => array(
-			'settings' => isset( $before['settings'] ) ? $before['settings'] : new stdClass(),
-			'styles'   => isset( $before['styles'] ) ? $before['styles'] : new stdClass(),
+	return array_merge(
+		array(
+			'id'         => (int) $id,
+			'stylesheet' => (string) get_stylesheet(),
+			'merge'      => $merge,
+			'settings'   => isset( $after['settings'] ) ? $after['settings'] : new stdClass(),
+			'styles'     => isset( $after['styles'] ) ? $after['styles'] : new stdClass(),
+			'changed'    => wp_json_encode( isset( $before['styles'] ) ? $before['styles'] : array() ) !== wp_json_encode( isset( $after['styles'] ) ? $after['styles'] : array() )
+				|| wp_json_encode( isset( $before['settings'] ) ? $before['settings'] : array() ) !== wp_json_encode( isset( $after['settings'] ) ? $after['settings'] : array() ),		// The full stored object before this write (Smart Mode spec 5.2).
+			'previous'   => array(
+				'settings' => isset( $before['settings'] ) ? $before['settings'] : new stdClass(),
+				'styles'   => isset( $before['styles'] ) ? $before['styles'] : new stdClass(),
+			),
 		),
+		$health
 	);
 }

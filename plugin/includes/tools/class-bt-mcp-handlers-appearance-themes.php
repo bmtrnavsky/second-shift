@@ -228,13 +228,28 @@ function bt_mcp_handle_wp_switch_theme( $args ) {
 	$previous = wp_get_theme();
 	$before   = $previous->exists() ? (string) $previous->get_stylesheet() : '';
 	$changed  = $before !== $stylesheet;
+	$guard    = null;
 
 	if ( $changed ) {
+		$guard = BT_MCP_Change_Guard::begin_change(
+			'wp_switch_theme',
+			array(
+				'action'     => 'theme_back',
+				'stylesheet' => $before,
+				'template'   => (string) get_option( 'template', '' ),
+			),
+			array( 'target' => $stylesheet, 'repair' => true )
+		);
+		if ( is_wp_error( $guard ) ) {
+			return $guard;
+		}
 		switch_theme( $stylesheet );
+		BT_MCP_Change_Guard::maybe_kill( 'after_change' );
 	}
 
 	$active = wp_get_theme();
 	if ( $changed && $active->get_stylesheet() !== $stylesheet ) {
+		BT_MCP_Change_Guard::cancel_change( $guard );
 		return new WP_Error( 'bt_mcp_switch_failed', 'WordPress did not activate "' . $stylesheet . '"; the active theme is still "' . $active->get_stylesheet() . '".', array( 'status' => 500 ) );
 	}
 
@@ -244,6 +259,13 @@ function bt_mcp_handle_wp_switch_theme( $args ) {
 		'stylesheet' => $before,
 		'name'       => $previous->exists() ? (string) $previous->get( 'Name' ) : '',
 	);
+	if ( $changed ) {
+		$health = BT_MCP_Change_Guard::finish_change( $guard );
+		if ( is_wp_error( $health ) ) {
+			return $health;
+		}
+		$out = array_merge( $out, $health );
+	}
 	return $out;
 }
 
@@ -700,9 +722,28 @@ function bt_mcp_themes_activate_installed( $slug, $out ) {
 	$on            = bt_mcp_handle_wp_switch_theme( array( 'stylesheet' => $slug ) );
 	$out['active'] = get_stylesheet() === $slug;
 	if ( is_wp_error( $on ) ) {
+		if ( 'bt_mcp_change_reverted' === $on->get_error_code() ) {
+			$data = $on->get_error_data();
+			$data = is_array( $data ) ? $data : array();
+			$data['installed'] = true;
+			$data['theme']     = $slug;
+			if ( ! empty( $data['still_broken'] ) ) {
+				$suffix = ' The theme files were installed; the site still fails, so check it by hand.';
+			} elseif ( ! empty( $data['reverted'] ) ) {
+				$suffix = ' The theme files were installed and the previous theme stayed active.';
+			} else {
+				$suffix = ' The theme files were installed, and putting the previous theme back could not be confirmed; check Appearance > Themes.';
+			}
+			return new WP_Error( $on->get_error_code(), $on->get_error_message() . $suffix, $data );
+		}
 		$out['activation_error'] = $on->get_error_code() . ': ' . bt_mcp_plugins_safe_text( $on->get_error_message() );
 	} else {
 		$out['previous'] = $on['previous'];
+		foreach ( array( 'health', 'health_checks', 'health_notes', 'health_note' ) as $health_key ) {
+			if ( array_key_exists( $health_key, $on ) ) {
+				$out[ $health_key ] = $on[ $health_key ];
+			}
+		}
 	}
 	return $out;
 }
@@ -748,6 +789,9 @@ function bt_mcp_themes_finish_install( $prepared ) {
 	$out = bt_mcp_themes_install_result( $slug, $prepared, $theme );
 	if ( ! empty( $prepared['activate'] ) ) {
 		$out = bt_mcp_themes_activate_installed( $slug, $out );
+		if ( is_wp_error( $out ) ) {
+			return $out;
+		}
 	}
 	return $out;
 }

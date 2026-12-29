@@ -1243,6 +1243,20 @@ public static function search_tools( $args ) {
 				}
 			}
 			if ( is_wp_error( $capture ) ) {
+				$needs_before = 'yolo' === $mode && ! $human && ! $accept_l1 && class_exists( 'BT_MCP_Change_Guard' ) && BT_MCP_Change_Guard::requires_before_state( $name );
+				if ( $needs_before ) {
+					self::release( $approval, $open_row );
+					return self::park_call(
+						$name,
+						$handler_args,
+						array(
+							'verdict' => 'park',
+							'rule'    => 'L1',
+							'reason'  => 'The before-state could not be captured (' . $capture->get_error_code() . '), so the call waits in YOLO too: there would be nothing to put back if it broke the site.',
+						),
+						$attempt_id
+					);
+				}
 				if ( 'yolo' === $mode || $accept_l1 ) {
 					if ( 'yolo' === $mode ) {
 						if ( ! $yolo_risky ) {
@@ -1352,7 +1366,14 @@ public static function search_tools( $args ) {
 			}
 		}
 		$health_tail = ( is_array( $result ) && isset( $result['health'] ) && 'unknown' === $result['health'] ) ? ' health=unknown' : '';
-		$tail = ( $undo_id > 0 ? 'undo=' . $undo_id : $undo_note ) . ( '' !== $yolo_backup ? ' backup=' . $yolo_backup : '' ) . $health_tail;
+		$still_tail  = '';
+		if ( is_wp_error( $result ) ) {
+			$error_data = $result->get_error_data();
+			if ( is_array( $error_data ) && ! empty( $error_data['still_broken'] ) ) {
+				$still_tail = ' still_broken=1';
+			}
+		}
+		$tail = ( $undo_id > 0 ? 'undo=' . $undo_id : $undo_note ) . ( '' !== $yolo_backup ? ' backup=' . $yolo_backup : '' ) . $health_tail . $still_tail;
 		if ( is_wp_error( $result ) ) {
 			self::close( $attempt_id, $name, $tool_args, 'error', trim( $result->get_error_code() . ' ' . $tail ) );
 			return self::with_mode( $result );

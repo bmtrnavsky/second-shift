@@ -56,6 +56,9 @@ class BT_MCP_Server {
 	 * adapter's own init action.
 	 */
 	public static function init() {
+		if ( class_exists( 'BT_MCP_Ability_Owner' ) ) {
+			BT_MCP_Ability_Owner::watch();
+		}
 		add_action( 'wp_abilities_api_init', array( __CLASS__, 'register_abilities' ) );
 		add_action( 'wp_abilities_api_categories_init', array( __CLASS__, 'register_categories' ) );
 		add_action( 'mcp_adapter_init', array( __CLASS__, 'create_server' ) );

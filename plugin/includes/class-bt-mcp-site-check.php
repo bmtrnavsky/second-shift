@@ -409,4 +409,39 @@ class BT_MCP_Site_Check {
 	public static function is_broken( $snapshot ) {
 		return isset( $snapshot['state'] ) && 'failed' === $snapshot['state'];
 	}
+
+	/**
+	 * Why the first published post's current URL is not found or fails, for
+	 * a permalink change. Returns '' when the post loads or the site has none.
+	 *
+	 * @return string
+	 */
+	public static function permalink_problem() {
+		if ( ! function_exists( 'get_posts' ) || ! function_exists( 'get_permalink' ) ) {
+			return '';
+		}
+		$ids = get_posts(
+			array(
+				'numberposts' => 1,
+				'post_status' => 'publish',
+				'post_type'   => 'post',
+				'fields'      => 'ids',
+			)
+		);
+		if ( ! is_array( $ids ) || empty( $ids ) ) {
+			return '';
+		}
+		$url = get_permalink( (int) $ids[0] );
+		if ( ! is_string( $url ) || '' === $url ) {
+			return '';
+		}
+		$page = self::fetch_one( $url );
+		if ( isset( $page['status'] ) && in_array( (int) $page['status'], array( 404, 410 ), true ) ) {
+			return 'the published post URL returns HTTP ' . (int) $page['status'] . ' after the permalink change';
+		}
+		if ( 'failed' === $page['state'] ) {
+			return 'the published post ' . $page['detail'] . ' after the permalink change';
+		}
+		return '';
+	}
 }

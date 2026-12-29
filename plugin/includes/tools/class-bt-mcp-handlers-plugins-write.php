@@ -125,10 +125,23 @@ function bt_mcp_handle_wp_activate_plugin( $args ) {
 		);
 	}
 
+	$guard = BT_MCP_Change_Guard::begin_change(
+		'wp_activate_plugin',
+		array(
+			'action' => 'plugin_off',
+			'plugin' => $plugin,
+		),
+		array( 'target' => $plugin )
+	);
+	if ( is_wp_error( $guard ) ) {
+		return $guard;
+	}
+
 	$result  = activate_plugin( $plugin, '', false, true );
 	$warning = '';
 	if ( is_wp_error( $result ) ) {
 		if ( 'unexpected_output' !== $result->get_error_code() || ! is_plugin_active( $plugin ) ) {
+			BT_MCP_Change_Guard::cancel_change( $guard );
 			return new WP_Error( 'bt_mcp_activate_failed', wp_strip_all_tags( (string) $result->get_error_message() ), array( 'status' => 500 ) );
 		}
 		$warning = 'The plugin produced output while activating (it is active now): ' . bt_mcp_system_plain_text( $result->get_error_message(), 300 );
@@ -142,6 +155,7 @@ function bt_mcp_handle_wp_activate_plugin( $args ) {
 		update_option( 'recently_activated', $recent, false );
 	}
 
+	BT_MCP_Change_Guard::maybe_kill( 'after_change' );
 	$active = is_plugin_active( $plugin );
 	$fresh  = bt_mcp_plugins_header( $plugin );
 	$out    = array(
@@ -156,10 +170,16 @@ function bt_mcp_handle_wp_activate_plugin( $args ) {
 		$out['warning'] = $warning;
 	}
 	if ( ! $active ) {
+		BT_MCP_Change_Guard::cancel_change( $guard );
 		$out['error']   = 'bt_mcp_activate_unverified';
 		$out['message'] = 'WordPress reported no error but is_plugin_active() is still false. Treat the plugin as inactive.';
+		return $out;
 	}
-	return $out;
+	$health = BT_MCP_Change_Guard::finish_change( $guard );
+	if ( is_wp_error( $health ) ) {
+		return $health;
+	}
+	return array_merge( $out, $health );
 }
 
 /**
@@ -222,9 +242,22 @@ function bt_mcp_handle_wp_deactivate_plugin( $args ) {
 		);
 	}
 
+	$guard = BT_MCP_Change_Guard::begin_change(
+		'wp_deactivate_plugin',
+		array(
+			'action' => 'plugin_on',
+			'plugin' => $plugin,
+		),
+		array( 'target' => $plugin, 'repair' => true )
+	);
+	if ( is_wp_error( $guard ) ) {
+		return $guard;
+	}
+
 	deactivate_plugins( array( $plugin ), true );
+	BT_MCP_Change_Guard::maybe_kill( 'after_change' );
 	$inactive = ! is_plugin_active( $plugin );
-	return array(
+	$out      = array(
 		'deactivated' => $inactive,
 		'changed'     => $inactive,
 		'plugin'      => $plugin,
@@ -232,6 +265,15 @@ function bt_mcp_handle_wp_deactivate_plugin( $args ) {
 		'version'     => $version,
 		'verified'    => $inactive,
 	);
+	if ( ! $inactive ) {
+		BT_MCP_Change_Guard::cancel_change( $guard );
+		return $out;
+	}
+	$health = BT_MCP_Change_Guard::finish_change( $guard );
+	if ( is_wp_error( $health ) ) {
+		return $health;
+	}
+	return array_merge( $out, $health );
 }
 
 /**

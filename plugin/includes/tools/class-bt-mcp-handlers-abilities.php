@@ -891,6 +891,19 @@ function bt_mcp_handle_wp_run_ability( $args ) {
 	$name       = $prep['name'];
 	$idempotent = $prep['annotations']['idempotent'];
 	$started    = false;
+	$guard      = null;
+	$category   = bt_mcp_ability_policy_category( $ability, is_array( $prep['input'] ) ? $prep['input'] : array() );
+	if ( in_array( $category, array( 'settings', 'code' ), true ) && class_exists( 'BT_MCP_Ability_Owner' ) ) {
+		$undo = BT_MCP_Ability_Owner::undo_for( $name, is_array( $prep['input'] ) ? $prep['input'] : array() );
+		$opts = array( 'target' => $name );
+		if ( isset( $undo['action'] ) && 'wpcode_off' === $undo['action'] ) {
+			$opts['needs_second'] = true;
+		}
+		$guard = BT_MCP_Change_Guard::begin_change( 'wp_run_ability', $undo, $opts );
+		if ( is_wp_error( $guard ) ) {
+			return $guard;
+		}
+	}
 	// Observation only: marks that core reached this ability's callback, so
 	// `executed` is honest. Not a permission, pre-execute or capability hook.
 	$watch = static function ( $ability_name ) use ( $name, &$started ) {
@@ -907,6 +920,20 @@ function bt_mcp_handle_wp_run_ability( $args ) {
 	}
 	$ms    = (int) round( ( microtime( true ) - $t0 ) * 1000 );
 	$retry = true === $idempotent ? 'idempotent: true, safe to repeat' : 'idempotent: false, do not repeat blindly';
+	if ( $guard && ! $started ) {
+		BT_MCP_Change_Guard::cancel_change( $guard );
+		$guard = null;
+	} elseif ( $guard ) {
+		if ( is_array( $result ) && isset( $result['id'] ) && isset( $guard['marker']['undo']['action'] ) && 'wpcode_off' === $guard['marker']['undo']['action'] && empty( $guard['marker']['undo']['id'] ) ) {
+			$undo             = $guard['marker']['undo'];
+			$undo['id']       = (int) $result['id'];
+			$guard            = BT_MCP_Change_Guard::update_undo( $guard, $undo );
+		}
+		$health = BT_MCP_Change_Guard::finish_change( $guard );
+		if ( is_wp_error( $health ) ) {
+			return $health;
+		}
+	}
 
 	if ( is_wp_error( $result ) ) {
 		$core = (string) $result->get_error_code();
@@ -952,7 +979,7 @@ function bt_mcp_handle_wp_run_ability( $args ) {
 	}
 	$bytes     = strlen( (string) $json );
 	$truncated = $bytes > BT_MCP_ABILITIES_RESULT_MAX;
-	return array(
+	$out       = array(
 		'ability'          => $name,
 		'risk'             => $risk,
 		'executed'         => true,
@@ -965,4 +992,5 @@ function bt_mcp_handle_wp_run_ability( $args ) {
 		'duration_ms'      => $ms,
 		'mode'             => $mode,
 	);
+	return isset( $health ) && is_array( $health ) ? array_merge( $out, $health ) : $out;
 }
