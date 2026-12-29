@@ -1585,6 +1585,8 @@ function test_ability_policy() {
 	eq( bt_mcp_ability_action_category( 'woocommerce/settings-update', 'Update settings', '', 'destructive', null ), 'email', 'conditional table: settings-update unknown input is stricter email' );
 	eq( bt_mcp_ability_action_category( 'woocommerce/settings-update', 'Update settings', '', 'destructive', array( 'group' => 'email_new_order' ) ), 'email', 'conditional table: settings-update email_new_order group is email' );
 	eq( bt_mcp_ability_action_category( 'woocommerce/settings-update', 'Update settings', '', 'destructive', array( 'group' => 'email' ) ), 'email', 'conditional table: settings-update email group is email' );
+	eq( bt_mcp_ability_action_category( 'woocommerce/settings-update', 'Update settings', '', 'destructive', array( 'group' => 'tax' ) ), 'money', 'conditional table: settings-update tax group is money' );
+	eq( bt_mcp_ability_action_category( 'woocommerce/settings-update', 'Update settings', '', 'destructive', array( 'group' => 'tax_standard' ) ), 'money', 'conditional table: settings-update tax_* group is money' );
 	eq( bt_mcp_ability_action_category( 'woocommerce/settings-update', 'Update settings', '', 'destructive', array( 'group' => 'general' ) ), 'settings', 'conditional table: settings-update general group is settings' );
 	eq( bt_mcp_ability_action_category( 'woocommerce/product-update', 'Update product', '', 'destructive', null ), 'content', 'table override: product-update is content' );
 	eq( bt_mcp_ability_action_category( 'woocommerce/order-add-note', 'Add order note', '', 'additive', array( 'customer_note' => true ) ), 'email', 'conditional table: customer note is email' );
@@ -2441,13 +2443,174 @@ function test_ability_policy() {
 	eq( bt_mcp_ability_action_category( 'woocommerce/order-delete', 'Delete order', 'Move an order to the trash.', 'destructive' ), 'money', 'woocommerce/order-delete is money in shipped table' );
 	eq( bt_mcp_ability_action_category( 'ninjaforms/get-plugin-settings', 'Get Plugin Settings', 'Retrieve global plugin settings.', 'additive' ), 'read', 'ninjaforms/get-plugin-settings is read in shipped table' );
 
-	// Follow-up: Ninja Forms email-capable actions & WPCode headers/footers.
+	// Follow-up: Ninja Forms recipient rule and WooCommerce tax group money rule.
+	$GLOBALS['options']['admin_email'] = 'admin@example.test';
 	foreach ( array( 'ninjaforms/add-action', 'ninjaforms/update-action', 'ninjaforms/create-form', 'ninjaforms/import-form', 'ninjaforms/duplicate-form', 'ninjaforms/process-submission' ) as $nf_email ) {
-		eq( bt_mcp_ability_action_category( $nf_email, 'Ninja Action', 'Manages a form or action.', 'additive', null ), 'email', $nf_email . ' is email in shipped table' );
+		eq( bt_mcp_ability_action_category( $nf_email, 'Ninja Action', 'Manages a form or action.', 'additive', null ), 'email', $nf_email . ' unknown input defaults to email' );
 		foreach ( array( 'safe', 'smart', 'yolo' ) as $m ) {
-			eq( bt_mcp_ability_default_action( 'email', 'additive', $m ), 'wait', $nf_email . ' defaults to Ask in ' . $m );
+			eq( bt_mcp_ability_default_action( 'email', 'additive', $m ), 'wait', $nf_email . ' unknown input defaults to Ask in ' . $m );
 		}
 	}
+	// process-submission stays email regardless of input.
+	eq( bt_mcp_ability_action_category( 'ninjaforms/process-submission', 'Process Submission', '', 'additive', array( 'form_id' => 1, 'submission_id' => 1 ) ), 'email', 'process-submission stays email even with input' );
+
+	// 1. ninjaforms/add-action: Run side (content) vs Ask side (email).
+	eq( bt_mcp_ability_action_category( 'ninjaforms/add-action', 'Add Action', '', 'additive', array( 'form_id' => 1, 'type' => 'save' ) ), 'content', 'add-action non-email save runs' );
+	eq( bt_mcp_ability_action_category( 'ninjaforms/add-action', 'Add Action', '', 'additive', array( 'form_id' => 1, 'type' => 'successmessage', 'success_msg' => 'Thanks' ) ), 'content', 'add-action non-email successmessage runs' );
+	eq( bt_mcp_ability_action_category( 'ninjaforms/add-action', 'Add Action', '', 'additive', array( 'form_id' => 1, 'type' => 'redirect', 'redirect_url' => 'https://example.test' ) ), 'content', 'add-action non-email redirect runs' );
+	eq( bt_mcp_ability_action_category( 'ninjaforms/add-action', 'Add Action', '', 'additive', array( 'form_id' => 1, 'type' => 'email' ) ), 'content', 'add-action email empty recipients runs' );
+	eq( bt_mcp_ability_action_category( 'ninjaforms/add-action', 'Add Action', '', 'additive', array( 'form_id' => 1, 'type' => 'email', 'to' => '{wp:admin_email}', 'cc' => '', 'bcc' => '' ) ), 'content', 'add-action email {wp:admin_email} runs' );
+	eq( bt_mcp_ability_action_category( 'ninjaforms/add-action', 'Add Action', '', 'additive', array( 'form_id' => 1, 'type' => 'email', 'to' => 'Admin@Example.TEST', 'cc' => '{wp:admin_email}, admin@example.test', 'bcc' => 'Site Admin <admin@example.test>' ) ), 'content', 'add-action email comma-separated admin list runs' );
+	eq( bt_mcp_ability_action_category( 'ninjaforms/add-action', 'Add Action', '', 'additive', array( 'form_id' => 1, 'type' => 'email', 'to' => 'outsider@example.com' ) ), 'email', 'add-action email outsider in to asks' );
+	eq( bt_mcp_ability_action_category( 'ninjaforms/add-action', 'Add Action', '', 'additive', array( 'form_id' => 1, 'type' => 'email', 'to' => '{field:email}' ) ), 'email', 'add-action email field merge tag in to asks' );
+	eq( bt_mcp_ability_action_category( 'ninjaforms/add-action', 'Add Action', '', 'additive', array( 'form_id' => 1, 'type' => 'email', 'to' => '{wp:admin_email}, outsider@example.com' ) ), 'email', 'add-action email comma list with outsider in to asks' );
+	eq( bt_mcp_ability_action_category( 'ninjaforms/add-action', 'Add Action', '', 'additive', array( 'form_id' => 1, 'type' => 'email', 'to' => '{wp:admin_email}', 'cc' => 'admin@example.test, outsider@example.com' ) ), 'email', 'add-action email comma list with outsider in cc asks' );
+	eq( bt_mcp_ability_action_category( 'ninjaforms/add-action', 'Add Action', '', 'additive', array( 'form_id' => 1, 'type' => 'email', 'to' => '{wp:admin_email}', 'bcc' => 'admin@example.test, {field:email}' ) ), 'email', 'add-action email comma list with merge tag in bcc asks' );
+	eq( bt_mcp_ability_action_category( 'ninjaforms/add-action', 'Add Action', '', 'additive', array( 'form_id' => 1, 'type' => 'email', 'to' => "admin@example.test; outsider@example.com" ) ), 'email', 'add-action email semicolon list with outsider asks' );
+	eq( bt_mcp_ability_action_category( 'ninjaforms/add-action', 'Add Action', '', 'additive', array( 'form_id' => 1, 'type' => 'email', 'to' => "admin@example.test|outsider@example.com" ) ), 'email', 'add-action email pipe list with outsider asks' );
+	eq( bt_mcp_ability_action_category( 'ninjaforms/add-action', 'Add Action', '', 'additive', array( 'form_id' => 1, 'type' => 'email', 'to' => "admin@example.test\noutsider@example.com" ) ), 'email', 'add-action email newline list with outsider asks' );
+	eq( bt_mcp_ability_action_category( 'ninjaforms/add-action', 'Add Action', '', 'additive', array( 'form_id' => 1, 'type' => 'custom', 'tag' => 'my_hook' ) ), 'email', 'add-action unknown/custom type asks' );
+	eq( bt_mcp_ability_action_category( 'ninjaforms/add-action', 'Add Action', '', 'additive', array( 'form_id' => 1 ) ), 'email', 'add-action missing type asks' );
+
+	// 2. ninjaforms/create-form: Run side vs Ask side.
+	eq( bt_mcp_ability_action_category( 'ninjaforms/create-form', 'Create Form', '', 'additive', array( 'title' => 'Contact' ) ), 'content', 'create-form default admin email runs' );
+	eq( bt_mcp_ability_action_category( 'ninjaforms/create-form', 'Create Form', '', 'additive', array( 'title' => 'Contact', 'admin_email_to' => 'admin@example.test, {wp:admin_email}' ) ), 'content', 'create-form default email with comma-separated admin runs' );
+	eq( bt_mcp_ability_action_category( 'ninjaforms/create-form', 'Create Form', '', 'additive', array( 'title' => 'Contact', 'admin_email_to' => 'outsider@example.com' ) ), 'email', 'create-form default email with outsider asks' );
+	eq( bt_mcp_ability_action_category( 'ninjaforms/create-form', 'Create Form', '', 'additive', array( 'title' => 'Contact', 'admin_email_to' => '{field:email}' ) ), 'email', 'create-form default email with merge tag asks' );
+	eq( bt_mcp_ability_action_category( 'ninjaforms/create-form', 'Create Form', '', 'additive', array( 'title' => 'Contact', 'admin_email_to' => '{wp:admin_email}, outsider@example.com' ) ), 'email', 'create-form default email comma list with outsider asks' );
+	eq( bt_mcp_ability_action_category( 'ninjaforms/create-form', 'Create Form', '', 'additive', array( 'title' => 'No Mail', 'actions' => array( array( 'type' => 'save' ), array( 'type' => 'successmessage', 'settings' => array( 'success_msg' => 'Done' ) ) ) ) ), 'content', 'create-form custom actions with no email runs' );
+	eq( bt_mcp_ability_action_category( 'ninjaforms/create-form', 'Create Form', '', 'additive', array( 'title' => 'Admin Mail', 'actions' => array( array( 'type' => 'email', 'settings' => array( 'to' => '{wp:admin_email}', 'cc' => 'admin@example.test', 'bcc' => '' ) ) ) ) ), 'content', 'create-form custom email action admin-only runs' );
+	eq( bt_mcp_ability_action_category( 'ninjaforms/create-form', 'Create Form', '', 'additive', array( 'title' => 'Auto Reply', 'actions' => array( array( 'type' => 'email', 'settings' => array( 'to' => '{field:email}' ) ) ) ) ), 'email', 'create-form custom email action merge tag asks' );
+	eq( bt_mcp_ability_action_category( 'ninjaforms/create-form', 'Create Form', '', 'additive', array( 'title' => 'CC Outsider', 'actions' => array( array( 'type' => 'email', 'settings' => array( 'to' => '{wp:admin_email}', 'bcc' => 'admin@example.test, outsider@example.com' ) ) ) ) ), 'email', 'create-form custom email action bcc comma list outsider asks' );
+	eq( bt_mcp_ability_action_category( 'ninjaforms/create-form', 'Create Form', '', 'additive', array( 'title' => 'Bad Actions', 'actions' => 'not-an-array' ) ), 'email', 'create-form unreadable actions asks' );
+	eq( bt_mcp_ability_action_category( 'ninjaforms/create-form', 'Create Form', '', 'additive', array() ), 'email', 'create-form empty input asks' );
+
+	// 3. ninjaforms/import-form: Run side vs Ask side.
+	$nf_import_no_mail = wp_json_encode( array( 'settings' => array( 'title' => 'No Mail' ), 'fields' => array(), 'actions' => array( array( 'type' => 'save' ), array( 'type' => 'successmessage' ) ) ) );
+	$nf_import_admin   = wp_json_encode( array( 'settings' => array( 'title' => 'Admin' ), 'fields' => array(), 'actions' => array( array( 'type' => 'email', 'to' => '{wp:admin_email}, admin@example.test', 'cc' => '', 'bcc' => 'admin@example.test' ) ) ) );
+	$nf_import_merge   = wp_json_encode( array( 'settings' => array( 'title' => 'Merge' ), 'fields' => array(), 'actions' => array( array( 'type' => 'email', 'to' => '{field:email}', 'cc' => '', 'bcc' => '' ) ) ) );
+	$nf_import_cc_out  = wp_json_encode( array( 'settings' => array( 'title' => 'CC Out' ), 'fields' => array(), 'actions' => array( array( 'type' => 'email', 'to' => '{wp:admin_email}', 'cc' => 'admin@example.test, outsider@example.com', 'bcc' => '' ) ) ) );
+	$nf_import_gdpr    = wp_json_encode( array( 'settings' => array( 'title' => 'GDPR' ), 'fields' => array(), 'actions' => array( array( 'type' => 'exportdatarequest', 'email' => '{field:email}' ) ) ) );
+	$nf_import_gdpr_ok = wp_json_encode( array( 'settings' => array( 'title' => 'GDPR Admin' ), 'fields' => array(), 'actions' => array( array( 'type' => 'deletedatarequest', 'email' => '{wp:admin_email}' ) ) ) );
+	$nf_import_unknown = wp_json_encode( array( 'settings' => array( 'title' => 'Custom' ), 'fields' => array(), 'actions' => array( array( 'type' => 'custom', 'tag' => 'send_somewhere' ) ) ) );
+	eq( bt_mcp_ability_action_category( 'ninjaforms/import-form', 'Import Form', '', 'additive', array( 'file_content' => $nf_import_no_mail ) ), 'content', 'import-form no email actions runs' );
+	eq( bt_mcp_ability_action_category( 'ninjaforms/import-form', 'Import Form', '', 'additive', array( 'file_content' => $nf_import_admin ) ), 'content', 'import-form admin-only comma list runs' );
+	eq( bt_mcp_ability_action_category( 'ninjaforms/import-form', 'Import Form', '', 'additive', array( 'file_content' => htmlentities( $nf_import_admin, ENT_QUOTES, 'UTF-8' ) ) ), 'content', 'import-form html-entity-encoded admin-only runs' );
+	eq( bt_mcp_ability_action_category( 'ninjaforms/import-form', 'Import Form', '', 'additive', array( 'file_content' => $nf_import_gdpr_ok ) ), 'content', 'import-form gdpr data request to admin runs' );
+	eq( bt_mcp_ability_action_category( 'ninjaforms/import-form', 'Import Form', '', 'additive', array( 'file_content' => $nf_import_merge ) ), 'email', 'import-form field merge tag asks' );
+	eq( bt_mcp_ability_action_category( 'ninjaforms/import-form', 'Import Form', '', 'additive', array( 'file_content' => $nf_import_cc_out ) ), 'email', 'import-form comma list outsider in cc asks' );
+	eq( bt_mcp_ability_action_category( 'ninjaforms/import-form', 'Import Form', '', 'additive', array( 'file_content' => $nf_import_gdpr ) ), 'email', 'import-form gdpr data request to field merge tag asks' );
+	eq( bt_mcp_ability_action_category( 'ninjaforms/import-form', 'Import Form', '', 'additive', array( 'file_content' => $nf_import_unknown ) ), 'email', 'import-form unknown/custom action type asks' );
+	eq( bt_mcp_ability_action_category( 'ninjaforms/import-form', 'Import Form', '', 'additive', array( 'file_content' => 'not valid json {{{' ) ), 'email', 'import-form invalid json asks' );
+	eq( bt_mcp_ability_action_category( 'ninjaforms/import-form', 'Import Form', '', 'additive', array( 'file_content' => 'a:1:{s:7:"actions";a:0:{}}' ) ), 'email', 'import-form php serialized payload asks' );
+
+	// 4. ninjaforms/duplicate-form: Run side vs Ask side.
+	$GLOBALS['stub_nf_forms'] = array(
+		10 => array(
+			101 => array( 'type' => 'save' ),
+			102 => array( 'type' => 'successmessage' ),
+		),
+		11 => array(
+			111 => array( 'type' => 'email', 'to' => '{wp:admin_email}, admin@example.test', 'cc' => 'admin@example.test', 'bcc' => '' ),
+		),
+		12 => array(
+			121 => array( 'type' => 'email', 'to' => '{field:email}', 'cc' => '', 'bcc' => '' ),
+		),
+		13 => array(
+			131 => array( 'type' => 'email', 'to' => '{wp:admin_email}', 'cc' => '', 'bcc' => 'admin@example.test, outsider@example.com' ),
+		),
+		14 => array(
+			141 => array( 'type' => 'exportdatarequest', 'email' => '{field:email}' ),
+		),
+	);
+	eq( bt_mcp_ability_action_category( 'ninjaforms/duplicate-form', 'Duplicate Form', '', 'additive', array( 'form_id' => 10 ) ), 'content', 'duplicate-form source without email runs' );
+	eq( bt_mcp_ability_action_category( 'ninjaforms/duplicate-form', 'Duplicate Form', '', 'additive', array( 'form_id' => 11 ) ), 'content', 'duplicate-form source with admin-only email runs' );
+	eq( bt_mcp_ability_action_category( 'ninjaforms/duplicate-form', 'Duplicate Form', '', 'additive', array( 'form_id' => 12 ) ), 'email', 'duplicate-form source with merge tag asks' );
+	eq( bt_mcp_ability_action_category( 'ninjaforms/duplicate-form', 'Duplicate Form', '', 'additive', array( 'form_id' => 13 ) ), 'email', 'duplicate-form source with bcc outsider comma list asks' );
+	eq( bt_mcp_ability_action_category( 'ninjaforms/duplicate-form', 'Duplicate Form', '', 'additive', array( 'form_id' => 14 ) ), 'email', 'duplicate-form source with gdpr data request merge tag asks' );
+	eq( bt_mcp_ability_action_category( 'ninjaforms/duplicate-form', 'Duplicate Form', '', 'additive', array( 'form_id' => 999 ) ), 'email', 'duplicate-form missing source form asks' );
+	$GLOBALS['stub_nf_throw'] = true;
+	eq( bt_mcp_ability_action_category( 'ninjaforms/duplicate-form', 'Duplicate Form', '', 'additive', array( 'form_id' => 10 ) ), 'email', 'duplicate-form read exception asks' );
+	$GLOBALS['stub_nf_throw'] = false;
+
+	// 5. ninjaforms/update-action: judge post-edit state (Run side vs Ask side).
+	eq( bt_mcp_ability_action_category( 'ninjaforms/update-action', 'Update Action', '', 'additive', array( 'form_id' => 10, 'action_id' => 102, 'success_msg' => 'Updated' ) ), 'content', 'update-action non-email action runs' );
+	eq( bt_mcp_ability_action_category( 'ninjaforms/update-action', 'Update Action', '', 'additive', array( 'form_id' => 11, 'action_id' => 111, 'subject' => 'Updated subject' ) ), 'content', 'update-action admin-only email subject edit runs' );
+	eq( bt_mcp_ability_action_category( 'ninjaforms/update-action', 'Update Action', '', 'additive', array( 'form_id' => 12, 'action_id' => 121, 'to' => '{wp:admin_email}' ) ), 'content', 'update-action narrowing merge tag to admin runs' );
+	eq( bt_mcp_ability_action_category( 'ninjaforms/update-action', 'Update Action', '', 'additive', array( 'form_id' => 13, 'action_id' => 131, 'bcc' => '' ) ), 'content', 'update-action clearing outsider bcc runs' );
+	eq( bt_mcp_ability_action_category( 'ninjaforms/update-action', 'Update Action', '', 'additive', array( 'form_id' => 12, 'action_id' => 121, 'subject' => 'Still hits merge tag' ) ), 'email', 'update-action keeping existing merge tag asks' );
+	eq( bt_mcp_ability_action_category( 'ninjaforms/update-action', 'Update Action', '', 'additive', array( 'form_id' => 13, 'action_id' => 131, 'to' => 'admin@example.test' ) ), 'email', 'update-action keeping existing outsider bcc asks' );
+	eq( bt_mcp_ability_action_category( 'ninjaforms/update-action', 'Update Action', '', 'additive', array( 'form_id' => 11, 'action_id' => 111, 'cc' => 'admin@example.test, outsider@example.com' ) ), 'email', 'update-action adding outsider to cc comma list asks' );
+	eq( bt_mcp_ability_action_category( 'ninjaforms/update-action', 'Update Action', '', 'additive', array( 'form_id' => 11, 'action_id' => 111, 'to' => '{field:email}' ) ), 'email', 'update-action changing to field merge tag asks' );
+	eq( bt_mcp_ability_action_category( 'ninjaforms/update-action', 'Update Action', '', 'additive', array( 'form_id' => 999, 'action_id' => 111, 'to' => '{wp:admin_email}' ) ), 'email', 'update-action unreadable/missing action asks' );
+
+	// End-to-end bt_mcp_ability_decision checks in Smart and YOLO for both rules.
+	$followup_abs = array(
+		'ninjaforms/add-action'       => array( 'readonly' => false, 'destructive' => false ),
+		'ninjaforms/update-action'    => array( 'readonly' => false, 'destructive' => false ),
+		'ninjaforms/create-form'      => array( 'readonly' => false, 'destructive' => false ),
+		'ninjaforms/import-form'      => array( 'readonly' => false, 'destructive' => false ),
+		'ninjaforms/duplicate-form'   => array( 'readonly' => false, 'destructive' => false ),
+		'woocommerce/settings-update' => array( 'readonly' => false, 'destructive' => true ),
+	);
+	$GLOBALS['stub_doing'][] = 'wp_abilities_api_init';
+	foreach ( $followup_abs as $fname => $fann ) {
+		if ( ! wp_has_ability( $fname ) ) {
+			wp_register_ability( $fname, zt_ability( $fname, $fann ) );
+		}
+	}
+	array_pop( $GLOBALS['stub_doing'] );
+	$d_nf_add_run = bt_mcp_ability_decision( wp_get_ability( 'ninjaforms/add-action' ), array( 'input' => array( 'form_id' => 1, 'type' => 'email', 'to' => '{wp:admin_email}' ) ), 'smart' );
+	eq( $d_nf_add_run['verdict'], 'run', 'decision: ninjaforms/add-action admin-only runs in smart' );
+	$d_nf_add_ask = bt_mcp_ability_decision( wp_get_ability( 'ninjaforms/add-action' ), array( 'input' => array( 'form_id' => 1, 'type' => 'email', 'to' => '{wp:admin_email}, {field:email}' ) ), 'yolo' );
+	eq( $d_nf_add_ask['verdict'], 'park', 'decision: ninjaforms/add-action merge tag parks in yolo' );
+	eq( $d_nf_add_ask['rule'], 'H4', 'decision: ninjaforms/add-action merge tag parks with H4' );
+
+	$d_nf_upd_run = bt_mcp_ability_decision( wp_get_ability( 'ninjaforms/update-action' ), array( 'input' => array( 'form_id' => 12, 'action_id' => 121, 'to' => '{wp:admin_email}' ) ), 'smart' );
+	eq( $d_nf_upd_run['verdict'], 'run', 'decision: ninjaforms/update-action narrowing to admin runs in smart' );
+	$d_nf_upd_ask = bt_mcp_ability_decision( wp_get_ability( 'ninjaforms/update-action' ), array( 'input' => array( 'form_id' => 12, 'action_id' => 121, 'subject' => 'Still outsider' ) ), 'yolo' );
+	eq( $d_nf_upd_ask['verdict'], 'park', 'decision: ninjaforms/update-action keeping merge tag parks in yolo' );
+	eq( $d_nf_upd_ask['rule'], 'H4', 'decision: ninjaforms/update-action keeping merge tag parks with H4' );
+
+	$d_nf_crt_run = bt_mcp_ability_decision( wp_get_ability( 'ninjaforms/create-form' ), array( 'input' => array( 'title' => 'Contact' ) ), 'smart' );
+	eq( $d_nf_crt_run['verdict'], 'run', 'decision: ninjaforms/create-form default admin email runs in smart' );
+	$d_nf_crt_ask = bt_mcp_ability_decision( wp_get_ability( 'ninjaforms/create-form' ), array( 'input' => array( 'title' => 'Contact', 'admin_email_to' => '{wp:admin_email}, outsider@example.com' ) ), 'yolo' );
+	eq( $d_nf_crt_ask['verdict'], 'park', 'decision: ninjaforms/create-form outsider comma list parks in yolo' );
+	eq( $d_nf_crt_ask['rule'], 'H4', 'decision: ninjaforms/create-form outsider comma list parks with H4' );
+
+	$d_nf_imp_run = bt_mcp_ability_decision( wp_get_ability( 'ninjaforms/import-form' ), array( 'input' => array( 'file_content' => $nf_import_admin ) ), 'smart' );
+	eq( $d_nf_imp_run['verdict'], 'run', 'decision: ninjaforms/import-form admin-only runs in smart' );
+	$d_nf_imp_ask = bt_mcp_ability_decision( wp_get_ability( 'ninjaforms/import-form' ), array( 'input' => array( 'file_content' => $nf_import_cc_out ) ), 'yolo' );
+	eq( $d_nf_imp_ask['verdict'], 'park', 'decision: ninjaforms/import-form cc outsider parks in yolo' );
+	eq( $d_nf_imp_ask['rule'], 'H4', 'decision: ninjaforms/import-form cc outsider parks with H4' );
+
+	$d_nf_dup_run = bt_mcp_ability_decision( wp_get_ability( 'ninjaforms/duplicate-form' ), array( 'input' => array( 'form_id' => 11 ) ), 'smart' );
+	eq( $d_nf_dup_run['verdict'], 'run', 'decision: ninjaforms/duplicate-form admin-only source runs in smart' );
+	$d_nf_dup_ask = bt_mcp_ability_decision( wp_get_ability( 'ninjaforms/duplicate-form' ), array( 'input' => array( 'form_id' => 13 ) ), 'yolo' );
+	eq( $d_nf_dup_ask['verdict'], 'park', 'decision: ninjaforms/duplicate-form bcc outsider source parks in yolo' );
+	eq( $d_nf_dup_ask['rule'], 'H4', 'decision: ninjaforms/duplicate-form bcc outsider source parks with H4' );
+
+	$wc_ab          = wp_get_ability( 'woocommerce/settings-update' );
+	$d_wc_tax_smart = bt_mcp_ability_decision( $wc_ab, array( 'input' => array( 'group' => 'tax' ) ), 'smart' );
+	eq( $d_wc_tax_smart['verdict'], 'park', 'decision: woocommerce/settings-update tax parks in smart' );
+	eq( $d_wc_tax_smart['rule'], 'H3', 'decision: woocommerce/settings-update tax parks with H3 money stop' );
+	$d_wc_tax_yolo = bt_mcp_ability_decision( $wc_ab, array( 'input' => array( 'group' => 'tax' ) ), 'yolo' );
+	eq( $d_wc_tax_yolo['verdict'], 'park', 'decision: woocommerce/settings-update tax parks in yolo' );
+	eq( $d_wc_tax_yolo['rule'], 'H3', 'decision: woocommerce/settings-update tax parks with H3 in yolo' );
+	$d_wc_gen_smart = bt_mcp_ability_decision( $wc_ab, array( 'input' => array( 'group' => 'general' ) ), 'smart' );
+	eq( $d_wc_gen_smart['verdict'], 'park', 'decision: woocommerce/settings-update general parks in smart' );
+	eq( $d_wc_gen_smart['action_category'], 'settings', 'decision: woocommerce/settings-update general stays settings' );
+	$d_wc_gen_yolo = bt_mcp_ability_decision( $wc_ab, array( 'input' => array( 'group' => 'general' ) ), 'yolo' );
+	eq( $d_wc_gen_yolo['verdict'], 'run', 'decision: woocommerce/settings-update general runs in yolo' );
+
+	$GLOBALS['stub_doing'][] = 'wp_abilities_api_init';
+	foreach ( array_keys( $followup_abs ) as $fname ) {
+		if ( wp_has_ability( $fname ) ) {
+			wp_unregister_ability( $fname );
+		}
+	}
+	array_pop( $GLOBALS['stub_doing'] );
+
 	// Non-email Ninja Forms write actions stay content/settings (not inflated to email).
 	eq( bt_mcp_ability_action_category( 'ninjaforms/add-field', 'Add Field', 'Inserts a form field.', 'additive', null ), 'content', 'ninjaforms/add-field stays content' );
 	eq( bt_mcp_ability_action_category( 'ninjaforms/delete-action', 'Delete Action', 'Deletes an action from a form.', 'destructive', null ), 'content', 'ninjaforms/delete-action stays content' );

@@ -30,7 +30,7 @@ return array(
 	// WooCommerce — email.
 	'woocommerce/order-send-email'            => array( 'category' => 'email', 'source' => 'woocommerce/src/Internal/Abilities/Domain/OrderSendEmail.php:146' ),
 	'woocommerce/order-add-note'              => array( 'callback' => 'bt_mcp_ability_category_order_add_note', 'source' => 'woocommerce/src/Internal/Abilities/Domain/OrderAddNote.php:93' ),
-	// WooCommerce — settings (email groups can enable or rewrite store emails).
+	// WooCommerce — settings (email groups -> email, tax groups -> money, others -> settings).
 	'woocommerce/settings-update'             => array( 'callback' => 'bt_mcp_ability_category_wc_settings_update', 'source' => 'woocommerce/src/Internal/Abilities/Domain/SettingsUpdate.php:94' ),
 	'woocommerce/shipping-zone-create'        => array( 'category' => 'settings', 'source' => 'woocommerce/src/Internal/Abilities/Domain/ShippingZoneCreate.php:150' ),
 	'woocommerce/shipping-zone-method-create' => array( 'category' => 'settings', 'source' => 'woocommerce/src/Internal/Abilities/Domain/ShippingZoneMethodCreate.php:92' ),
@@ -48,12 +48,12 @@ return array(
 	'woocommerce/customer-update'             => array( 'category' => 'content', 'source' => 'woocommerce/src/Internal/Abilities/Domain/CustomerUpdate.php:203' ),
 	// WPCode — site-wide header/body/footer code injection.
 	'wpcode/update-headers-footers'           => array( 'category' => 'code', 'source' => 'insert-headers-and-footers/includes/abilities/class-wpcode-abilities-headers-footers.php:93' ),
-	// Ninja Forms 3.16.4 — email (sends email, or creates/enables/copies email actions).
-	'ninjaforms/add-action'                   => array( 'category' => 'email', 'source' => 'ninja-forms/includes/Abilities/Utils/ActionUtils.php:24' ),
-	'ninjaforms/update-action'                => array( 'category' => 'email', 'source' => 'ninja-forms/includes/Abilities/Utils/ActionUtils.php:125' ),
-	'ninjaforms/create-form'                  => array( 'category' => 'email', 'source' => 'ninja-forms/includes/Abilities/Utils/FormUtils.php:667' ),
-	'ninjaforms/import-form'                  => array( 'category' => 'email', 'source' => 'ninja-forms/includes/Database/Models/Form.php:257' ),
-	'ninjaforms/duplicate-form'               => array( 'category' => 'email', 'source' => 'ninja-forms/includes/Database/Models/Form.php:464' ),
+	// Ninja Forms 3.16.4 — email when an action can reach a non-admin recipient, else content.
+	'ninjaforms/add-action'                   => array( 'callback' => 'bt_mcp_ability_category_nf_add_action', 'source' => 'ninja-forms/includes/Abilities/Utils/ActionUtils.php:24' ),
+	'ninjaforms/update-action'                => array( 'callback' => 'bt_mcp_ability_category_nf_update_action', 'source' => 'ninja-forms/includes/Abilities/Utils/ActionUtils.php:125' ),
+	'ninjaforms/create-form'                  => array( 'callback' => 'bt_mcp_ability_category_nf_create_form', 'source' => 'ninja-forms/includes/Abilities/Utils/FormUtils.php:667' ),
+	'ninjaforms/import-form'                  => array( 'callback' => 'bt_mcp_ability_category_nf_import_form', 'source' => 'ninja-forms/includes/Database/Models/Form.php:257' ),
+	'ninjaforms/duplicate-form'               => array( 'callback' => 'bt_mcp_ability_category_nf_duplicate_form', 'source' => 'ninja-forms/includes/Database/Models/Form.php:464' ),
 	'ninjaforms/process-submission'           => array( 'category' => 'email', 'source' => 'ninja-forms/includes/Abilities/Utils/SubmissionUtils.php:394' ),
 	// Ninja Forms 3.16.4 — pure reads missing readOnlyHint.
 	'ninjaforms/export-form-definition'       => array( 'category' => 'read', 'source' => 'ninja-forms/includes/Abilities/Utils/FormUtils.php:1071' ),

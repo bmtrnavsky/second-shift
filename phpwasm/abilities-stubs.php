@@ -173,6 +173,85 @@ if ( ! function_exists( 'add_settings_error' ) ) {
 	}
 }
 
+$GLOBALS['stub_nf_forms'] = array();
+
+if ( ! class_exists( 'BT_MCP_Stub_NF_Action' ) ) {
+	class BT_MCP_Stub_NF_Action {
+		private $id;
+		private $settings;
+		public function __construct( $id, $settings ) {
+			$this->id       = (int) $id;
+			$this->settings = is_array( $settings ) ? $settings : array();
+		}
+		public function get_id() {
+			return $this->id;
+		}
+		public function get_settings() {
+			return $this->settings;
+		}
+		public function get_setting( $key ) {
+			return array_key_exists( $key, $this->settings ) ? $this->settings[ $key ] : null;
+		}
+	}
+	class BT_MCP_Stub_NF_Form_Model {
+		private $id;
+		public function __construct( $id ) {
+			$this->id = (int) $id;
+		}
+		public function get_id() {
+			return $this->id;
+		}
+	}
+	class BT_MCP_Stub_NF_Form_Factory {
+		private $form_id;
+		public function __construct( $form_id ) {
+			$this->form_id = (int) $form_id;
+		}
+		public function get() {
+			if ( ! empty( $GLOBALS['stub_nf_throw'] ) ) {
+				throw new RuntimeException( 'simulated NF read failure' );
+			}
+			return isset( $GLOBALS['stub_nf_forms'][ $this->form_id ] )
+				? new BT_MCP_Stub_NF_Form_Model( $this->form_id )
+				: new BT_MCP_Stub_NF_Form_Model( 0 );
+		}
+		public function get_actions() {
+			if ( ! empty( $GLOBALS['stub_nf_throw'] ) ) {
+				throw new RuntimeException( 'simulated NF read failure' );
+			}
+			if ( ! isset( $GLOBALS['stub_nf_forms'][ $this->form_id ] ) ) {
+				return array();
+			}
+			$out = array();
+			foreach ( $GLOBALS['stub_nf_forms'][ $this->form_id ] as $aid => $settings ) {
+				$out[] = new BT_MCP_Stub_NF_Action( $aid, $settings );
+			}
+			return $out;
+		}
+		public function get_action( $action_id ) {
+			if ( ! empty( $GLOBALS['stub_nf_throw'] ) ) {
+				throw new RuntimeException( 'simulated NF read failure' );
+			}
+			$action_id = (int) $action_id;
+			if ( ! isset( $GLOBALS['stub_nf_forms'][ $this->form_id ][ $action_id ] ) ) {
+				return new BT_MCP_Stub_NF_Action( 0, array() );
+			}
+			return new BT_MCP_Stub_NF_Action( $action_id, $GLOBALS['stub_nf_forms'][ $this->form_id ][ $action_id ] );
+		}
+	}
+	class BT_MCP_Stub_NF_Root {
+		public function form( $form_id = '' ) {
+			return new BT_MCP_Stub_NF_Form_Factory( (int) $form_id );
+		}
+	}
+}
+
+if ( ! function_exists( 'Ninja_Forms' ) ) {
+	function Ninja_Forms() {
+		return new BT_MCP_Stub_NF_Root();
+	}
+}
+
 /**
  * Reset per-test state, keeping the abilities registry (a per-request
  * singleton in core, as here).
@@ -185,6 +264,8 @@ function abilities_reset() {
 	$GLOBALS['wp_version']     = '7.1.3';
 	$GLOBALS['authenticated_app_password'] = null;
 	$GLOBALS['app_passwords']  = array();
+	$GLOBALS['stub_nf_forms']  = array();
+	$GLOBALS['stub_nf_throw']  = false;
 	unset( $GLOBALS['options']['bt_mcp_abilities_bridge'] );
 	if ( class_exists( 'BT_MCP_Server' ) && method_exists( 'BT_MCP_Server', 'reset_request_state' ) ) {
 		BT_MCP_Server::reset_request_state();

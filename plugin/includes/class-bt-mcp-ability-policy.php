@@ -332,7 +332,9 @@ function bt_mcp_ability_category_order_add_note( $input ) {
 /**
  * Conditional category for woocommerce/settings-update: email settings groups
  * (email, email_*) go to email because they can switch on or rewrite store
- * emails; other groups are settings. Unknown input is treated as email.
+ * emails; tax settings groups (tax, tax_*) go to money because they control
+ * tax calculation and charging; other groups (such as general) are settings.
+ * Unknown input is treated as email.
  *
  * @param mixed $input Ability input.
  * @return string
@@ -345,7 +347,463 @@ function bt_mcp_ability_category_wc_settings_update( $input ) {
 	if ( 'email' === $group || 0 === strpos( $group, 'email_' ) ) {
 		return 'email';
 	}
+	if ( 'tax' === $group || 0 === strpos( $group, 'tax_' ) ) {
+		return 'money';
+	}
 	return 'settings';
+}
+
+/**
+ * Core Ninja Forms action types known not to send email.
+ *
+ * @return string[]
+ */
+function bt_mcp_nf_safe_non_email_action_types() {
+	return array( 'save', 'successmessage', 'redirect', 'akismet', 'recaptcha', 'googleanalytics' );
+}
+
+/**
+ * Whether one Ninja Forms recipient entry (after splitting lists) can only
+ * reach the site admin: empty, {wp:admin_email}, or the site's admin_email.
+ *
+ * Accepts plain addresses and RFC 5322 "Name <address>" format as parsed by
+ * NF_Actions_Email::_format_recipients(). Anything else (including merge tags
+ * like {field:email} or other addresses) returns false.
+ *
+ * @param string $entry       Single trimmed recipient entry.
+ * @param string $admin_email Lowercase trimmed site admin_email option.
+ * @return bool
+ */
+function bt_mcp_nf_single_recipient_is_admin( $entry, $admin_email ) {
+	$entry = trim( (string) $entry );
+	if ( '' === $entry ) {
+		return true;
+	}
+	if ( false !== strpos( $entry, '<' ) || false !== strpos( $entry, '>' ) ) {
+		if ( ! preg_match( '/^(?:"[^<>@"]*"|[^<>@"]*)\s*<([^<>]+)>$/', $entry, $m ) ) {
+			return false;
+		}
+		$entry = trim( $m[1] );
+		if ( '' === $entry ) {
+			return false;
+		}
+	}
+	$lower = strtolower( $entry );
+	if ( '{wp:admin_email}' === $lower ) {
+		return true;
+	}
+	return '' !== $admin_email && $lower === $admin_email;
+}
+
+/**
+ * Whether a Ninja Forms recipient setting value (to, cc, bcc, or data-request
+ * email) can only reach the site admin.
+ *
+ * Matches NF_Actions_Email::split_address_list() by splitting on commas,
+ * semicolons, pipes and line breaks, and flattening arrays. Any unreadable or
+ * non-admin value returns false.
+ *
+ * @param mixed $value Recipient setting value.
+ * @return bool
+ */
+function bt_mcp_nf_recipient_value_admin_only( $value ) {
+	if ( null === $value || '' === $value ) {
+		return true;
+	}
+	$admin_email = function_exists( 'get_option' ) ? strtolower( trim( (string) get_option( 'admin_email', '' ) ) ) : '';
+	$items       = array();
+	if ( is_array( $value ) ) {
+		foreach ( $value as $part ) {
+			if ( null === $part || '' === $part ) {
+				continue;
+			}
+			if ( ! is_string( $part ) ) {
+				return false;
+			}
+			$items[] = $part;
+		}
+	} elseif ( is_string( $value ) ) {
+		$items[] = $value;
+	} else {
+		return false;
+	}
+	foreach ( $items as $item ) {
+		$parts = preg_split( '/[\r\n;|,]+/', $item );
+		if ( ! is_array( $parts ) ) {
+			return false;
+		}
+		foreach ( $parts as $entry ) {
+			if ( ! bt_mcp_nf_single_recipient_is_admin( $entry, $admin_email ) ) {
+				return false;
+			}
+		}
+	}
+	return true;
+}
+
+/**
+ * Whether a single Ninja Forms action definition (flat or with nested
+ * settings) cannot send email to anyone other than the site admin.
+ *
+ * Checks email actions' to/cc/bcc, GDPR data-request actions' email field
+ * (exportdatarequest / deletedatarequest call wp_send_user_request()), and
+ * fails closed for unknown or unreadable action types.
+ *
+ * @param mixed $action Action array.
+ * @return bool
+ */
+function bt_mcp_nf_action_is_admin_only( $action ) {
+	if ( ! is_array( $action ) ) {
+		return false;
+	}
+	$type = isset( $action['type'] ) && is_string( $action['type'] ) ? strtolower( trim( $action['type'] ) ) : '';
+	if ( '' === $type ) {
+		return false;
+	}
+	if ( in_array( $type, bt_mcp_nf_safe_non_email_action_types(), true ) ) {
+		return true;
+	}
+	$nested = array();
+	if ( array_key_exists( 'settings', $action ) ) {
+		if ( ! is_array( $action['settings'] ) ) {
+			return false;
+		}
+		$nested = $action['settings'];
+	}
+	if ( 'email' === $type ) {
+		foreach ( array( 'to', 'cc', 'bcc' ) as $key ) {
+			if ( array_key_exists( $key, $action ) && ! bt_mcp_nf_recipient_value_admin_only( $action[ $key ] ) ) {
+				return false;
+			}
+			if ( array_key_exists( $key, $nested ) && ! bt_mcp_nf_recipient_value_admin_only( $nested[ $key ] ) ) {
+				return false;
+			}
+		}
+		return true;
+	}
+	if ( 'exportdatarequest' === $type || 'deletedatarequest' === $type ) {
+		if ( array_key_exists( 'email', $action ) && ! bt_mcp_nf_recipient_value_admin_only( $action['email'] ) ) {
+			return false;
+		}
+		if ( array_key_exists( 'email', $nested ) && ! bt_mcp_nf_recipient_value_admin_only( $nested['email'] ) ) {
+			return false;
+		}
+		return true;
+	}
+	return false;
+}
+
+/**
+ * Extract a plain settings array from a Ninja Forms action model.
+ *
+ * @param object $action Ninja Forms action object.
+ * @return array|null
+ */
+function bt_mcp_nf_extract_action_settings( $action ) {
+	if ( ! is_object( $action ) || ! method_exists( $action, 'get_setting' ) ) {
+		return null;
+	}
+	$settings = method_exists( $action, 'get_settings' ) ? $action->get_settings() : array();
+	if ( ! is_array( $settings ) ) {
+		$settings = array();
+	}
+	foreach ( array( 'type', 'to', 'cc', 'bcc', 'email', 'active' ) as $key ) {
+		$val = $action->get_setting( $key );
+		if ( null !== $val && ( ! array_key_exists( $key, $settings ) || 'type' === $key ) ) {
+			$settings[ $key ] = $val;
+		}
+	}
+	return $settings;
+}
+
+/**
+ * Verify a Ninja Forms form ID exists in the database when the nf3_forms
+ * table is present. Ninja_Forms()->form( $id )->get()->get_id() echoes $id
+ * back even for non-existent forms, so checking the table prevents treating a
+ * missing form as an empty form with no email actions.
+ *
+ * @param int $form_id Form ID.
+ * @return bool True when confirmed present (or when running without nf3 tables).
+ */
+function bt_mcp_nf_db_form_exists( $form_id ) {
+	global $wpdb;
+	if ( ! isset( $wpdb ) || ! is_object( $wpdb ) || ! method_exists( $wpdb, 'get_var' ) || ! method_exists( $wpdb, 'prepare' ) || empty( $wpdb->prefix ) ) {
+		return true;
+	}
+	$table = $wpdb->prefix . 'nf3_forms';
+	$found = $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) );
+	if ( $found !== $table ) {
+		return true;
+	}
+	return (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$table} WHERE id = %d", $form_id ) ) > 0;
+}
+
+/**
+ * Verify a Ninja Forms action ID belongs to $form_id in nf3_actions when the
+ * table is present. Ninja_Forms()->form( $form_id )->get_action( $action_id )
+ * loads by action ID alone and can return an action from a different form.
+ *
+ * @param int $form_id   Form ID.
+ * @param int $action_id Action ID.
+ * @return bool True when confirmed present on $form_id (or when running without nf3 tables).
+ */
+function bt_mcp_nf_db_action_exists( $form_id, $action_id ) {
+	global $wpdb;
+	if ( ! isset( $wpdb ) || ! is_object( $wpdb ) || ! method_exists( $wpdb, 'get_var' ) || ! method_exists( $wpdb, 'prepare' ) || empty( $wpdb->prefix ) ) {
+		return true;
+	}
+	$table = $wpdb->prefix . 'nf3_actions';
+	$found = $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) );
+	if ( $found !== $table ) {
+		return true;
+	}
+	return (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$table} WHERE id = %d AND parent_id = %d", $action_id, $form_id ) ) > 0;
+}
+
+/**
+ * Read one existing Ninja Forms action, or null when unreadable.
+ *
+ * @param int $form_id   Form ID.
+ * @param int $action_id Action ID.
+ * @return array|null
+ */
+function bt_mcp_nf_read_action( $form_id, $action_id ) {
+	if ( $form_id <= 0 || $action_id <= 0 || ! function_exists( 'Ninja_Forms' ) ) {
+		return null;
+	}
+	if ( ! bt_mcp_nf_db_form_exists( $form_id ) || ! bt_mcp_nf_db_action_exists( $form_id, $action_id ) ) {
+		return null;
+	}
+	try {
+		$nf = Ninja_Forms();
+		if ( ! is_object( $nf ) || ! method_exists( $nf, 'form' ) ) {
+			return null;
+		}
+		$factory = $nf->form( $form_id );
+		if ( ! is_object( $factory ) || ! method_exists( $factory, 'get' ) || ! method_exists( $factory, 'get_action' ) ) {
+			return null;
+		}
+		$form = $factory->get();
+		if ( ! is_object( $form ) || ! method_exists( $form, 'get_id' ) || ! $form->get_id() ) {
+			return null;
+		}
+		$action = $factory->get_action( $action_id );
+		if ( ! is_object( $action ) || ! method_exists( $action, 'get_id' ) || ! $action->get_id() ) {
+			return null;
+		}
+		$parent_id = method_exists( $action, 'get_setting' ) ? $action->get_setting( 'parent_id' ) : null;
+		if ( null !== $parent_id && '' !== $parent_id && (int) $parent_id !== $form_id ) {
+			return null;
+		}
+		return bt_mcp_nf_extract_action_settings( $action );
+	} catch ( Throwable $e ) {
+		return null;
+	}
+}
+
+/**
+ * Read all existing actions on a Ninja Forms form, or null when unreadable.
+ *
+ * @param int $form_id Form ID.
+ * @return array|null
+ */
+function bt_mcp_nf_read_form_actions( $form_id ) {
+	if ( $form_id <= 0 || ! function_exists( 'Ninja_Forms' ) ) {
+		return null;
+	}
+	if ( ! bt_mcp_nf_db_form_exists( $form_id ) ) {
+		return null;
+	}
+	try {
+		$nf = Ninja_Forms();
+		if ( ! is_object( $nf ) || ! method_exists( $nf, 'form' ) ) {
+			return null;
+		}
+		$factory = $nf->form( $form_id );
+		if ( ! is_object( $factory ) || ! method_exists( $factory, 'get' ) || ! method_exists( $factory, 'get_actions' ) ) {
+			return null;
+		}
+		$form = $factory->get();
+		if ( ! is_object( $form ) || ! method_exists( $form, 'get_id' ) || ! $form->get_id() ) {
+			return null;
+		}
+		$actions = $factory->get_actions();
+		if ( ! is_array( $actions ) ) {
+			return null;
+		}
+		$out = array();
+		foreach ( $actions as $action ) {
+			$extracted = bt_mcp_nf_extract_action_settings( $action );
+			if ( null === $extracted ) {
+				return null;
+			}
+			$out[] = $extracted;
+		}
+		return $out;
+	} catch ( Throwable $e ) {
+		return null;
+	}
+}
+
+/**
+ * Decode Ninja Forms import_form file_content the way ModelFactory::import_form()
+ * decodes JSON, without ever calling PHP unserialize(). Returns null when the
+ * import payload cannot be safely decoded to an array.
+ *
+ * @param mixed $raw         Raw file_content.
+ * @param bool  $decode_utf8 Whether decode_utf8 is enabled.
+ * @return array|null
+ */
+function bt_mcp_nf_decode_import_data( $raw, $decode_utf8 = true ) {
+	if ( is_array( $raw ) ) {
+		return $raw;
+	}
+	if ( ! is_string( $raw ) || '' === trim( $raw ) ) {
+		return null;
+	}
+	$candidates = array( html_entity_decode( $raw ), $raw );
+	$data       = null;
+	foreach ( $candidates as $candidate ) {
+		$clean = ( class_exists( 'WPN_Helper' ) && method_exists( 'WPN_Helper', 'json_cleanup' ) )
+			? WPN_Helper::json_cleanup( $candidate )
+			: $candidate;
+		$decoded = json_decode( (string) $clean, true );
+		if ( is_array( $decoded ) ) {
+			$data = $decoded;
+			break;
+		}
+	}
+	if ( ! is_array( $data ) ) {
+		return null;
+	}
+	if ( $decode_utf8 && class_exists( 'WPN_Helper' ) && method_exists( 'WPN_Helper', 'utf8_decode' ) ) {
+		$decoded_utf8 = WPN_Helper::utf8_decode( $data );
+		if ( is_array( $decoded_utf8 ) ) {
+			$data = $decoded_utf8;
+		}
+	}
+	return $data;
+}
+
+/**
+ * Conditional category for ninjaforms/add-action: content when the action
+ * cannot email anyone other than the site admin, email otherwise.
+ *
+ * @param mixed $input Ability input.
+ * @return string
+ */
+function bt_mcp_ability_category_nf_add_action( $input ) {
+	if ( ! is_array( $input ) ) {
+		return 'email';
+	}
+	return bt_mcp_nf_action_is_admin_only( $input ) ? 'content' : 'email';
+}
+
+/**
+ * Conditional category for ninjaforms/update-action: reads the existing action,
+ * applies the requested recipient edits, and judges the post-edit state.
+ *
+ * @param mixed $input Ability input.
+ * @return string
+ */
+function bt_mcp_ability_category_nf_update_action( $input ) {
+	if ( ! is_array( $input ) || empty( $input['form_id'] ) || empty( $input['action_id'] ) || ! is_numeric( $input['form_id'] ) || ! is_numeric( $input['action_id'] ) ) {
+		return 'email';
+	}
+	$existing = bt_mcp_nf_read_action( (int) $input['form_id'], (int) $input['action_id'] );
+	if ( ! is_array( $existing ) ) {
+		return 'email';
+	}
+	$merged = $existing;
+	foreach ( array( 'to', 'cc', 'bcc', 'email' ) as $key ) {
+		if ( isset( $input[ $key ] ) ) {
+			$merged[ $key ] = $input[ $key ];
+		}
+	}
+	return bt_mcp_nf_action_is_admin_only( $merged ) ? 'content' : 'email';
+}
+
+/**
+ * Conditional category for ninjaforms/create-form: inspects custom actions
+ * when provided, or admin_email_to for the default Admin Email action.
+ *
+ * @param mixed $input Ability input.
+ * @return string
+ */
+function bt_mcp_ability_category_nf_create_form( $input ) {
+	if ( ! is_array( $input ) || array() === $input ) {
+		return 'email';
+	}
+	if ( array_key_exists( 'actions', $input ) && null !== $input['actions'] ) {
+		if ( ! is_array( $input['actions'] ) ) {
+			return 'email';
+		}
+		foreach ( $input['actions'] as $action ) {
+			if ( ! bt_mcp_nf_action_is_admin_only( $action ) ) {
+				return 'email';
+			}
+		}
+		return 'content';
+	}
+	$admin_email_to = array_key_exists( 'admin_email_to', $input ) ? $input['admin_email_to'] : '{wp:admin_email}';
+	return bt_mcp_nf_recipient_value_admin_only( $admin_email_to ) ? 'content' : 'email';
+}
+
+/**
+ * Conditional category for ninjaforms/import-form: parses the import payload
+ * and checks every action inside it. Unreadable input returns email.
+ *
+ * @param mixed $input Ability input.
+ * @return string
+ */
+function bt_mcp_ability_category_nf_import_form( $input ) {
+	if ( ! is_array( $input ) || ! array_key_exists( 'file_content', $input ) ) {
+		return 'email';
+	}
+	$decode_utf8 = isset( $input['decode_utf8'] ) ? (bool) $input['decode_utf8'] : true;
+	$data        = bt_mcp_nf_decode_import_data( $input['file_content'], $decode_utf8 );
+	if ( ! is_array( $data ) ) {
+		return 'email';
+	}
+	if ( array_key_exists( 'actions', $data ) ) {
+		if ( ! is_array( $data['actions'] ) ) {
+			return 'email';
+		}
+		foreach ( $data['actions'] as $action ) {
+			if ( ! bt_mcp_nf_action_is_admin_only( $action ) ) {
+				return 'email';
+			}
+		}
+		return 'content';
+	}
+	if ( ( isset( $data['settings'] ) && is_array( $data['settings'] ) ) || ( isset( $data['fields'] ) && is_array( $data['fields'] ) ) ) {
+		return 'content';
+	}
+	return 'email';
+}
+
+/**
+ * Conditional category for ninjaforms/duplicate-form: reads the source form's
+ * actions and returns email if any action can reach a non-admin recipient or
+ * if the source form cannot be read.
+ *
+ * @param mixed $input Ability input.
+ * @return string
+ */
+function bt_mcp_ability_category_nf_duplicate_form( $input ) {
+	if ( ! is_array( $input ) || empty( $input['form_id'] ) || ! is_numeric( $input['form_id'] ) ) {
+		return 'email';
+	}
+	$actions = bt_mcp_nf_read_form_actions( (int) $input['form_id'] );
+	if ( ! is_array( $actions ) ) {
+		return 'email';
+	}
+	foreach ( $actions as $action ) {
+		if ( ! bt_mcp_nf_action_is_admin_only( $action ) ) {
+			return 'email';
+		}
+	}
+	return 'content';
 }
 
 /**
