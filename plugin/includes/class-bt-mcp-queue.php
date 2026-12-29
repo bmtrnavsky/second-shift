@@ -64,6 +64,7 @@ class BT_MCP_Queue {
 			reason varchar(255) NOT NULL DEFAULT '',
 			mode varchar(8) NOT NULL DEFAULT '',
 			scope varchar(8) NOT NULL DEFAULT 'full',
+			app_password_uuid varchar(64) NOT NULL DEFAULT '',
 			before_sha char(64) NOT NULL DEFAULT '',
 			created_at datetime NOT NULL,
 			expires_at datetime NOT NULL,
@@ -108,6 +109,32 @@ class BT_MCP_Queue {
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name is prefix plus a constant; the column name is a bound value.
 		$col = $wpdb->get_var( $wpdb->prepare( "SHOW COLUMNS FROM {$table} LIKE %s", 'type' ) );
 		return 'type' === $col;
+	}
+
+	/**
+	 * Whether the pending table has the Application Password column.
+	 *
+	 * @return bool
+	 */
+	public static function has_app_password_column() {
+		global $wpdb;
+		$table = self::table();
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name is prefix plus a constant; the column name is a bound value.
+		$col = $wpdb->get_var( $wpdb->prepare( "SHOW COLUMNS FROM {$table} LIKE %s", 'app_password_uuid' ) );
+		return 'app_password_uuid' === $col;
+	}
+
+	/**
+	 * Application Password UUID of the current request, or ''.
+	 *
+	 * @return string
+	 */
+	private static function current_app_password_uuid() {
+		if ( class_exists( 'BT_MCP_Accounts' ) && method_exists( 'BT_MCP_Accounts', 'current_uuid' ) ) {
+			return (string) BT_MCP_Accounts::current_uuid();
+		}
+		$uuid = function_exists( 'rest_get_authenticated_app_password' ) ? rest_get_authenticated_app_password() : null;
+		return is_string( $uuid ) ? strtolower( trim( $uuid ) ) : '';
 	}
 
 	/**
@@ -415,6 +442,7 @@ class BT_MCP_Queue {
 			'reason'          => substr( (string) $verdict['reason'], 0, 255 ),
 			'mode'            => (string) $mode,
 			'scope'           => $scope,
+			'app_password_uuid' => self::current_app_password_uuid(),
 			'before_sha'      => self::target_sha( $tool, $args ),
 			'created_at'      => gmdate( 'Y-m-d H:i:s' ),
 			'expires_at'      => gmdate( 'Y-m-d H:i:s', time() + self::expiry_hours() * HOUR_IN_SECONDS ),
@@ -472,6 +500,7 @@ class BT_MCP_Queue {
 			'rule'            => substr( (string) $verdict['rule'], 0, 8 ),
 			'reason'          => substr( (string) $verdict['reason'], 0, 255 ),
 			'mode'            => (string) $mode,
+			'app_password_uuid' => self::current_app_password_uuid(),
 			'before_sha'      => '', // The undo ledger holds the before-state.
 			'created_at'      => $now,
 			'expires_at'      => gmdate( 'Y-m-d H:i:s', time() + self::RETENTION_DAYS * DAY_IN_SECONDS ),
@@ -541,6 +570,7 @@ class BT_MCP_Queue {
 			'reason'          => __( 'Outgoing email held for your approval.', 'bt-mcp' ),
 			'mode'            => (string) BT_MCP_Capabilities::mode(),
 			'scope'           => $scope,
+			'app_password_uuid' => self::current_app_password_uuid(),
 			'before_sha'      => '',
 			'created_at'      => gmdate( 'Y-m-d H:i:s' ),
 			'expires_at'      => gmdate( 'Y-m-d H:i:s', time() + self::expiry_hours() * HOUR_IN_SECONDS ),
@@ -924,6 +954,58 @@ class BT_MCP_Queue {
 	}
 
 	/**
+	 * Decline every waiting call for an account, optionally only those made
+	 * by one Application Password. Used when an account is removed or its
+	 * Application Password is deleted.
+	 *
+	 * @param int    $user_id User ID.
+	 * @param string $uuid    Application Password UUID, or '' for every call.
+	 * @param string $result  Short result note.
+	 * @return int Rows declined.
+	 */
+	public static function decline_pending( $user_id, $uuid = '', $result = '' ) {
+		global $wpdb;
+		$table = self::table();
+		$sql   = "UPDATE {$table} SET status = 'rejected', args_enc = '', decided_at = %s, result = %s WHERE user_id = %d AND status IN ('pending','stale')";
+		$args  = array( gmdate( 'Y-m-d H:i:s' ), substr( (string) $result, 0, 1000 ), (int) $user_id );
+		if ( '' !== (string) $uuid ) {
+			$sql   .= ' AND app_password_uuid = %s';
+			$args[] = strtolower( trim( (string) $uuid ) );
+		}
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- $table is prefix plus a constant; all values are bound by prepare(); a write is never cached.
+		return (int) $wpdb->query( $wpdb->prepare( $sql, $args ) );
+	}
+
+	/**
+	 * Refuse an approval when the asking account or its password is no longer
+	 * allowed. Declines the row so it cannot be approved later either.
+	 *
+	 * @param array $row Queue row.
+	 * @return true|WP_Error
+	 */
+	private static function account_approval_check( $row ) {
+		if ( ! class_exists( 'BT_MCP_Accounts' ) || ! method_exists( 'BT_MCP_Accounts', 'approval_error' ) ) {
+			return true;
+		}
+		$allowed = BT_MCP_Accounts::approval_error( $row );
+		if ( ! is_wp_error( $allowed ) ) {
+			return true;
+		}
+		self::update(
+			(int) $row['id'],
+			array(
+				'status'     => 'rejected',
+				'args_enc'   => '',
+				'decided_by' => (int) get_current_user_id(),
+				'decided_at' => gmdate( 'Y-m-d H:i:s' ),
+				'result'     => substr( 'declined: ' . $allowed->get_error_code(), 0, 1000 ),
+			)
+		);
+		BT_MCP_Audit::log( 'bt-mcp/queue-approve', array( 'id' => (string) $row['approval_id'], 'tool' => $row['tool_name'] ), 'denied', $allowed->get_error_code() );
+		return $allowed;
+	}
+
+	/**
 	 * Approve one row: stale check, then re-run the original call as the
 	 * original user with every gate.
 	 *
@@ -947,6 +1029,10 @@ class BT_MCP_Queue {
 		if ( ! in_array( $row['status'], array( 'pending', 'stale' ), true ) && ! $retry ) {
 			BT_MCP_Audit::log( 'bt-mcp/queue-approve', array( 'id' => (string) $approval_id ), 'error', 'bt_mcp_approval_not_pending:' . $row['status'] );
 			return new WP_Error( 'bt_mcp_approval_not_pending', 'That row is ' . $row['status'] . ' and cannot be approved.', array( 'status' => 409 ) );
+		}
+		$still_allowed = self::account_approval_check( $row );
+		if ( is_wp_error( $still_allowed ) ) {
+			return $still_allowed;
 		}
 		$args = self::decrypt( $row['args_enc'] );
 		if ( null === $args ) {
@@ -1045,6 +1131,9 @@ class BT_MCP_Queue {
 		);
 		$before = BT_MCP_Audit::max_id();
 		$scope  = isset( $row['scope'] ) && in_array( $row['scope'], array( 'full', 'content', 'read' ), true ) ? (string) $row['scope'] : 'full';
+		if ( class_exists( 'BT_MCP_Accounts' ) && method_exists( 'BT_MCP_Accounts', 'limit_for_user' ) ) {
+			$scope = BT_MCP_Presets::stricter_scope( $scope, BT_MCP_Accounts::limit_for_user( (int) $row['user_id'] ) );
+		}
 		if ( class_exists( 'BT_MCP_Presets' ) ) {
 			// The admin approval request has no Application Password, so
 			// restore the scope the parked call was made under.

@@ -588,6 +588,19 @@ class BT_MCP_Morning_Report {
 	}
 
 	/**
+	 * Plain account label for the morning report.
+	 *
+	 * @param int $user_id User ID.
+	 * @return string
+	 */
+	private static function account_label( $user_id ) {
+		if ( class_exists( 'BT_MCP_Accounts' ) && method_exists( 'BT_MCP_Accounts', 'user_label' ) ) {
+			return BT_MCP_Accounts::user_label( (int) $user_id );
+		}
+		return 'user #' . (int) $user_id;
+	}
+
+	/**
 	 * Audit rows that failed or were rolled back.
 	 *
 	 * @param array $rows Audit rows in the window.
@@ -613,7 +626,7 @@ class BT_MCP_Morning_Report {
 				continue;
 			}
 			$code = strtok( trim( $detail ), ' ' );
-			$line = '- ' . $tool . ' on ' . self::target_text( (string) $row['target'] ) . ' at ' . (string) $row['logged_at'] . ' site time' . ( '' !== $code && false !== $code ? ': ' . $code : '' );
+			$line = '- ' . $tool . ' on ' . self::target_text( (string) $row['target'] ) . ' at ' . (string) $row['logged_at'] . ' site time by ' . self::account_label( isset( $row['user_id'] ) ? (int) $row['user_id'] : 0 ) . ( '' !== $code && false !== $code ? ': ' . $code : '' );
 			if ( $is_still ) {
 				$still[] = $line . ' (site still broken)';
 			} elseif ( $is_unknown ) {
@@ -639,7 +652,7 @@ class BT_MCP_Morning_Report {
 	private static function waiting_lines( $rows, $total, $expired_mail, $expired_call ) {
 		$lines = array();
 		foreach ( $rows as $row ) {
-			$lines[] = '- ' . $row['tool_name'] . ' (rule ' . $row['rule'] . ', expires ' . self::site_mysql( (string) $row['expires_at'] ) . ' site time)';
+			$lines[] = '- ' . $row['tool_name'] . ' (rule ' . $row['rule'] . ', expires ' . self::site_mysql( (string) $row['expires_at'] ) . ' site time; asked by ' . self::account_label( isset( $row['user_id'] ) ? (int) $row['user_id'] : 0 ) . ')';
 		}
 		$unlisted = (int) $total - count( $rows );
 		if ( $unlisted > 0 ) {
@@ -666,7 +679,7 @@ class BT_MCP_Morning_Report {
 		$lines = array();
 		foreach ( $noted as $row ) {
 			$undo    = (int) $row['undo_id'] > 0 ? 'undo ' . (int) $row['undo_id'] : __( "can't be undone", 'bt-mcp' );
-			$lines[] = '- ' . $row['tool_name'] . ' on ' . self::target_text( (string) $row['target'] ) . ' at ' . self::site_mysql( (string) $row['created_at'] ) . ' site time; ' . $undo;
+			$lines[] = '- ' . $row['tool_name'] . ' on ' . self::target_text( (string) $row['target'] ) . ' at ' . self::site_mysql( (string) $row['created_at'] ) . ' site time by ' . self::account_label( isset( $row['user_id'] ) ? (int) $row['user_id'] : 0 ) . '; ' . $undo;
 		}
 		if ( (int) $missing > 0 ) {
 			$lines[] = sprintf( __( '%d risky call(s) ran, but their details are missing.', 'bt-mcp' ), (int) $missing );

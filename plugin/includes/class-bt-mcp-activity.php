@@ -53,19 +53,27 @@ class BT_MCP_Activity {
 	/**
 	 * Rows for the Activity tab, newest first, filtered by state.
 	 *
-	 * @param string $filter all, done, rolled_back or waiting.
-	 * @param int    $limit  Maximum rows.
+	 * @param string $filter    all, done, rolled_back or waiting.
+	 * @param int    $limit     Maximum rows.
+	 * @param int    $only_user When > 0, only this account's rows.
 	 * @return array
 	 */
-	public static function rows( $filter = 'all', $limit = 60 ) {
-		$out = array();
+	public static function rows( $filter = 'all', $limit = 60, $only_user = 0 ) {
+		$only_user = (int) $only_user;
+		$out       = array();
 		if ( 'all' === $filter || 'waiting' === $filter ) {
 			foreach ( BT_MCP_Queue::pending() as $row ) {
+				if ( $only_user > 0 && (int) $row['user_id'] !== $only_user ) {
+					continue;
+				}
 				$out[] = self::waiting_row( $row );
 			}
 		}
 		if ( 'waiting' !== $filter ) {
-			foreach ( BT_MCP_Audit::recent( max( 120, (int) $limit ) ) as $row ) {
+			$audit = $only_user > 0
+				? BT_MCP_Audit::query( array( 'user_id' => $only_user ), max( 120, (int) $limit ) )
+				: BT_MCP_Audit::recent( max( 120, (int) $limit ) );
+			foreach ( $audit as $row ) {
 				$item = self::audit_row( $row );
 				if ( null !== $item ) {
 					$out[] = $item;
@@ -84,6 +92,19 @@ class BT_MCP_Activity {
 	}
 
 	/**
+	 * Plain account label for a row.
+	 *
+	 * @param int $user_id User ID.
+	 * @return string
+	 */
+	private static function account_label( $user_id ) {
+		if ( class_exists( 'BT_MCP_Accounts' ) && method_exists( 'BT_MCP_Accounts', 'user_label' ) ) {
+			return BT_MCP_Accounts::user_label( (int) $user_id );
+		}
+		return sprintf( __( 'user #%d', 'bt-mcp' ), (int) $user_id );
+	}
+
+	/**
 	 * One waiting row from the approval queue.
 	 *
 	 * @param array $row Queue row.
@@ -99,6 +120,7 @@ class BT_MCP_Activity {
 			'sort'      => (int) strtotime( $created . ' UTC' ),
 			'what'      => $is_email ? __( 'Waiting to send an email', 'bt-mcp' ) : self::what( (string) $row['tool_name'] ),
 			'more'      => (string) $row['reason'],
+			'account'   => self::account_label( isset( $row['user_id'] ) ? (int) $row['user_id'] : 0 ),
 			'undo'      => __( 'Not run yet', 'bt-mcp' ),
 			'undo_id'   => 0,
 			'tool'      => (string) $row['tool_name'],
@@ -137,6 +159,7 @@ class BT_MCP_Activity {
 			'sort'      => self::stored_local_ts( (string) $row['logged_at'] ),
 			'what'      => self::what( $tool ),
 			'more'      => (string) $row['target'],
+			'account'   => self::account_label( isset( $row['user_id'] ) ? (int) $row['user_id'] : 0 ),
 			'undo'      => $rolled ? __( 'Already fixed', 'bt-mcp' ) : ( $failed ? __( 'Fix it by hand', 'bt-mcp' ) : self::undo_note( $tool ) ),
 			'undo_id'   => 0,
 			'tool'      => $tool,
@@ -451,6 +474,11 @@ class BT_MCP_Activity {
 		$row = BT_MCP_Undo::row( (int) $undo_id );
 		if ( ! $row ) {
 			return new WP_Error( 'bt_mcp_undo_missing', __( 'That change is no longer in the undo list.', 'bt-mcp' ) );
+		}
+		$owner = (int) get_current_user_id() === (int) BT_MCP_Capabilities::admin_user_id();
+		if ( ! $owner && (int) $row['user_id'] !== (int) get_current_user_id() ) {
+			BT_MCP_Audit::log( 'bt-mcp/admin-undo', array( 'undo' => (int) $undo_id ), 'denied', 'bt_mcp_forbidden' );
+			return new WP_Error( 'bt_mcp_forbidden', __( 'You can undo only your own changes.', 'bt-mcp' ) );
 		}
 		if ( 'undone' === (string) $row['status'] ) {
 			return new WP_Error( 'bt_mcp_undo_done', __( 'That change was already undone.', 'bt-mcp' ) );

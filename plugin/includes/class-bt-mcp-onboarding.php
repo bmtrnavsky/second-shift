@@ -143,7 +143,8 @@ class BT_MCP_Onboarding {
 			);
 		}
 
-		if ( (int) get_option( 'bt_mcp_connecting_user', 0 ) <= 0 ) {
+		$has_account = class_exists( 'BT_MCP_Accounts' ) ? BT_MCP_Accounts::has_any() : ( (int) get_option( 'bt_mcp_connecting_user', 0 ) > 0 );
+		if ( ! $has_account ) {
 			$missing['connecting_user'] = array(
 				'label'  => 'No connecting user is pinned',
 				'detail' => 'The transport gate fails closed: with no pinned user every request is denied with bt_mcp_no_connecting_user.',

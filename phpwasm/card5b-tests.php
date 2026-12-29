@@ -1,0 +1,479 @@
+<?php
+/**
+ * Card 5B tests: more than one account (allowed list, transport, role and
+ * password limits, dangerous pin, removal/password deletion, approvals,
+ * activity isolation, upgrade from 1.0.2, uninstall and kept options).
+ */
+
+if ( ! defined( 'MINUTE_IN_SECONDS' ) ) {
+	define( 'MINUTE_IN_SECONDS', 60 );
+}
+if ( ! defined( 'HOUR_IN_SECONDS' ) ) {
+	define( 'HOUR_IN_SECONDS', 3600 );
+}
+if ( ! defined( 'DAY_IN_SECONDS' ) ) {
+	define( 'DAY_IN_SECONDS', 86400 );
+}
+
+$GLOBALS['passes'] = isset( $GLOBALS['passes'] ) ? $GLOBALS['passes'] : 0;
+$GLOBALS['fails']  = isset( $GLOBALS['fails'] ) ? $GLOBALS['fails'] : 0;
+
+function c5b_ok( $cond, $label ) {
+	if ( $cond ) {
+		++$GLOBALS['passes'];
+		return true;
+	}
+	++$GLOBALS['fails'];
+	echo 'FAIL ' . $label . "\n";
+	return false;
+}
+
+function c5b_eq( $expected, $actual, $label ) {
+	return c5b_ok( $actual === $expected, $label . ' (got ' . substr( var_export( $actual, true ), 0, 200 ) . ', want ' . substr( var_export( $expected, true ), 0, 200 ) . ')' );
+}
+
+function c5b_code( $result, $expected, $label ) {
+	if ( ! is_wp_error( $result ) ) {
+		return c5b_ok( false, $label . ' expected WP_Error ' . $expected . ', got ' . substr( var_export( $result, true ), 0, 200 ) );
+	}
+	return c5b_eq( $result->get_error_code(), $expected, $label );
+}
+
+const C5B_OWN   = '11111111-1111-4111-8111-111111111111';
+const C5B_ED    = '22222222-2222-4222-8222-222222222222';
+const C5B_AD2   = '44444444-4444-4444-8444-444444444444';
+const C5B_OTHER = '99999999-9999-4999-8999-999999999999';
+const C5B_ED2   = '22222222-2222-4222-8222-999999999999';
+
+function c5b_reset() {
+	smart_reset();
+	$GLOBALS['settings_errors']            = array();
+	$GLOBALS['authenticated_app_password'] = null;
+	$GLOBALS['user_id']                    = 1;
+	update_option( 'bt_mcp_mode', 'smart' );
+	update_option( 'bt_mcp_admin_user', 1 );
+	update_option( 'bt_mcp_connecting_user', 1 );
+	update_option( 'bt_mcp_app_password_uuid', '' );
+	delete_option( 'bt_mcp_connecting_users' );
+	$GLOBALS['app_passwords'] = array(
+		1 => array( C5B_OWN => array( 'uuid' => C5B_OWN, 'name' => 'owner agent' ) ),
+		2 => array(
+			C5B_ED  => array( 'uuid' => C5B_ED, 'name' => 'editor agent' ),
+			C5B_ED2 => array( 'uuid' => C5B_ED2, 'name' => 'editor second' ),
+		),
+		4 => array( C5B_AD2 => array( 'uuid' => C5B_AD2, 'name' => 'second admin' ) ),
+	);
+	$GLOBALS['users'][4] = new WP_User( 4 );
+	$GLOBALS['users'][4]->user_login = 'secondadmin';
+	$GLOBALS['users'][4]->user_email = 'second@example.test';
+	$GLOBALS['users'][4]->roles      = array( 'administrator' );
+	BT_MCP_Server::reset_request_state();
+}
+
+function c5b_set_accounts( $entries ) {
+	return BT_MCP_Accounts::save( $entries );
+}
+
+function c5b_entry( $user_id, $uuid = '', $limit = '' ) {
+	return array( 'user_id' => (int) $user_id, 'uuid' => (string) $uuid, 'limit' => (string) $limit );
+}
+
+function c5b_editor_caps() {
+	$GLOBALS['caps'] = array(
+		'read'               => true,
+		'edit_posts'         => true,
+		'edit_others_posts'  => true,
+		'manage_options'     => false,
+		'activate_plugins'   => false,
+		'switch_themes'      => false,
+		'edit_theme_options' => false,
+		'list_users'         => false,
+		'create_users'       => false,
+		'edit_users'         => false,
+		'delete_users'       => false,
+		'promote_users'      => false,
+		'update_plugins'     => false,
+		'install_plugins'    => false,
+	);
+}
+
+function c5b_transport( $user_id, $uuid ) {
+	$GLOBALS['user_id']                    = (int) $user_id;
+	$GLOBALS['authenticated_app_password'] = $uuid;
+	BT_MCP_Server::reset_request_state();
+	return BT_MCP_Server::transport_check();
+}
+
+function c5b_add_audit( $user_id, $tool, $result = 'ok' ) {
+	$GLOBALS['user_id'] = (int) $user_id;
+	return BT_MCP_Audit::log( $tool, array( 'id' => 1 ), $result, 'test' );
+}
+
+function c5b_pending_row( $user_id, $uuid, $tool = 'wp_activate_plugin', $args = array( 'plugin' => 'hello-dolly/hello.php' ) ) {
+	$enc = BT_MCP_Queue::encrypt( $args );
+	$row = array(
+		'type'              => 'call',
+		'approval_id'       => substr( md5( $user_id . $uuid . $tool . wp_json_encode( $args ) ), 0, 16 ),
+		'token_hash'        => str_repeat( '0', 64 ),
+		'user_id'           => $user_id,
+		'tool_name'         => $tool,
+		'binding'           => BT_MCP_Queue::binding( $tool, $args ),
+		'args_enc'          => $enc,
+		'target'            => 'plugin=hello-dolly/hello.php',
+		'rule'              => 'RI',
+		'reason'            => 'test hold',
+		'mode'              => 'smart',
+		'scope'             => 'full',
+		'app_password_uuid' => $uuid,
+		'before_sha'        => '',
+		'created_at'        => gmdate( 'Y-m-d H:i:s' ),
+		'expires_at'        => gmdate( 'Y-m-d H:i:s', time() + 3600 ),
+		'status'            => 'pending',
+		'decided_by'        => 0,
+		'decided_at'        => null,
+		'attempts'          => 0,
+		'result_audit_id'   => 0,
+		'undo_id'           => 0,
+		'result'            => '',
+	);
+	bt_mcp_test_table_insert( 'wp_bt_mcp_pending', $row, $GLOBALS['wpdb'] );
+	$id = (int) $GLOBALS['wpdb']->insert_id;
+	$row['id'] = $id;
+	return $row;
+}
+
+function c5b_audit_rows_for( $tool ) {
+	return array_values( array_filter( $GLOBALS['audit_rows'], static function ( $r ) use ( $tool ) {
+		return isset( $r['tool_name'] ) && $r['tool_name'] === $tool;
+	} ) );
+}
+
+/* ------------------------------------------------------------------ */
+
+function test_accounts_add_remove() {
+	c5b_reset();
+	$r = BT_MCP_Accounts::add( 2, C5B_ED, '', true );
+	c5b_ok( is_array( $r ) && 2 === $r['user_id'] && C5B_ED === $r['uuid'], 'add editor account succeeds with its password id' );
+	$list = BT_MCP_Accounts::all();
+	c5b_eq( 2, count( $list ), 'list holds the old account first and the added one' );
+	c5b_eq( 1, $list[0]['user_id'], 'old single account stays first' );
+	$rows = c5b_audit_rows_for( 'bt-mcp/admin-accounts' );
+	c5b_ok( ! empty( $rows ) && 'ok' === $rows[ count( $rows ) - 1 ]['result'], 'add writes an audit row' );
+	c5b_ok( false !== strpos( $rows[ count( $rows ) - 1 ]['detail'], 'add account=2' ), 'audit row names the added account' );
+
+	$r = BT_MCP_Accounts::add( 3, '', 'content', true );
+	c5b_ok( is_array( $r ) && 'content' === $r['limit'], 'add subscriber account with a content limit' );
+	$r = BT_MCP_Accounts::remove( 3, true );
+	c5b_ok( true === $r, 'remove subscriber account succeeds' );
+	c5b_eq( 2, count( BT_MCP_Accounts::all() ), 'removed account is gone from the list' );
+
+	$r = BT_MCP_Accounts::remove( 2, false );
+	c5b_code( $r, 'bt_mcp_confirm_required', 'remove needs the confirm box' );
+	c5b_eq( 2, count( BT_MCP_Accounts::all() ), 'refused remove changed nothing' );
+
+	$r = BT_MCP_Accounts::add( 2, '', '', true );
+	c5b_code( $r, 'bt_mcp_account_exists', 'duplicate account is refused' );
+}
+
+function test_accounts_validation() {
+	c5b_reset();
+	c5b_code( BT_MCP_Accounts::add( 99, '', '', true ), 'bt_mcp_bad_user', 'nonexistent account is refused' );
+	c5b_code( BT_MCP_Accounts::add( 2, 'not-a-uuid', '', true ), 'bt_mcp_bad_app_password_uuid', 'malformed Application Password id is refused' );
+	c5b_code( BT_MCP_Accounts::add( 2, C5B_OWN, '', true ), 'bt_mcp_bad_app_password_uuid', 'another account\'s Application Password id is refused' );
+	c5b_code( BT_MCP_Accounts::add( 2, '', 'admin', true ), 'bt_mcp_bad_account_limit', 'unknown password limit is refused' );
+	c5b_code( BT_MCP_Accounts::add( 2, '', '', false ), 'bt_mcp_confirm_required', 'add needs the confirm box' );
+
+	$GLOBALS['user_id'] = 2;
+	c5b_editor_caps();
+	c5b_code( BT_MCP_Accounts::add( 2, '', '', true ), 'bt_mcp_forbidden', 'add needs manage_options' );
+	$GLOBALS['user_id']                    = 1;
+	$GLOBALS['caps']['manage_options']     = true;
+	$GLOBALS['users'][1]->roles            = array( 'administrator' );
+
+	$r = BT_MCP_Accounts::add( 2, C5B_ED, 'full', true );
+	c5b_ok( is_array( $r ) && '' === $r['limit'], 'a full limit is stored as no limit' );
+	c5b_code( BT_MCP_Accounts::remove( 99, true ), 'bt_mcp_account_missing', 'removing an account not on the list is refused' );
+	c5b_code( BT_MCP_Accounts::remove( 2, false ), 'bt_mcp_confirm_required', 'remove validates confirm before looking up' );
+	$denied = c5b_audit_rows_for( 'bt-mcp/admin-accounts' );
+	c5b_ok( count( $denied ) >= 4, 'refused changes leave audit rows' );
+}
+
+function test_upgrade_migration() {
+	c5b_reset();
+	update_option( 'bt_mcp_connecting_user', 1 );
+	update_option( 'bt_mcp_app_password_uuid', C5B_OWN );
+	delete_option( 'bt_mcp_connecting_users' );
+	c5b_ok( true === BT_MCP_Accounts::migrate(), 'upgrade writes the old account into the list' );
+	$stored = BT_MCP_Accounts::stored();
+	c5b_ok( is_array( $stored ) && 1 === count( $stored ), 'migrated list has one account' );
+	c5b_eq( 1, $stored[0]['user_id'], 'migrated first account is the old connecting user' );
+	c5b_eq( C5B_OWN, $stored[0]['uuid'], 'migrated first account keeps the old password pin' );
+	c5b_ok( true === c5b_transport( 1, C5B_OWN ), 'upgraded owner still connects with the same password' );
+	c5b_code( c5b_transport( 1, C5B_OTHER ), 'bt_mcp_wrong_credential', 'upgraded owner still refuses another password' );
+	c5b_code( c5b_transport( 2, C5B_ED ), 'bt_mcp_wrong_user', 'upgraded site keeps its one account' );
+	c5b_ok( false === BT_MCP_Accounts::migrate(), 'migration runs once' );
+}
+
+function test_transport_accounts() {
+	c5b_reset();
+	c5b_set_accounts( array( c5b_entry( 1, C5B_OWN ), c5b_entry( 2, C5B_ED ) ) );
+	c5b_ok( true === c5b_transport( 1, C5B_OWN ), 'owner connects with its own password' );
+	c5b_ok( true === c5b_transport( 2, C5B_ED ), 'editor connects at the same time with its own password' );
+	c5b_code( c5b_transport( 4, C5B_AD2 ), 'bt_mcp_wrong_user', 'an account not on the list is refused' );
+	c5b_code( c5b_transport( 2, C5B_OWN ), 'bt_mcp_wrong_credential', 'an allowed account still needs its pinned password' );
+	c5b_code( c5b_transport( 1, C5B_OTHER ), 'bt_mcp_wrong_credential', 'the wrong password of an allowed account is refused' );
+	c5b_code( c5b_transport( 1, '' ), 'bt_mcp_app_password_required', 'cookie or OAuth login stays refused' );
+
+	c5b_set_accounts( array() );
+	c5b_code( c5b_transport( 1, C5B_OWN ), 'bt_mcp_no_connecting_user', 'an empty list lets nobody in' );
+
+	// 1.0.2 legacy options (no stored list yet) still work.
+	delete_option( 'bt_mcp_connecting_users' );
+	update_option( 'bt_mcp_connecting_user', 1 );
+	update_option( 'bt_mcp_app_password_uuid', '' );
+	c5b_ok( true === c5b_transport( 1, C5B_OTHER ), 'legacy single account accepts any of its passwords' );
+	c5b_code( c5b_transport( 2, C5B_ED ), 'bt_mcp_wrong_user', 'legacy single account still refuses everyone else' );
+}
+
+function test_role_and_limit() {
+	c5b_reset();
+	c5b_set_accounts( array( c5b_entry( 1, C5B_OWN ), c5b_entry( 2, C5B_ED ), c5b_entry( 4, C5B_AD2, 'content' ) ) );
+	$GLOBALS['user_id']                    = 2;
+	$GLOBALS['authenticated_app_password'] = C5B_ED;
+	c5b_editor_caps();
+	c5b_ok( true === BT_MCP_Capabilities::check_call( 'wp_update_post' ), 'editor with no password limit can edit posts' );
+	foreach ( array( 'wp_activate_plugin', 'wp_switch_theme', 'wp_list_users', 'wp_update_site_settings' ) as $tool ) {
+		$r = BT_MCP_Capabilities::check_call( $tool );
+		c5b_ok( is_wp_error( $r ) && in_array( $r->get_error_code(), array( 'bt_mcp_forbidden', 'bt_mcp_admin_only' ), true ), 'editor is refused ' . $tool );
+	}
+
+	// A read-only limit on the editor's password narrows what the role allows.
+	c5b_set_accounts( array( c5b_entry( 1, C5B_OWN ), c5b_entry( 2, C5B_ED, 'read' ) ) );
+	c5b_eq( 'read', BT_MCP_Presets::request_scope(), 'read limit becomes the request scope' );
+	c5b_code( BT_MCP_Capabilities::check_call( 'wp_update_post' ), 'bt_mcp_scope_denied', 'read limit refuses an editor post update' );
+
+	// A content limit still allows content and refuses users/settings for an administrator.
+	c5b_set_accounts( array( c5b_entry( 1, C5B_OWN ), c5b_entry( 4, C5B_AD2, 'content' ) ) );
+	$GLOBALS['user_id']                    = 4;
+	$GLOBALS['authenticated_app_password'] = C5B_AD2;
+	$GLOBALS['caps']                       = array( 'read' => true, 'edit_posts' => true, 'manage_options' => true, 'list_users' => true, 'activate_plugins' => true, 'switch_themes' => true );
+	c5b_eq( 'content', BT_MCP_Presets::request_scope(), 'content limit becomes the request scope' );
+	c5b_ok( true === BT_MCP_Capabilities::check_call( 'wp_update_post' ), 'content limit allows an administrator to edit posts' );
+	c5b_code( BT_MCP_Capabilities::check_call( 'wp_list_users' ), 'bt_mcp_scope_denied', 'content limit refuses a users-domain lookup' );
+}
+
+function test_dangerous_pin_unchanged() {
+	c5b_reset();
+	c5b_set_accounts( array( c5b_entry( 1, C5B_OWN ), c5b_entry( 4, C5B_AD2 ) ) );
+	$GLOBALS['user_id']                    = 4;
+	$GLOBALS['authenticated_app_password'] = C5B_AD2;
+	$GLOBALS['caps']                       = array( 'read' => true, 'manage_options' => true, 'activate_plugins' => true );
+	c5b_code( BT_MCP_Capabilities::check_call( 'wp_activate_plugin' ), 'bt_mcp_admin_only', 'a second administrator still cannot run a dangerous tool' );
+	c5b_eq( 1, BT_MCP_Capabilities::admin_user_id(), 'adding an administrator account never changes the designated admin' );
+
+	$GLOBALS['user_id'] = 1;
+	c5b_ok( true === BT_MCP_Capabilities::check_call( 'wp_activate_plugin' ), 'the designated admin still runs a dangerous tool' );
+	$GLOBALS['caps'] = array( 'read' => true, 'manage_options' => true, 'activate_plugins' => true );
+	c5b_ok( true === BT_MCP_Admin::apply_admin_user( 4 ), 'the designated admin can be changed from the settings screen' );
+	c5b_eq( 4, (int) get_option( 'bt_mcp_admin_user', 0 ), 'new designated admin is stored' );
+	BT_MCP_Admin::apply_admin_user( 1 );
+	c5b_code( BT_MCP_Admin::apply_admin_user( 99 ), 'bt_mcp_bad_admin_user', 'unknown designated admin is refused' );
+}
+
+function test_remove_and_password_delete() {
+	c5b_reset();
+	c5b_set_accounts( array( c5b_entry( 1, C5B_OWN ), c5b_entry( 2, '' ) ) );
+	$a = c5b_pending_row( 2, C5B_ED );
+	$b = c5b_pending_row( 2, C5B_ED2, 'wp_update_post', array( 'id' => 7 ) );
+	$c = c5b_pending_row( 1, C5B_OWN );
+	c5b_ok( true === BT_MCP_Accounts::remove( 2, true ), 'account removal succeeds' );
+	$row_a = BT_MCP_Queue::get( $a['approval_id'] );
+	$row_b = BT_MCP_Queue::get( $b['approval_id'] );
+	$row_c = BT_MCP_Queue::get( $c['approval_id'] );
+	c5b_eq( 'rejected', (string) $row_a['status'], 'removed account waiting call A is declined' );
+	c5b_eq( 'rejected', (string) $row_b['status'], 'removed account waiting call B is declined' );
+	c5b_eq( 'pending', (string) $row_c['status'], 'another account\'s waiting call is untouched' );
+
+	c5b_set_accounts( array( c5b_entry( 1, C5B_OWN ), c5b_entry( 2, '' ) ) );
+	$d = c5b_pending_row( 2, C5B_ED );
+	$e = c5b_pending_row( 2, C5B_ED2, 'wp_update_post', array( 'id' => 8 ) );
+	BT_MCP_Accounts::on_password_deleted( 2, array( 'uuid' => C5B_ED ) );
+	$row_d = BT_MCP_Queue::get( $d['approval_id'] );
+	$row_e = BT_MCP_Queue::get( $e['approval_id'] );
+	c5b_eq( 'rejected', (string) $row_d['status'], 'deleting a password declines its waiting call' );
+	c5b_eq( 'pending', (string) $row_e['status'], 'deleting one password leaves another password\'s call waiting' );
+}
+
+function test_approve_account_and_password() {
+	c5b_reset();
+	c5b_set_accounts( array( c5b_entry( 1, C5B_OWN ), c5b_entry( 2, C5B_ED ) ) );
+	$r1 = c5b_pending_row( 2, C5B_ED );
+	// The account is removed from the list directly (race with approval).
+	BT_MCP_Accounts::save( array( c5b_entry( 1, C5B_OWN ) ) );
+	$GLOBALS['user_id'] = 1;
+	$res = BT_MCP_Queue::approve( $r1['approval_id'] );
+	c5b_code( $res, 'bt_mcp_account_removed', 'approve refuses a call whose account was removed' );
+	c5b_eq( 'rejected', (string) BT_MCP_Queue::get( $r1['approval_id'] )['status'], 'approve declines the removed account row' );
+
+	c5b_set_accounts( array( c5b_entry( 1, C5B_OWN ), c5b_entry( 2, '' ) ) );
+	$r2 = c5b_pending_row( 2, C5B_ED );
+	unset( $GLOBALS['app_passwords'][2][ C5B_ED ] );
+	$res = BT_MCP_Queue::approve( $r2['approval_id'] );
+	c5b_code( $res, 'bt_mcp_password_gone', 'approve refuses a call whose password was deleted' );
+	c5b_eq( 'rejected', (string) BT_MCP_Queue::get( $r2['approval_id'] )['status'], 'approve declines the password-deleted row' );
+
+	c5b_set_accounts( array( c5b_entry( 1, C5B_OWN ), c5b_entry( 2, C5B_ED2 ) ) );
+	$r3 = c5b_pending_row( 2, C5B_ED );
+	$res = BT_MCP_Queue::approve( $r3['approval_id'] );
+	c5b_code( $res, 'bt_mcp_wrong_credential', 'approve refuses a call whose password is no longer the allowed one' );
+}
+
+function test_activity_isolation() {
+	c5b_reset();
+	c5b_add_audit( 1, 'wp_create_post' );
+	c5b_add_audit( 2, 'wp_update_post' );
+	c5b_add_audit( 4, 'wp_create_page' );
+	c5b_pending_row( 1, C5B_OWN );
+	$p2 = c5b_pending_row( 2, C5B_ED );
+
+	$GLOBALS['user_id']                    = 1;
+	$GLOBALS['authenticated_app_password'] = C5B_OWN;
+	$GLOBALS['caps']['manage_options']     = true;
+	$r = bt_mcp_handle_wp_audit_list( array() );
+	c5b_eq( 3, (int) $r['total'], 'designated admin audit list sees every account' );
+	c5b_eq( 'all users', $r['scope'], 'designated admin sees the all-users scope' );
+
+	$GLOBALS['user_id']                    = 4;
+	$GLOBALS['authenticated_app_password'] = C5B_AD2;
+	$r = bt_mcp_handle_wp_audit_list( array( 'wp_user_id' => 1 ) );
+	c5b_eq( 1, (int) $r['total'], 'a second administrator sees only its own audit rows' );
+	c5b_eq( 4, (int) $r['items'][0]['user_id'], 'second administrator gets its own row' );
+	c5b_eq( 'your own calls only', $r['scope'], 'second administrator is told the scope' );
+	c5b_ok( ! isset( $r['items'][0]['ip'] ), 'second administrator never gets an IP' );
+
+	$rows = BT_MCP_Activity::rows( 'all', 60, 2 );
+	c5b_ok( ! empty( $rows ), 'activity rows exist for the editor' );
+	$all_editor = true;
+	foreach ( $rows as $row ) {
+		if ( 'editor' !== (string) $row['account'] ) {
+			$all_editor = false;
+		}
+	}
+	c5b_ok( $all_editor, 'activity rows filtered to one account carry only that account' );
+	$owner_rows = BT_MCP_Activity::rows( 'all' );
+	$accounts   = array();
+	foreach ( $owner_rows as $row ) {
+		$accounts[ $row['account'] ] = true;
+	}
+	c5b_ok( isset( $accounts['brad'] ) && isset( $accounts['editor'] ), 'owner activity list names every account' );
+
+	bt_mcp_test_table_insert( 'wp_bt_mcp_undo', array(
+		'id'           => 1,
+		'audit_id'     => 1,
+		'user_id'      => 2,
+		'revoked'      => 0,
+		'tool_name'    => 'wp_activate_plugin',
+		'target'       => 'plugin=x',
+		'state'        => '{}',
+		'state_sha'    => '',
+		'after_sha'    => '',
+		'status'       => 'linked',
+		'restore_hint' => '{}',
+	), $GLOBALS['wpdb'] );
+	$undo_id = (int) $GLOBALS['wpdb']->insert_id;
+	$GLOBALS['user_id'] = 4;
+	c5b_code( BT_MCP_Activity::undo( $undo_id ), 'bt_mcp_forbidden', 'a second administrator cannot undo another account\'s change' );
+	$GLOBALS['user_id'] = 1;
+	c5b_code( BT_MCP_Activity::undo( $undo_id ), 'bt_mcp_undo_manual', 'the designated admin may action that undo row' );
+}
+
+function test_morning_report_account() {
+	c5b_reset();
+	$p = c5b_pending_row( 2, C5B_ED );
+	bt_mcp_test_table_insert( 'wp_bt_mcp_pending', array(
+		'type'              => 'call',
+		'approval_id'       => 'bbbbbbbbbbbbbbbb',
+		'user_id'           => 2,
+		'tool_name'         => 'wp_update_post',
+		'target'            => 'id=9',
+		'rule'              => 'B6',
+		'reason'            => 'test noted',
+		'mode'              => 'yolo',
+		'app_password_uuid' => C5B_ED,
+		'created_at'        => gmdate( 'Y-m-d H:i:s' ),
+		'expires_at'        => gmdate( 'Y-m-d H:i:s', time() + DAY_IN_SECONDS ),
+		'status'            => 'noted',
+		'decided_by'        => 2,
+		'decided_at'        => gmdate( 'Y-m-d H:i:s' ),
+		'attempts'          => 1,
+		'result_audit_id'   => 0,
+		'undo_id'           => 0,
+		'result'            => 'ran without waiting',
+	), $GLOBALS['wpdb'] );
+	$report = BT_MCP_Morning_Report::build( time() - 3600 );
+	c5b_ok( is_array( $report ) && ! empty( $report['body'] ), 'morning report builds with waiting and noted calls' );
+	if ( is_array( $report ) ) {
+		c5b_ok( false !== strpos( $report['body'], 'by editor' ), 'morning report says which account asked' );
+		c5b_ok( false !== strpos( $report['body'], $p['tool_name'] ), 'morning report lists the waiting call' );
+	}
+}
+
+function test_render_accounts() {
+	c5b_reset();
+	c5b_set_accounts( array( c5b_entry( 1, C5B_OWN ), c5b_entry( 2, '', 'content' ) ) );
+	$GLOBALS['user_id']                    = 1;
+	$GLOBALS['authenticated_app_password'] = C5B_OWN;
+	$GLOBALS['caps']['manage_options']     = true;
+	$_GET = array( 'page' => 'bt-mcp', 'tab' => 'advanced' );
+	ob_start();
+	try {
+		BT_MCP_Admin_Screen::render();
+	} catch ( Throwable $e ) {
+		ob_end_clean();
+		throw $e;
+	}
+	$adv = ob_get_clean();
+	c5b_ok( false !== strpos( $adv, 'Who can connect an agent' ), 'Advanced shows the allowed accounts card' );
+	c5b_ok( false !== strpos( $adv, 'Add account' ), 'Advanced shows Add account' );
+	c5b_ok( false !== strpos( $adv, 'Remove' ), 'Advanced shows Remove' );
+	c5b_ok( false !== strpos( $adv, 'bt_mcp_account_add_confirm' ), 'Add account has a confirm box' );
+	c5b_ok( false !== strpos( $adv, 'bt_mcp_account_remove_confirm' ), 'Remove has a confirm box' );
+	c5b_ok( false !== strpos( $adv, 'Posts, pages and media only' ), 'the account password limit is shown' );
+	c5b_ok( false !== strpos( $adv, 'Save risky-things account' ), 'the designated risky-things account form is shown' );
+	c5b_ok( false === strpos( $adv, 'name="bt_mcp_connecting_user"' ), 'the old single-account field is gone from the screen' );
+	c5b_ok( false !== strpos( $adv, 'editor' ), 'the allowed editor account is listed by name' );
+
+	c5b_pending_row( 2, C5B_ED );
+	$_GET = array( 'page' => 'bt-mcp', 'tab' => 'approvals' );
+	ob_start();
+	try {
+		BT_MCP_Admin_Screen::render();
+	} catch ( Throwable $e ) {
+		ob_end_clean();
+		throw $e;
+	}
+	$appr = ob_get_clean();
+	c5b_ok( false !== strpos( $appr, 'Asked by' ) && false !== strpos( $appr, 'editor' ), 'approvals screen says which account asked' );
+
+	c5b_add_audit( 2, 'wp_update_post' );
+	$_GET = array( 'page' => 'bt-mcp', 'tab' => 'activity' );
+	ob_start();
+	try {
+		BT_MCP_Admin_Screen::render();
+	} catch ( Throwable $e ) {
+		ob_end_clean();
+		throw $e;
+	}
+	$act = ob_get_clean();
+	c5b_ok( false !== strpos( $act, 'by editor' ), 'activity list says which account acted' );
+	$_GET = array();
+}
+
+function test_uninstall_and_kept_options() {
+	c5b_reset();
+	c5b_ok( in_array( 'bt_mcp_connecting_users', BT_MCP_Lifecycle::OPTIONS, true ), 'the account list is in the uninstall option list' );
+	c5b_ok( in_array( 'bt_mcp_connecting_users', bt_mcp_snapshot_kept_options(), true ), 'the account list is kept across a database restore' );
+	c5b_set_accounts( array( c5b_entry( 1, C5B_OWN ), c5b_entry( 2, C5B_ED ) ) );
+	BT_MCP_Lifecycle::uninstall();
+	c5b_ok( null === BT_MCP_Accounts::stored(), 'uninstall removes the account list option' );
+}

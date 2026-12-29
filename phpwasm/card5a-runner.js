@@ -47,6 +47,7 @@ const TOOL_SOURCES = [
 
 const PLUGIN_SOURCES = [
   'includes/bt-mcp-tool-catalog.php',
+  'includes/class-bt-mcp-accounts.php',
   'includes/class-bt-mcp-capabilities.php',
   'includes/class-bt-mcp-yolo-switches.php',
   'includes/class-bt-mcp-change-lock.php',

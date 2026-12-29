@@ -671,11 +671,28 @@ class BT_MCP_Admin_Screen {
 		$per_page = BT_MCP_Queue::CAP_PENDING;
 		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- page number only.
 		$paged = isset( $_GET['paged'] ) ? max( 1, absint( wp_unslash( $_GET['paged'] ) ) ) : 1;
-		$rows  = BT_MCP_Queue::pending( $per_page, ( $paged - 1 ) * $per_page );
-		$n     = BT_MCP_Queue::pending_count();
+		$uid   = (int) get_current_user_id();
+		$owner = $uid > 0 && $uid === (int) BT_MCP_Capabilities::admin_user_id();
+		if ( $owner ) {
+			$rows = BT_MCP_Queue::pending( $per_page, ( $paged - 1 ) * $per_page );
+			$n    = BT_MCP_Queue::pending_count();
+		} else {
+			$rows = array_values( array_filter( BT_MCP_Queue::pending( $per_page ), static function ( $row ) use ( $uid ) {
+				return (int) $row['user_id'] === $uid;
+			} ) );
+			$n    = count( $rows );
+			$rows = array_slice( $rows, ( $paged - 1 ) * $per_page, $per_page );
+		}
 		if ( ! $rows && $n > 0 && $paged > 1 ) {
 			$paged = 1;
-			$rows  = BT_MCP_Queue::pending( $per_page, 0 );
+			if ( $owner ) {
+				$rows = BT_MCP_Queue::pending( $per_page, 0 );
+			} else {
+				$rows = array_values( array_filter( BT_MCP_Queue::pending( $per_page ), static function ( $row ) use ( $uid ) {
+					return (int) $row['user_id'] === $uid;
+				} ) );
+				$rows = array_slice( $rows, 0, $per_page );
+			}
 		}
 		$pages = max( 1, (int) ceil( $n / $per_page ) );
 		$msg   = self::take_flash( 'bt_mcp_msg', 'bt_mcp_decision_error' );
@@ -777,6 +794,8 @@ class BT_MCP_Admin_Screen {
 		<article class="ss-approval">
 			<h3 class="ss-h3"><?php echo esc_html( $what ); ?></h3>
 			<dl class="ss-dl">
+				<dt><?php esc_html_e( 'Asked by', 'bt-mcp' ); ?></dt>
+				<dd><?php echo esc_html( class_exists( 'BT_MCP_Accounts' ) ? BT_MCP_Accounts::user_label( (int) $row['user_id'] ) : (string) (int) $row['user_id'] ); ?></dd>
 				<dt><?php esc_html_e( 'Why it asked', 'bt-mcp' ); ?></dt>
 				<dd><?php echo esc_html( (string) $row['reason'] ); ?></dd>
 				<dt><?php esc_html_e( 'When', 'bt-mcp' ); ?></dt>
@@ -862,6 +881,8 @@ class BT_MCP_Admin_Screen {
 		<article class="ss-approval">
 			<h3 class="ss-h3"><?php esc_html_e( 'Send 1 email to a customer', 'bt-mcp' ); ?></h3>
 			<dl class="ss-dl">
+				<dt><?php esc_html_e( 'Asked by', 'bt-mcp' ); ?></dt>
+				<dd><?php echo esc_html( class_exists( 'BT_MCP_Accounts' ) ? BT_MCP_Accounts::user_label( (int) $row['user_id'] ) : (string) (int) $row['user_id'] ); ?></dd>
 				<dt><?php esc_html_e( 'Why it asked', 'bt-mcp' ); ?></dt>
 				<dd><?php echo esc_html( (string) $row['reason'] ); ?></dd>
 				<dt><?php esc_html_e( 'When', 'bt-mcp' ); ?></dt>
@@ -1070,8 +1091,9 @@ class BT_MCP_Admin_Screen {
 		if ( ! in_array( $filter, array( 'all', 'done', 'rolled_back', 'waiting' ), true ) ) {
 			$filter = 'all';
 		}
-		$rows = BT_MCP_Activity::rows( $filter );
-		$uid  = (int) get_current_user_id();
+		$uid   = (int) get_current_user_id();
+		$owner = $uid > 0 && $uid === (int) BT_MCP_Capabilities::admin_user_id();
+		$rows  = BT_MCP_Activity::rows( $filter, 60, $owner ? 0 : $uid );
 		$msg  = get_transient( 'bt_mcp_activity_msg_' . $uid );
 		$ok   = get_transient( 'bt_mcp_activity_ok_' . $uid );
 		if ( false !== $msg ) {
@@ -1110,7 +1132,7 @@ class BT_MCP_Admin_Screen {
 					<?php foreach ( $rows as $row ) : ?>
 						<li>
 							<span class="ss-log-time"><?php echo esc_html( $row['time'] ); ?></span>
-							<div class="ss-log-what"><strong><?php echo esc_html( $row['what'] ); ?></strong><span class="ss-muted"><?php echo esc_html( $row['more'] ); ?></span></div>
+							<div class="ss-log-what"><strong><?php echo esc_html( $row['what'] ); ?></strong><span class="ss-muted"><?php echo esc_html( sprintf( __( 'by %1$s · %2$s', 'bt-mcp' ), isset( $row['account'] ) ? (string) $row['account'] : '', (string) $row['more'] ) ); ?></span></div>
 							<span class="ss-log-state is-<?php echo esc_attr( $row['state_key'] ); ?>"><?php echo esc_html( $row['state'] ); ?></span>
 							<div class="ss-log-undo">
 								<?php if ( $row['undo_id'] > 0 ) : ?>
@@ -1159,41 +1181,109 @@ class BT_MCP_Admin_Screen {
 	}
 
 	/**
-	 * Accounts and application password card.
+	 * Allowed accounts card: the list, Add, Remove and the risky-things
+	 * account. Every change needs manage_options, a nonce and the confirm box.
 	 */
 	private static function adv_accounts_card() {
-		$connecting = (int) get_option( 'bt_mcp_connecting_user', 0 );
-		$admin      = (int) get_option( 'bt_mcp_admin_user', 0 );
-		$uuid       = (string) get_option( 'bt_mcp_app_password_uuid', '' );
-		$c_user     = $connecting ? get_userdata( $connecting ) : false;
-		$a_user     = $admin ? get_userdata( $admin ) : false;
+		$accounts = class_exists( 'BT_MCP_Accounts' ) ? BT_MCP_Accounts::all() : array();
 		?>
 		<section class="card ss-card ss-pad">
 			<h3 class="ss-h3"><?php esc_html_e( 'Who can connect an agent', 'bt-mcp' ); ?></h3>
-			<ul class="ss-list ss-list--plain">
-				<li><strong><?php echo esc_html( $c_user ? $c_user->user_login : __( 'No account chosen', 'bt-mcp' ) ); ?></strong><br><span class="ss-muted"><?php esc_html_e( 'The account that may connect', 'bt-mcp' ); ?></span></li>
-				<li><strong><?php echo esc_html( $a_user ? $a_user->user_login : __( 'No account chosen', 'bt-mcp' ) ); ?></strong><br><span class="ss-muted"><?php esc_html_e( 'The account allowed to do risky things', 'bt-mcp' ); ?></span></li>
-			</ul>
-			<form method="post" class="ss-track" data-submit-name="bt_mcp_save">
-				<?php wp_nonce_field( 'bt_mcp_save' ); ?>
-				<label class="ss-form-row">
-					<span><?php esc_html_e( 'Connecting account (user ID)', 'bt-mcp' ); ?></span>
-					<input class="small-text" type="number" name="bt_mcp_connecting_user" value="<?php echo esc_attr( (string) $connecting ); ?>" min="1" />
-					<span class="ss-muted"><?php esc_html_e( 'The only account this server accepts.', 'bt-mcp' ); ?></span>
-				</label>
-				<label class="ss-form-row">
-					<span><?php esc_html_e( 'Account allowed to do risky things (user ID)', 'bt-mcp' ); ?></span>
-					<input class="small-text" type="number" name="bt_mcp_admin_user" value="<?php echo esc_attr( (string) $admin ); ?>" min="1" />
-					<span class="ss-muted"><?php esc_html_e( 'Must be an administrator.', 'bt-mcp' ); ?></span>
-				</label>
-				<label class="ss-form-row">
-					<span><?php esc_html_e( 'Application password', 'bt-mcp' ); ?></span>
-					<input class="regular-text" type="text" name="bt_mcp_app_password_uuid" value="<?php echo esc_attr( $uuid ); ?>" size="40" />
-					<span class="ss-muted"><?php esc_html_e( 'Optional. Leave empty for any password on that account, or paste one password id to allow only that one.', 'bt-mcp' ); ?></span>
-				</label>
-				<?php self::save_button( 'bt_mcp_save', __( 'Save accounts', 'bt-mcp' ) ); ?>
-			</form>
+			<p class="ss-muted" style="margin:4px 0 14px"><?php esc_html_e( 'Each allowed account connects with its own application password, which each person makes on their own profile page. Every allowed account uses the same mode, switches and Run, Ask or Block choices.', 'bt-mcp' ); ?></p>
+			<?php if ( ! $accounts ) : ?>
+				<p class="ss-muted"><?php esc_html_e( 'No account can connect right now. Add one below.', 'bt-mcp' ); ?></p>
+			<?php else : ?>
+				<div class="ss-table-wrap">
+					<table class="ss-table">
+						<thead><tr>
+							<th scope="col"><?php esc_html_e( 'Account', 'bt-mcp' ); ?></th>
+							<th scope="col"><?php esc_html_e( 'Password', 'bt-mcp' ); ?></th>
+							<th scope="col"><?php esc_html_e( 'Limit', 'bt-mcp' ); ?></th>
+							<th scope="col"></th>
+						</tr></thead>
+						<tbody>
+						<?php foreach ( $accounts as $entry ) : ?>
+							<?php self::adv_account_row( $entry ); ?>
+						<?php endforeach; ?>
+						</tbody>
+					</table>
+				</div>
+			<?php endif; ?>
+			<?php self::adv_account_add_form(); ?>
+			<?php self::adv_admin_account_form(); ?>
 		</section>
+		<?php
+	}
+
+	/**
+	 * One allowed-account row with its Remove form.
+	 *
+	 * @param array $entry Account entry.
+	 */
+	private static function adv_account_row( $entry ) {
+		$user_id = (int) $entry['user_id'];
+		$user    = get_userdata( $user_id );
+		$login   = $user && ! empty( $user->user_login ) ? $user->user_login : sprintf( __( 'user #%d', 'bt-mcp' ), $user_id );
+		$uuid    = (string) $entry['uuid'];
+		$limits  = array(
+			''        => __( 'Their WordPress role', 'bt-mcp' ),
+			'read'    => __( 'Look, but change nothing', 'bt-mcp' ),
+			'content' => __( 'Posts, pages and media only', 'bt-mcp' ),
+		);
+		$limit   = isset( $limits[ $entry['limit'] ] ) ? $limits[ $entry['limit'] ] : $limits[''];
+		?>
+		<tr>
+			<th scope="row"><?php echo esc_html( $login ); ?></th>
+			<td><?php echo esc_html( '' !== $uuid ? sprintf( __( 'Only password ending %s', 'bt-mcp' ), substr( $uuid, -4 ) ) : __( 'Any password on the account', 'bt-mcp' ) ); ?></td>
+			<td><?php echo esc_html( $limit ); ?></td>
+			<td>
+				<form method="post">
+					<?php wp_nonce_field( 'bt_mcp_account_remove' ); ?>
+					<input type="hidden" name="bt_mcp_account_user" value="<?php echo esc_attr( (string) $user_id ); ?>" />
+					<label class="ss-inline"><input type="checkbox" name="bt_mcp_account_remove_confirm" value="1" /> <?php esc_html_e( 'Are you sure', 'bt-mcp' ); ?></label>
+					<button type="submit" name="bt_mcp_account_remove" class="button" value="1"><?php esc_html_e( 'Remove', 'bt-mcp' ); ?></button>
+				</form>
+			</td>
+		</tr>
+		<?php
+	}
+
+	/**
+	 * Add-account form.
+	 */
+	private static function adv_account_add_form() {
+		?>
+		<form method="post" class="ss-actions-row" style="margin-top:14px">
+			<?php wp_nonce_field( 'bt_mcp_account_add' ); ?>
+			<label class="ss-inline"><?php esc_html_e( 'Account user ID', 'bt-mcp' ); ?> <input class="small-text" type="number" name="bt_mcp_account_user" min="1" /></label>
+			<label class="ss-inline"><?php esc_html_e( 'Application password id (optional)', 'bt-mcp' ); ?> <input class="regular-text" type="text" name="bt_mcp_account_uuid" value="" /></label>
+			<label class="ss-inline"><?php esc_html_e( 'Limit', 'bt-mcp' ); ?> <select name="bt_mcp_account_limit">
+				<option value=""><?php esc_html_e( 'Their WordPress role', 'bt-mcp' ); ?></option>
+				<option value="read"><?php esc_html_e( 'Look, but change nothing', 'bt-mcp' ); ?></option>
+				<option value="content"><?php esc_html_e( 'Posts, pages and media only', 'bt-mcp' ); ?></option>
+			</select></label>
+			<label class="ss-inline"><input type="checkbox" name="bt_mcp_account_add_confirm" value="1" /> <?php esc_html_e( 'I want to allow this account', 'bt-mcp' ); ?></label>
+			<button type="submit" name="bt_mcp_account_add" class="button" value="1"><?php esc_html_e( 'Add account', 'bt-mcp' ); ?></button>
+		</form>
+		<?php
+	}
+
+	/**
+	 * The one account allowed to run dangerous tools.
+	 */
+	private static function adv_admin_account_form() {
+		$admin  = (int) get_option( 'bt_mcp_admin_user', 0 );
+		$a_user = $admin ? get_userdata( $admin ) : false;
+		?>
+		<form method="post" class="ss-track" style="margin-top:16px;border-top:1px solid var(--line);padding-top:14px">
+			<?php wp_nonce_field( 'bt_mcp_save_admin' ); ?>
+			<label class="ss-form-row">
+				<span><?php esc_html_e( 'Account allowed to do risky things (user ID)', 'bt-mcp' ); ?></span>
+				<input class="small-text" type="number" name="bt_mcp_admin_user" value="<?php echo esc_attr( (string) $admin ); ?>" min="1" />
+				<span class="ss-muted"><?php echo esc_html( sprintf( __( 'Currently %s. Must be an administrator. Adding accounts never changes this.', 'bt-mcp' ), $a_user ? $a_user->user_login : __( 'none', 'bt-mcp' ) ) ); ?></span>
+			</label>
+			<?php self::save_button( 'bt_mcp_save_admin', __( 'Save risky-things account', 'bt-mcp' ) ); ?>
+		</form>
 		<?php
 	}
 
@@ -1382,7 +1472,9 @@ class BT_MCP_Admin_Screen {
 	 * Latest audit rows.
 	 */
 	private static function adv_audit_card() {
-		$rows = BT_MCP_Audit::recent( 20 );
+		$uid   = (int) get_current_user_id();
+		$owner = $uid > 0 && $uid === (int) BT_MCP_Capabilities::admin_user_id();
+		$rows  = $owner ? BT_MCP_Audit::recent( 20 ) : BT_MCP_Audit::query( array( 'user_id' => $uid ), 20 );
 		?>
 		<section class="card ss-card">
 			<h3 class="ss-h3" style="margin-bottom:12px"><?php esc_html_e( 'Recent activity log', 'bt-mcp' ); ?></h3>
@@ -1400,7 +1492,7 @@ class BT_MCP_Admin_Screen {
 					<?php foreach ( $rows as $row ) : ?>
 						<tr>
 							<td><?php echo esc_html( (string) $row['logged_at'] ); ?></td>
-							<td><?php echo esc_html( (string) $row['user_id'] ); ?></td>
+							<td><?php echo esc_html( class_exists( 'BT_MCP_Accounts' ) ? BT_MCP_Accounts::user_label( (int) $row['user_id'] ) : (string) (int) $row['user_id'] ); ?></td>
 							<td><?php echo esc_html( (string) $row['tool_name'] ); ?></td>
 							<td><?php echo esc_html( isset( $row['target'] ) ? (string) $row['target'] : '' ); ?></td>
 							<td><?php echo esc_html( (string) $row['result'] ); ?></td>

@@ -25,10 +25,11 @@
  * OAuth client ids, token ids and a client IP and returns all of them to
  * manage_options. BT-MCP's table stores a SHA-256 argument hash only, so the
  * handler returns that hash. The IP is the one field that must not leak: the
- * catalog gate for wp_audit_list is `read`, so a subscriber may call it; the
- * handler therefore shows a caller only their OWN rows, withholds the IP
- * entirely unless the caller is an administrator AND asks with include_ip, and
- * even then masks the host part. Raising the catalog cap to manage_options is
+ * the catalog gate for wp_audit_list is `read`, so a subscriber may call it; the
+ * handler therefore shows a caller only their OWN rows unless the caller is
+ * the designated administrator user, withholds the IP entirely unless that
+ * administrator asks with include_ip, and even then masks the host part.
+ * Raising the catalog cap to manage_options is
  * NEEDS-DECISION B7-D2, not something this batch can do (PORT-PLAN section 7
  * item 4).
  *
@@ -89,7 +90,7 @@ function bt_mcp_handle_wp_audit_list( $args ) {
 		return $unknown;
 	}
 
-	$is_admin = current_user_can( 'manage_options' );
+	$is_admin = (int) get_current_user_id() === (int) BT_MCP_Capabilities::admin_user_id() && current_user_can( 'manage_options' );
 	$limit    = bt_mcp_system_bounded_int( $args, 'limit', 50, 1, BT_MCP_SYSTEM_AUDIT_MAX );
 	$offset   = bt_mcp_system_bounded_int( $args, 'offset', 0, 0, 100000 );
 

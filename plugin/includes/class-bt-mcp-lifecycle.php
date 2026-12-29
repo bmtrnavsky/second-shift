@@ -59,6 +59,7 @@ class BT_MCP_Lifecycle {
 	 */
 	const OPTIONS = array(
 		'bt_mcp_connecting_user',
+		'bt_mcp_connecting_users',
 		'bt_mcp_admin_user',
 		'bt_mcp_app_password_uuid',
 		'bt_mcp_mode',

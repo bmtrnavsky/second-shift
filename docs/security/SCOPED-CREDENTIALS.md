@@ -82,7 +82,7 @@ entirely, revoke the seat or delete the Application Password.
 - **It does not stop a compromised WordPress account.** A user who can log in
   to wp-admin can reset the password and act directly; scope only governs what
   arrives through MCP.
-- **The UUID pin is separate.** `bt_mcp_app_password_uuid` (Settings → Second Shift MCP)
-  pins the whole server to one credential. If you use per-preset scoped
-  credentials, leave that field empty, or only the pinned password will
-  connect.
+- **The password pin is per account.** Each allowed account on the Settings
+  screen can pin one Application Password id, or accept any of that account's
+  passwords. A per-account limit and a per-preset seat limit are both ceilings;
+  the tighter one applies.

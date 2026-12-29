@@ -344,7 +344,7 @@ class BT_MCP_Presets {
 		if ( $have > 0 ) {
 			return array( 'migrated' => false, 'reason' => 'table-not-empty' );
 		}
-		$connecting = (int) get_option( 'bt_mcp_connecting_user', 0 );
+		$connecting = class_exists( 'BT_MCP_Accounts' ) ? BT_MCP_Accounts::first_user_id() : (int) get_option( 'bt_mcp_connecting_user', 0 );
 		if ( $connecting <= 0 || ! get_userdata( $connecting ) ) {
 			return new WP_Error( 'bt_mcp_no_connecting_user', 'No pinned connecting user to migrate.', array( 'status' => 400 ) );
 		}
@@ -416,7 +416,28 @@ class BT_MCP_Presets {
 		if ( ! is_string( $uuid ) || '' === $uuid ) {
 			return 'full';
 		}
-		return self::scope_for_app_password( $uuid );
+		$scope = self::scope_for_app_password( $uuid );
+		if ( class_exists( 'BT_MCP_Accounts' ) && method_exists( 'BT_MCP_Accounts', 'request_limit' ) ) {
+			$scope = self::stricter_scope( $scope, BT_MCP_Accounts::request_limit() );
+		}
+		return $scope;
+	}
+
+	/**
+	 * The tighter of two credential scopes; '' means no limit.
+	 *
+	 * @param string $a First scope.
+	 * @param string $b Second scope, or '' for none.
+	 * @return string
+	 */
+	public static function stricter_scope( $a, $b ) {
+		$rank = array( 'read' => 1, 'content' => 2, 'full' => 3 );
+		$a    = isset( $rank[ $a ] ) ? (string) $a : 'read';
+		if ( '' === (string) $b ) {
+			return $a;
+		}
+		$b = isset( $rank[ $b ] ) ? (string) $b : 'read';
+		return $rank[ $b ] < $rank[ $a ] ? $b : $a;
 	}
 
 	/**

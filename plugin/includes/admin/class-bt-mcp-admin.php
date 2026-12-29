@@ -30,6 +30,50 @@ class BT_MCP_Admin {
 	 * accepted or refused, leaves an audit row.
 	 */
 	public static function save() {
+		if ( isset( $_POST['bt_mcp_account_add'] ) && current_user_can( 'manage_options' ) ) {
+			check_admin_referer( 'bt_mcp_account_add' );
+			// phpcs:disable WordPress.Security.NonceVerification.Missing -- verified by check_admin_referer() above.
+			$raw_user = isset( $_POST['bt_mcp_account_user'] ) ? sanitize_text_field( wp_unslash( $_POST['bt_mcp_account_user'] ) ) : '';
+			$uuid     = isset( $_POST['bt_mcp_account_uuid'] ) ? sanitize_text_field( wp_unslash( $_POST['bt_mcp_account_uuid'] ) ) : '';
+			$limit    = isset( $_POST['bt_mcp_account_limit'] ) ? sanitize_key( wp_unslash( $_POST['bt_mcp_account_limit'] ) ) : '';
+			$confirm  = ! empty( $_POST['bt_mcp_account_add_confirm'] );
+			// phpcs:enable WordPress.Security.NonceVerification.Missing
+			$user_id = preg_match( '/^\d+$/', $raw_user ) ? absint( $raw_user ) : 0;
+			$result  = class_exists( 'BT_MCP_Accounts' ) ? BT_MCP_Accounts::add( $user_id, $uuid, $limit, $confirm ) : new WP_Error( 'bt_mcp_unavailable', 'The account list is unavailable.' );
+			if ( is_wp_error( $result ) ) {
+				add_settings_error( 'bt_mcp', $result->get_error_code(), __( 'Account NOT added:', 'bt-mcp' ) . ' ' . $result->get_error_message(), 'error' );
+				return;
+			}
+			add_settings_error( 'bt_mcp', 'saved', sprintf( __( 'Account added: user %d.', 'bt-mcp' ), (int) $result['user_id'] ), 'success' );
+			return;
+		}
+		if ( isset( $_POST['bt_mcp_account_remove'] ) && current_user_can( 'manage_options' ) ) {
+			check_admin_referer( 'bt_mcp_account_remove' );
+			// phpcs:disable WordPress.Security.NonceVerification.Missing -- verified by check_admin_referer() above.
+			$raw_user = isset( $_POST['bt_mcp_account_user'] ) ? sanitize_text_field( wp_unslash( $_POST['bt_mcp_account_user'] ) ) : '';
+			$confirm  = ! empty( $_POST['bt_mcp_account_remove_confirm'] );
+			// phpcs:enable WordPress.Security.NonceVerification.Missing
+			$user_id = preg_match( '/^\d+$/', $raw_user ) ? absint( $raw_user ) : 0;
+			$result  = class_exists( 'BT_MCP_Accounts' ) ? BT_MCP_Accounts::remove( $user_id, $confirm ) : new WP_Error( 'bt_mcp_unavailable', 'The account list is unavailable.' );
+			if ( is_wp_error( $result ) ) {
+				add_settings_error( 'bt_mcp', $result->get_error_code(), __( 'Account NOT removed:', 'bt-mcp' ) . ' ' . $result->get_error_message(), 'error' );
+				return;
+			}
+			add_settings_error( 'bt_mcp', 'saved', __( 'Account removed.', 'bt-mcp' ), 'success' );
+			return;
+		}
+		if ( isset( $_POST['bt_mcp_save_admin'] ) && current_user_can( 'manage_options' ) ) {
+			check_admin_referer( 'bt_mcp_save_admin' );
+			// phpcs:ignore WordPress.Security.NonceVerification.Missing -- verified by check_admin_referer() above.
+			$raw_admin = isset( $_POST['bt_mcp_admin_user'] ) ? sanitize_text_field( wp_unslash( $_POST['bt_mcp_admin_user'] ) ) : '';
+			$result    = self::apply_admin_user( preg_match( '/^\d+$/', $raw_admin ) ? absint( $raw_admin ) : 0 );
+			if ( is_wp_error( $result ) ) {
+				add_settings_error( 'bt_mcp', $result->get_error_code(), __( 'Risky-things account NOT saved:', 'bt-mcp' ) . ' ' . $result->get_error_message(), 'error' );
+				return;
+			}
+			add_settings_error( 'bt_mcp', 'saved', __( 'Risky-things account saved.', 'bt-mcp' ), 'success' );
+			return;
+		}
 		if ( isset( $_POST['bt_mcp_save_look'] ) && current_user_can( 'manage_options' ) ) {
 			check_admin_referer( 'bt_mcp_save_look' );
 			// phpcs:ignore WordPress.Security.NonceVerification.Missing -- verified by check_admin_referer() above.
@@ -352,7 +396,39 @@ class BT_MCP_Admin {
 			'' === $pins['uuid'] ? 'any' : substr( $pins['uuid'], 0, 8 )
 		);
 		BT_MCP_Audit::log( 'bt-mcp/admin-pin', $args, 'ok', $detail );
+		if ( class_exists( 'BT_MCP_Accounts' ) && method_exists( 'BT_MCP_Accounts', 'sync_first' ) ) {
+			BT_MCP_Accounts::sync_first( $pins['connecting'], $pins['uuid'] );
+		}
 		return true;
+	}
+
+	/**
+	 * Validate, write and audit the one account allowed to run dangerous
+	 * tools. Adding another connecting account never changes it.
+	 *
+	 * @param int $admin Admin user ID.
+	 * @return true|WP_Error
+	 */
+	public static function apply_admin_user( $admin ) {
+		$admin = absint( $admin );
+		$args  = array( 'user_id' => $admin );
+		if ( ! current_user_can( 'manage_options' ) ) {
+			BT_MCP_Audit::log( 'bt-mcp/admin-pin', $args, 'denied', 'bt_mcp_forbidden' );
+			return new WP_Error( 'bt_mcp_forbidden', 'Saving the risky-things account needs manage_options.' );
+		}
+		if ( $admin <= 0 || ! get_userdata( $admin ) ) {
+			BT_MCP_Audit::log( 'bt-mcp/admin-pin', $args, 'denied', 'bt_mcp_bad_admin_user' );
+			return new WP_Error( 'bt_mcp_bad_admin_user', 'The admin user ID is not an existing account.' );
+		}
+		if ( ! user_can( $admin, 'manage_options' ) ) {
+			BT_MCP_Audit::log( 'bt-mcp/admin-pin', $args, 'denied', 'bt_mcp_admin_lacks_cap' );
+			return new WP_Error( 'bt_mcp_admin_lacks_cap', 'The admin user (dangerous tools) must hold manage_options.' );
+		}
+		$old = (int) get_option( 'bt_mcp_admin_user', 0 );
+		update_option( 'bt_mcp_admin_user', $admin );
+		$ok = (int) get_option( 'bt_mcp_admin_user', 0 ) === $admin;
+		BT_MCP_Audit::log( 'bt-mcp/admin-pin', $args, $ok ? 'ok' : 'error', sprintf( 'admin %d->%d%s', $old, $admin, $ok ? '' : ' read-back mismatch' ) );
+		return $ok ? true : new WP_Error( 'bt_mcp_write_mismatch', 'The saved account did not read back as written.' );
 	}
 
 	/**
@@ -798,15 +874,14 @@ class BT_MCP_Admin {
 			'note' => $well_known ? 'Something claims /.well-known rewrite rules (likely Royal/Easy OAuth) — deactivate vendors on this site.' : 'No /.well-known rewrite claims detected. Second Shift MCP registers none.',
 		);
 
-		$pinned = (int) get_option( 'bt_mcp_connecting_user', 0 );
-		$u      = $pinned ? get_user_by( 'id', $pinned ) : false;
+		$accounts = class_exists( 'BT_MCP_Accounts' ) ? BT_MCP_Accounts::all() : array();
 		$checks['connecting_user'] = array(
-			'ok'   => (bool) $u,
-			'note' => $u ? 'Pinned to ' . $u->user_login . ' (ID ' . $u->ID . ').' : 'No connecting user pinned — set one below.',
+			'ok'   => ! empty( $accounts ),
+			'note' => ! empty( $accounts ) ? 'Allowed accounts: ' . count( $accounts ) . '.' : 'No account is allowed to connect — add one below.',
 		);
 		$checks['app_password_pin'] = array(
 			'ok'   => true,
-			'note' => '' !== (string) get_option( 'bt_mcp_app_password_uuid', '' ) ? 'Pinned to one Application Password UUID.' : 'Any Application Password of the connecting user is accepted (optionally pin one UUID below). Cookie sessions and OAuth tokens are always refused.',
+			'note' => 'Each allowed account may pin one Application Password id or accept any of its passwords. Cookie sessions and OAuth tokens are always refused.',
 		);
 
 		// M-2: the server must exist on its own route. rest_get_server()

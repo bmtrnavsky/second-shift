@@ -88,13 +88,25 @@ class BT_MCP_Server {
 		if ( ! is_user_logged_in() ) {
 			return self::deny( 'bt_mcp_not_logged_in', 'Authentication required (use an Application Password).', 401, $request );
 		}
-		$pinned = (int) get_option( 'bt_mcp_connecting_user', 0 );
-		if ( $pinned <= 0 ) {
-			// Fail closed: no pinned identity means nobody is allowed (N-37a).
-			return self::deny( 'bt_mcp_no_connecting_user', 'No connecting user is pinned. Set one under Settings > Second Shift MCP.', 403, $request );
-		}
-		if ( (int) get_current_user_id() !== $pinned ) {
-			return self::deny( 'bt_mcp_wrong_user', 'This MCP server is pinned to its designated connecting user.', 403, $request );
+		$uid      = (int) get_current_user_id();
+		$accounts = class_exists( 'BT_MCP_Accounts' );
+		if ( $accounts ) {
+			$list = BT_MCP_Accounts::all();
+			if ( ! $list ) {
+				return self::deny( 'bt_mcp_no_connecting_user', 'No WordPress account is allowed to connect. Add one under Settings > Second Shift.', 403, $request );
+			}
+			if ( null === BT_MCP_Accounts::entry_for_user( $uid ) ) {
+				return self::deny( 'bt_mcp_wrong_user', 'This MCP server is not allowed to accept this WordPress account.', 403, $request );
+			}
+		} else {
+			$pinned = (int) get_option( 'bt_mcp_connecting_user', 0 );
+			if ( $pinned <= 0 ) {
+				// Fail closed: no pinned identity means nobody is allowed (N-37a).
+				return self::deny( 'bt_mcp_no_connecting_user', 'No connecting user is pinned. Set one under Settings > Second Shift MCP.', 403, $request );
+			}
+			if ( $uid !== $pinned ) {
+				return self::deny( 'bt_mcp_wrong_user', 'This MCP server is pinned to its designated connecting user.', 403, $request );
+			}
 		}
 		// M-1: only an Application Password may authenticate. A cookie+nonce
 		// session or an OAuth bearer (e.g. Rank Math's mcp-oauth server) sets
@@ -103,6 +115,13 @@ class BT_MCP_Server {
 		$uuid = function_exists( 'rest_get_authenticated_app_password' ) ? rest_get_authenticated_app_password() : null;
 		if ( ! is_string( $uuid ) || '' === $uuid ) {
 			return self::deny( 'bt_mcp_app_password_required', 'Second Shift MCP accepts only Application Password authentication (no cookie session, no OAuth token).', 401, $request );
+		}
+		if ( $accounts ) {
+			$allowed = BT_MCP_Accounts::can_connect( $uid, $uuid );
+			if ( is_wp_error( $allowed ) ) {
+				return self::deny( $allowed->get_error_code(), $allowed->get_error_message(), 403, $request );
+			}
+			return true;
 		}
 		$pinned_uuid = strtolower( trim( (string) get_option( 'bt_mcp_app_password_uuid', '' ) ) );
 		if ( '' !== $pinned_uuid && ! hash_equals( $pinned_uuid, strtolower( $uuid ) ) ) {

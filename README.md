@@ -44,10 +44,11 @@ OAuth tokens are refused: only Application Passwords are accepted.
 2. Copy or zip `plugin/` and install it in WordPress (folder name `bt-mcp`),
    then activate it. The activating user becomes the pinned connecting and
    admin user until you change it.
-3. Open **Settings → Second Shift MCP** (stored under `bt-mcp`). Create or pick
-   a dedicated connecting user, set its user ID and the admin user ID (must
-   have `manage_options`), and optionally pin one Application Password UUID.
-4. Create an Application Password for the connecting user (Users → Profile).
+3. Open **Settings → Second Shift MCP** (stored under `bt-mcp`) → Advanced.
+   Add each WordPress account that may connect an agent (user ID, optional
+   Application Password id, optional password limit), and set the one admin
+   user ID allowed to run dangerous tools (must have `manage_options`).
+4. Each allowed person creates their own Application Password (Users → Profile).
 5. Connect your MCP client to:
 
    ```

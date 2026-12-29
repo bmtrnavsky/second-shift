@@ -51,11 +51,14 @@ You will paste that base64 string as `Authorization: Basic <value>`.
 
 Settings > **Second Shift MCP**:
 
-- **Connecting user**: the account the Application Password belongs to.
-  The transport gate fails closed until this is set.
-- **Designated admin user**: the account allowed to run dangerous tools.
-- **Application Password UUID** (optional, recommended): pins the server to one
-  credential. Copy it from Users > Profile > Application Passwords; the UUID is
+- **Allowed accounts**: the WordPress accounts the Application Passwords belong
+  to. The transport gate fails closed when the list is empty. Each account can
+  accept any of its passwords or one pinned Application Password id, and can
+  carry an optional read-only or content-only limit; with no limit the account's
+  WordPress role is the limit.
+- **Designated admin user**: the one account allowed to run dangerous tools.
+- **Application Password id** (optional, recommended): pins one account to one
+  credential. Copy it from Users > Profile > Application Passwords; the id is
   the part after the last `|` in the row's identifier.
 
 Save. The preflight table should show `mcp-adapter present`,

@@ -943,11 +943,11 @@ class BT_MCP_Test_WPDB {
 					if ( '' === $cond ) {
 						continue;
 					}
-					if ( ! preg_match( "/^(\w+)\s*(=|>=|<=|>|<)\s*'((?:[^'\\\\]|\\\\.)*)'$/", $cond, $cm ) ) {
+					if ( ! preg_match( "/^(\w+)\s*(=|>=|<=|>|<)\s*(?:'((?:[^'\\\\]|\\\\.)*)'|(-?\d+))$/", $cond, $cm ) ) {
 						continue;
 					}
 					$have = isset( $row[ $cm[1] ] ) ? (string) $row[ $cm[1] ] : '';
-					$want = stripslashes( $cm[3] );
+					$want = isset( $cm[3] ) && '' !== $cm[3] ? stripslashes( $cm[3] ) : $cm[4];
 					$cmp  = is_numeric( $have ) && is_numeric( $want ) ? ( (float) $have <=> (float) $want ) : strcmp( $have, $want );
 					$ok   = array( '=' => 0 === $cmp, '>=' => $cmp >= 0, '<=' => $cmp <= 0, '>' => $cmp > 0, '<' => $cmp < 0 );
 					if ( ! $ok[ $cm[2] ] ) {
@@ -1096,6 +1096,12 @@ class BT_MCP_Test_WPDB {
 				if ( preg_match( "/logged_at >= '([^']*)'/", $where, $c ) ) {
 					$have = isset( $row['logged_at'] ) ? (string) $row['logged_at'] : '';
 					$hit  = $hit && '' !== $have && $have >= stripslashes( $c[1] );
+				}
+				if ( preg_match( '/user_id = (-?\d+)/', $where, $c ) ) {
+					$hit = $hit && (int) ( isset( $row['user_id'] ) ? $row['user_id'] : 0 ) === (int) $c[1];
+				}
+				if ( preg_match( '/\bid <= (-?\d+)/', $where, $c ) ) {
+					$hit = $hit && (int) ( isset( $row['id'] ) ? $row['id'] : 0 ) <= (int) $c[1];
 				}
 				if ( $hit ) {
 					++$n;

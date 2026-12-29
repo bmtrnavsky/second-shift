@@ -497,6 +497,7 @@ function bt_mcp_snapshot_maintenance( $on ) {
 function bt_mcp_snapshot_kept_options() {
 	return array(
 		'bt_mcp_connecting_user',
+		'bt_mcp_connecting_users',
 		'bt_mcp_admin_user',
 		'bt_mcp_app_password_uuid',
 		'bt_mcp_db_version',

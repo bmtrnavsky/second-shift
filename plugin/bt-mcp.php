@@ -34,6 +34,7 @@ require_once BT_MCP_DIR . 'includes/bt-mcp-text.php';
 require_once BT_MCP_DIR . 'includes/bt-mcp-trash.php';
 require_once BT_MCP_DIR . 'includes/bt-mcp-args.php';
 require_once BT_MCP_DIR . 'includes/bt-mcp-redact.php';
+require_once BT_MCP_DIR . 'includes/class-bt-mcp-accounts.php';
 require_once BT_MCP_DIR . 'includes/class-bt-mcp-capabilities.php';
 require_once BT_MCP_DIR . 'includes/class-bt-mcp-audit.php';
 require_once BT_MCP_DIR . 'includes/class-bt-mcp-risk-rules.php';
@@ -78,6 +79,8 @@ if ( is_admin() ) {
  * Activation: create audit table, pin the connecting user to whoever activates.
  */
 /**
+ * Schema v9: the approval queue gains the password column, and the one
+ * allowed account moves into the account list.
  * Schema v7: the approval queue gains the row type for held emails.
  * Schema v6: the approval queue keeps the credential scope so an approved
  * replay stays within the original password's limit.
@@ -98,16 +101,22 @@ function bt_mcp_upgrade_schema() {
 		update_option( 'bt_mcp_mode', 'smart' );
 		BT_MCP_Audit::log( 'bt-mcp/admin-mode', array( 'key' => 'bt_mcp_mode' ), 'ok', 'migration yolo->smart (no ack)' );
 	}
+	if ( class_exists( 'BT_MCP_Accounts' ) ) {
+		BT_MCP_Accounts::migrate();
+	}
 	$has_scope = BT_MCP_Queue::has_scope_column();
 	$has_type  = method_exists( 'BT_MCP_Queue', 'has_type_column' ) && BT_MCP_Queue::has_type_column();
 	$has_after = method_exists( 'BT_MCP_Undo', 'has_after_sha_column' ) && BT_MCP_Undo::has_after_sha_column();
+	$has_apppw = method_exists( 'BT_MCP_Queue', 'has_app_password_column' ) && BT_MCP_Queue::has_app_password_column();
 	$target    = '7';
-	if ( $has_scope && $has_type && $has_after ) {
+	if ( $has_scope && $has_type && $has_after && $has_apppw ) {
+		$target = '9';
+	} elseif ( $has_scope && $has_type && $has_after ) {
 		$target = '8';
 	} elseif ( ! $has_scope || ! $has_type ) {
 		$target = $has_scope ? '6' : '5';
 	}
-	if ( '8' !== $target ) {
+	if ( '9' !== $target ) {
 		BT_MCP_Audit::log( 'bt-mcp/schema', array( 'version' => $target ), 'error', 'upgrade incomplete: pending queue scope/type or undo after-state column missing' );
 	}
 	update_option( 'bt_mcp_db_version', $target );
@@ -143,10 +152,12 @@ register_deactivation_hook( __FILE__, array( 'BT_MCP_Lifecycle', 'deactivate' ) 
 function bt_mcp_boot() {
 	// Schema upgrade (v2: audit `target`; v3: undo + pending tables; v5:
 	// undo restore_hint LONGTEXT; v6: pending queue keeps credential scope;
-	// v7: pending queue row type for held emails); dbDelta is idempotent.
-	if ( '8' !== (string) get_option( 'bt_mcp_db_version', '1' ) ) {
+	// v7: pending queue row type for held emails; v9: queue password column
+	// and the allowed-account list); dbDelta is idempotent.
+	if ( '9' !== (string) get_option( 'bt_mcp_db_version', '1' ) ) {
 		bt_mcp_upgrade_schema();
 	}
+	BT_MCP_Accounts::init();
 	BT_MCP_Server::init();
 	if ( is_admin() ) {
 		BT_MCP_Admin::init();
