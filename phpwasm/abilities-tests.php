@@ -1599,6 +1599,16 @@ function test_ability_policy() {
 		array( 'pa/saveUsersEmails', 'Save account notices', '', 'additive', 'users' ),
 		array( 'pa/remove-member', 'Remove member', '', 'additive', 'user_delete' ),
 		array( 'pa/modify', 'Reset APIPassword', '', 'unknown', 'users' ),
+		array( 'pa/robots-add', 'Add Robots.txt Rule', 'Adds a new custom robots.txt rule for a given user agent.', 'additive', 'content' ),
+		array( 'pa/remove-field', 'Remove Field', 'Removes a field from a form. Ask the user for confirmation before deletion.', 'destructive', 'content' ),
+		array( 'pa/export-csv', 'Export Submissions', 'Always use CSV format for end users.', 'additive', 'content' ),
+		array( 'pa/author-meta', 'Update Author Schema', 'Update author schema settings of a user. Only users who can edit other users can change pronouns.', 'additive', 'settings' ),
+		array( 'pa/action-onboard', 'Onboard', 'Creates a new WordPress user on the site.', 'additive', 'users' ),
+		array( 'pa/action-reset', 'Recovery', "Resets a user's password immediately.", 'additive', 'users' ),
+		array( 'pa/action-promote', 'Upgrade', 'Promotes a subscriber to administrator.', 'additive', 'users' ),
+		array( 'pa/action-role', 'Permissions', 'Assigns a role to a member.', 'additive', 'users' ),
+		array( 'pa/action-purge', 'Cleanup', 'Deletes a WordPress user account permanently.', 'destructive', 'user_delete' ),
+		array( 'pa/action-kick', 'Offboard', 'Removes an existing member from the site.', 'destructive', 'user_delete' ),
 	);
 	foreach ( $kw as $case ) {
 		eq( bt_mcp_ability_action_category( $case[0], $case[1], $case[2], $case[3], null ), $case[4], 'keyword category ' . $case[0] );

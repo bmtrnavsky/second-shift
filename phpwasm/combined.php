@@ -13678,7 +13678,22 @@ class BT_MCP_Change_Guard {
 			$return['reason'] = 'the WPCode status ability is not available';
 			return $return;
 		}
-		$result = $ability->execute( array( 'id' => $id, 'active' => (bool) $on ) );
+		$prev_user = function_exists( 'get_current_user_id' ) ? (int) get_current_user_id() : 0;
+		$switched  = false;
+		if ( 0 === $prev_user && function_exists( 'wp_set_current_user' ) && class_exists( 'BT_MCP_Capabilities' ) ) {
+			$admin_id = (int) BT_MCP_Capabilities::admin_user_id();
+			if ( $admin_id > 0 ) {
+				wp_set_current_user( $admin_id );
+				$switched = true;
+			}
+		}
+		try {
+			$result = $ability->execute( array( 'id' => $id, 'active' => (bool) $on ) );
+		} finally {
+			if ( $switched ) {
+				wp_set_current_user( $prev_user );
+			}
+		}
 		if ( is_wp_error( $result ) ) {
 			$return['reason'] = $result->get_error_message();
 			return $return;
@@ -14161,9 +14176,9 @@ class BT_MCP_Yolo_Night {
 				bt_mcp_snapshot_drive( $provider );
 			}
 			// A stale provider job past the hour counts as a failed attempt;
-			// a fresh owner backup only waits. One busy minute starts the clock.
+			// a fresh owner backup only waits, including before a retry.
 			$stale_other = $state['busy_since'] > 0 && $state['busy_since'] < time() - self::BACKUP_STALE;
-			if ( $state['attempts'] >= 1 || $stale_other ) {
+			if ( $stale_other ) {
 				if ( self::record_failure( $state ) ) {
 					return self::no_backup_error( 'The nightly backup could not be started twice, so risky changes wait in YOLO. Check UpdraftPlus and confirm a backup on the Second Shift settings screen.' );
 				}

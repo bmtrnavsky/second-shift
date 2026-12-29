@@ -331,7 +331,16 @@ function test_group_run_control() {
 	$out = ob_get_clean();
 	c5_ok( false !== strpos( $out, 'bt_mcp_ability_policy_all[' ), 'Other plugins renders a group-wide control' );
 	c5_ok( false !== strpos( $out, 'value="run"' ), 'the group-wide control keeps Run' );
+	c5_ok( false !== strpos( $out, '>Run</button>' ) && false !== strpos( $out, '>Ask</button>' ) && false !== strpos( $out, '>Block</button>' ), 'group buttons are labeled Run, Ask, Block' );
 	c5_ok( false !== strpos( $out, 'bt_mcp_ability_policy_all_confirm[' ), 'the group-wide Run keeps its money/email confirm box' );
+	c5_ok( false !== strpos( $out, 'is-on">' ), 'default rows mark their active Run/Ask/Block choice' );
+	$_GET = array( 'page' => 'bt-mcp', 'tab' => 'advanced' );
+	BT_MCP_Audit::log( 'bt-mcp/admin-pin', array( 'user_id' => 1 ), 'ok', 'connecting 2->2 admin 1->1 uuid a1b2c3d4->e5f60708' );
+	ob_start();
+	BT_MCP_Admin_Screen::render();
+	$adv = ob_get_clean();
+	c5_ok( false !== strpos( $adv, 'data-submit-name="bt_mcp_save_admin"' ), 'Advanced admin-account form wires savebar submit name' );
+	c5_ok( false === strpos( $adv, 'a1b2c3d4' ) && false === strpos( $adv, 'e5f60708' ) && false !== strpos( $adv, 'uuid [masked]' ), 'Advanced audit table masks old admin-pin password UUIDs' );
 	$_GET = array();
 
 	$GLOBALS['user_id'] = 2;

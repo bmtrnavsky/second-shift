@@ -141,7 +141,8 @@ class BT_MCP_Admin {
 					continue;
 				}
 				foreach ( bt_mcp_ability_policy_catalog() as $name => $row ) {
-					if ( $row['namespace'] === $group ) {
+					$row_group = isset( $row['plugin_slug'] ) && '' !== (string) $row['plugin_slug'] ? (string) $row['plugin_slug'] : (string) $row['namespace'];
+					if ( $row_group === $group || $row['namespace'] === $group ) {
 						$choices[ $name ] = $choice;
 						$forced[ $name ]  = true;
 						if ( ! empty( $raw_all_ok[ $group ] ) ) {

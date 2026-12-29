@@ -130,8 +130,41 @@ function bt_mcp_ability_has_words( $tokens, $words ) {
 }
 
 /**
+ * Whether a description contains a phrase that really changes or deletes
+ * WordPress users, roles, capabilities, passwords or logins.
+ *
+ * Plain mentions of "user" (such as "ask the user" or "user-agent") do not
+ * match; the description must pair a delete or change verb with a user noun.
+ *
+ * @param string $description Ability description.
+ * @return string 'user_delete', 'users', or ''.
+ */
+function bt_mcp_ability_desc_user_category( $description ) {
+	$text = strtolower( preg_replace( '/[\'’]s\b/u', '', (string) $description ) );
+	$mod  = '(?:\s+(?:a|an|the|new|existing|selected|specified|target|wordpress|wp|site|another|any|admin|administrator|user|users|member|members|account|accounts|their|his|her)){0,3}';
+	$del  = '\b(?:delete|deletes|deleting|remove|removes|removing|erase|erases|erasing|drop|drops|dropping|destroy|destroys|destroying|purge|purges|purging)\b';
+	$chg  = '\b(?:create|creates|creating|add|adds|adding|register|registers|registering|invite|invites|inviting|update|updates|updating|edit|edits|editing|modify|modifies|modifying|change|changes|changing|set|sets|setting|reset|resets|resetting|assign|assigns|assigning|grant|grants|granting|revoke|revokes|revoking|promote|promotes|promoting|demote|demotes|demoting|elevate|elevates|elevating|impersonate|impersonates|impersonating|suspend|suspends|lock|locks|unlock|unlocks)\b';
+	$unoun = '\b(?:user|users|member|members|account|accounts|administrator|administrators|admin|admins)\b';
+	$anoun = '\b(?:user|users|role|roles|capability|capabilities|password|passwords|login|logins|member|members|account|accounts|administrator|administrators|admin|admins|permission|permissions)\b';
+	if ( preg_match( '/' . $del . $mod . '\s+' . $unoun . '/', $text ) ) {
+		return 'user_delete';
+	}
+	if ( preg_match( '/' . $chg . $mod . '\s+' . $anoun . '/', $text ) ) {
+		return 'users';
+	}
+	if ( preg_match( '/\b(?:promote|demote|elevate)\w*\b.{0,30}\b(?:admin|administrator|role|user)\b/', $text ) ) {
+		return 'users';
+	}
+	return '';
+}
+
+/**
  * Category from keywords in the name, label and description. Only ever
  * makes an unlisted ability stricter than content.
+ *
+ * User words are checked against name and label; the description is used
+ * only for phrases that really change or delete users, so prose like
+ * "ask the user" or "user-agent" does not misclassify unrelated actions.
  *
  * @param string $name        Ability name.
  * @param string $label       Label.
@@ -139,24 +172,30 @@ function bt_mcp_ability_has_words( $tokens, $words ) {
  * @return string
  */
 function bt_mcp_ability_keyword_category( $name, $label, $description ) {
-	$tokens = array_values( array_unique( array_merge(
+	$head = array_values( array_unique( array_merge(
 		bt_mcp_ability_words( $name ),
-		bt_mcp_ability_words( $label ),
+		bt_mcp_ability_words( $label )
+	) ) );
+	$tokens = array_values( array_unique( array_merge(
+		$head,
 		bt_mcp_ability_words( $description )
 	) ) );
-	$user_words  = array( 'user', 'role', 'capability', 'password', 'login', 'member', 'account' );
+	$user_words   = array( 'user', 'role', 'capability', 'password', 'login', 'member', 'account' );
 	$delete_words = array( 'delete', 'remove', 'erase', 'drop', 'destroy' );
 	// A snippet-management ability is code whatever its description mentions,
 	// so the snippet scan runs on the code it saves or switches on.
-	$head = array_merge( bt_mcp_ability_words( $name ), bt_mcp_ability_words( $label ) );
 	if ( bt_mcp_ability_has_words( $head, array( 'snippet' ) ) && ! bt_mcp_ability_has_words( $tokens, array( 'refund', 'payment', 'payout', 'charge', 'invoice', 'subscription', 'gateway' ) ) ) {
 		return 'code';
 	}
-	if ( bt_mcp_ability_has_words( $tokens, $delete_words ) && bt_mcp_ability_has_words( $tokens, $user_words ) ) {
-		return 'user_delete';
-	}
-	if ( bt_mcp_ability_has_words( $tokens, $user_words ) ) {
+	$desc_user = bt_mcp_ability_desc_user_category( $description );
+	if ( bt_mcp_ability_has_words( $head, $user_words ) ) {
+		if ( bt_mcp_ability_has_words( $head, $delete_words ) || 'user_delete' === $desc_user ) {
+			return 'user_delete';
+		}
 		return 'users';
+	}
+	if ( '' !== $desc_user ) {
+		return $desc_user;
 	}
 	if ( bt_mcp_ability_has_words( $tokens, array( 'refund', 'payment', 'payout', 'charge', 'invoice', 'subscription', 'gateway' ) ) ) {
 		return 'money';
@@ -606,7 +645,40 @@ function bt_mcp_abilities_blocked_verdict( $args ) {
 }
 
 /**
- * Every visible ability with its category, policy choice and live default,
+ * Installed plugin folder slug => human-readable plugin Name header.
+ *
+ * @return array<string,string>
+ */
+function bt_mcp_ability_plugin_names() {
+	if ( ! function_exists( 'get_plugins' ) && defined( 'ABSPATH' ) && file_exists( ABSPATH . 'wp-admin/includes/plugin.php' ) ) {
+		require_once ABSPATH . 'wp-admin/includes/plugin.php';
+	}
+	$all = function_exists( 'get_plugins' ) ? (array) get_plugins() : array();
+	$map = array();
+	foreach ( $all as $file => $data ) {
+		$slug = (string) strtok( (string) $file, '/' );
+		if ( '' !== $slug && ! empty( $data['Name'] ) ) {
+			$map[ $slug ] = (string) $data['Name'];
+		}
+	}
+	return $map;
+}
+
+/**
+ * Fallback display name when an ability has no installed plugin header.
+ *
+ * @param string $slug Slug or namespace.
+ * @return string
+ */
+function bt_mcp_ability_fallback_name( $slug ) {
+	if ( 'core' === $slug ) {
+		return __( 'WordPress', 'bt-mcp' );
+	}
+	return ucwords( str_replace( array( '-', '_' ), ' ', (string) $slug ) );
+}
+
+/**
+ * All visible abilities with their category, default and owner choice,
  * for the settings screen.
  *
  * @return array name => row.
@@ -621,20 +693,30 @@ function bt_mcp_ability_policy_catalog( $stored = null ) {
 	if ( ! function_exists( 'wp_get_abilities' ) ) {
 		return array();
 	}
-	$mode   = BT_MCP_Capabilities::mode();
-	$stored = is_array( $stored ) ? $stored : bt_mcp_ability_policy_stored();
-	$out    = array();
+	$mode      = BT_MCP_Capabilities::mode();
+	$stored    = is_array( $stored ) ? $stored : bt_mcp_ability_policy_stored();
+	$names_map = bt_mcp_ability_plugin_names();
+	$ns_slugs  = array();
+	$out       = array();
 	foreach ( wp_get_abilities() as $ability ) {
 		if ( ! $ability instanceof WP_Ability || '' !== bt_mcp_abilities_exclusion( $ability ) ) {
 			continue;
 		}
 		$name  = (string) $ability->get_name();
+		$ns    = (string) strtok( $name, '/' );
+		$owner = class_exists( 'BT_MCP_Ability_Owner' ) ? BT_MCP_Ability_Owner::owner( $name ) : null;
+		$slug  = is_array( $owner ) && ! empty( $owner['slug'] ) ? (string) $owner['slug'] : '';
+		if ( '' !== $slug && '' !== $ns && ! isset( $ns_slugs[ $ns ] ) ) {
+			$ns_slugs[ $ns ] = $slug;
+		}
 		$class = bt_mcp_abilities_classified( $ability );
 		$cat   = bt_mcp_ability_policy_category( $ability, array() );
 		$pol   = bt_mcp_ability_policy_choice( $ability, $stored );
 		$out[ $name ] = array(
 			'name'           => $name,
-			'namespace'      => (string) strtok( $name, '/' ),
+			'namespace'      => $ns,
+			'plugin_slug'    => $slug,
+			'plugin_name'    => '',
 			'label'          => (string) $ability->get_label(),
 			'description'    => (string) $ability->get_description(),
 			'risk'           => $class['risk'],
@@ -645,6 +727,11 @@ function bt_mcp_ability_policy_catalog( $stored = null ) {
 			'default_action' => bt_mcp_ability_default_action( $cat, $class['risk'], $mode ),
 			'fingerprint'    => bt_mcp_ability_fingerprint( $ability ),
 		);
+	}
+	foreach ( $out as $name => $row ) {
+		$slug = '' !== $row['plugin_slug'] ? $row['plugin_slug'] : ( isset( $ns_slugs[ $row['namespace'] ] ) ? $ns_slugs[ $row['namespace'] ] : $row['namespace'] );
+		$out[ $name ]['plugin_slug'] = $slug;
+		$out[ $name ]['plugin_name'] = isset( $names_map[ $slug ] ) ? $names_map[ $slug ] : bt_mcp_ability_fallback_name( $slug );
 	}
 	ksort( $out );
 	return $out;

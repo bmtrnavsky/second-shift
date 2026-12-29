@@ -835,15 +835,17 @@ class BT_MCP_Admin_Screen {
 	 */
 	private static function ap_decide_form( $row, $value, $label, $class = '' ) {
 		?>
-		<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" style="display:inline">
+		<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
 			<?php wp_nonce_field( BT_MCP_Admin_Approvals::ACTION ); ?>
 			<input type="hidden" name="action" value="<?php echo esc_attr( BT_MCP_Admin_Approvals::ACTION ); ?>" />
 			<input type="hidden" name="approval_id" value="<?php echo esc_attr( (string) $row['approval_id'] ); ?>" />
 			<?php if ( 'stale' === (string) $row['status'] ) : ?>
 				<label style="display:block;margin:0 0 10px"><input type="checkbox" name="confirm_stale" value="1" /> <?php esc_html_e( 'The item changed since it was held. Run it anyway.', 'bt-mcp' ); ?></label>
 			<?php endif; ?>
-			<button class="button <?php echo esc_attr( $class ); ?>" name="decision" value="<?php echo esc_attr( $value ); ?>"><?php echo esc_html( $label ); ?></button>
-			<button class="button" name="decision" value="reject"><?php esc_html_e( 'Decline', 'bt-mcp' ); ?></button>
+			<div class="ss-approve-actions">
+				<button class="button <?php echo esc_attr( $class ); ?>" name="decision" value="<?php echo esc_attr( $value ); ?>"><?php echo esc_html( $label ); ?></button>
+				<button class="button" name="decision" value="reject"><?php esc_html_e( 'Decline', 'bt-mcp' ); ?></button>
+			</div>
 		</form>
 		<?php
 	}
@@ -859,7 +861,7 @@ class BT_MCP_Admin_Screen {
 			<?php wp_nonce_field( BT_MCP_Admin_Approvals::ACTION ); ?>
 			<input type="hidden" name="action" value="<?php echo esc_attr( BT_MCP_Admin_Approvals::ACTION ); ?>" />
 			<input type="hidden" name="approval_id" value="<?php echo esc_attr( (string) $row['approval_id'] ); ?>" />
-			<button class="button button-link ss-link" name="decision" value="token"><?php esc_html_e( 'Use a one-time code instead', 'bt-mcp' ); ?></button>
+			<button class="button-link ss-link ss-code-link" name="decision" value="token"><?php esc_html_e( 'Use a one-time code instead', 'bt-mcp' ); ?></button>
 		</form>
 		<?php
 	}
@@ -902,12 +904,14 @@ class BT_MCP_Admin_Screen {
 			</dl>
 			<div class="ss-detail-box"><?php echo esc_html( $body ); ?></div>
 			<?php if ( ! is_wp_error( $can ) ) : ?>
-				<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" style="display:inline">
+				<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
 					<?php wp_nonce_field( BT_MCP_Admin_Approvals::ACTION ); ?>
 					<input type="hidden" name="action" value="<?php echo esc_attr( BT_MCP_Admin_Approvals::ACTION ); ?>" />
 					<input type="hidden" name="approval_id" value="<?php echo esc_attr( (string) $row['approval_id'] ); ?>" />
-					<button class="button button-primary" name="decision" value="send_email"><?php esc_html_e( 'Send email', 'bt-mcp' ); ?></button>
-					<button class="button" name="decision" value="reject"><?php esc_html_e( 'Decline', 'bt-mcp' ); ?></button>
+					<div class="ss-approve-actions">
+						<button class="button button-primary" name="decision" value="send_email"><?php esc_html_e( 'Send email', 'bt-mcp' ); ?></button>
+						<button class="button" name="decision" value="reject"><?php esc_html_e( 'Decline', 'bt-mcp' ); ?></button>
+					</div>
 				</form>
 				<p style="margin:12px 0 0"><?php self::ap_token_button( $row ); ?></p>
 			<?php endif; ?>
@@ -984,10 +988,21 @@ class BT_MCP_Admin_Screen {
 			$state  = bt_mcp_ability_policy_state( $rows, $stored );
 			$groups = array();
 			foreach ( $rows as $row ) {
-				$groups[ $row['namespace'] ][] = $row;
+				$key   = ! empty( $row['plugin_slug'] ) ? (string) $row['plugin_slug'] : (string) $row['namespace'];
+				$label = ! empty( $row['plugin_name'] ) ? (string) $row['plugin_name'] : $key;
+				if ( ! isset( $groups[ $key ] ) ) {
+					$groups[ $key ] = array( 'label' => $label, 'rows' => array() );
+				}
+				$groups[ $key ]['rows'][] = $row;
 			}
-			foreach ( $groups as $plugin => $list ) {
-				self::pl_group( (string) $plugin, $list, $state );
+			uasort(
+				$groups,
+				static function ( $a, $b ) {
+					return strcasecmp( $a['label'], $b['label'] );
+				}
+			);
+			foreach ( $groups as $slug => $group ) {
+				self::pl_group( (string) $slug, (string) $group['label'], $group['rows'], $state );
 			}
 			?>
 		</div>
@@ -997,23 +1012,24 @@ class BT_MCP_Admin_Screen {
 	/**
 	 * One plugin group form.
 	 *
-	 * @param string $name  Plugin namespace.
+	 * @param string $slug  Plugin slug or namespace key.
+	 * @param string $label Real plugin display name.
 	 * @param array  $list  Rows.
 	 * @param string $state Policy state.
 	 */
-	private static function pl_group( $name, $list, $state ) {
+	private static function pl_group( $slug, $label, $list, $state ) {
 		?>
 		<form method="post" class="ss-group ss-track" data-submit-name="bt_mcp_save_ability_policy">
 			<?php wp_nonce_field( 'bt_mcp_save_ability_policy' ); ?>
 			<input type="hidden" name="bt_mcp_ability_policy_state" value="<?php echo esc_attr( $state ); ?>" />
 			<div class="ss-group-head">
-				<h3><?php echo esc_html( $name ); ?></h3>
+				<h3><?php echo esc_html( $label ); ?></h3>
 				<span class="ss-muted"><?php esc_html_e( 'Set all to', 'bt-mcp' ); ?></span>
-				<button type="submit" class="button" name="bt_mcp_ability_policy_all[<?php echo esc_attr( $name ); ?>]" value="run"><?php echo esc_html( sprintf( __( 'Run for every %s action', 'bt-mcp' ), $name ) ); ?></button>
-				<button type="submit" class="button" name="bt_mcp_ability_policy_all[<?php echo esc_attr( $name ); ?>]" value="ask"><?php echo esc_html( sprintf( __( 'Ask for every %s action', 'bt-mcp' ), $name ) ); ?></button>
-				<button type="submit" class="button" name="bt_mcp_ability_policy_all[<?php echo esc_attr( $name ); ?>]" value="block"><?php echo esc_html( sprintf( __( 'Block for every %s action', 'bt-mcp' ), $name ) ); ?></button>
+				<button type="submit" class="button" name="bt_mcp_ability_policy_all[<?php echo esc_attr( $slug ); ?>]" value="run" aria-label="<?php echo esc_attr( sprintf( __( 'Set all %s actions to Run', 'bt-mcp' ), $label ) ); ?>"><?php esc_html_e( 'Run', 'bt-mcp' ); ?></button>
+				<button type="submit" class="button" name="bt_mcp_ability_policy_all[<?php echo esc_attr( $slug ); ?>]" value="ask" aria-label="<?php echo esc_attr( sprintf( __( 'Set all %s actions to Ask', 'bt-mcp' ), $label ) ); ?>"><?php esc_html_e( 'Ask', 'bt-mcp' ); ?></button>
+				<button type="submit" class="button" name="bt_mcp_ability_policy_all[<?php echo esc_attr( $slug ); ?>]" value="block" aria-label="<?php echo esc_attr( sprintf( __( 'Set all %s actions to Block', 'bt-mcp' ), $label ) ); ?>"><?php esc_html_e( 'Block', 'bt-mcp' ); ?></button>
 			</div>
-			<label class="ss-inline"><input type="checkbox" name="bt_mcp_ability_policy_all_confirm[<?php echo esc_attr( $name ); ?>]" value="1" /> <?php esc_html_e( 'Confirm Run for money or email actions in this group', 'bt-mcp' ); ?></label>
+			<label class="ss-inline ss-group-confirm"><input type="checkbox" name="bt_mcp_ability_policy_all_confirm[<?php echo esc_attr( $slug ); ?>]" value="1" /> <?php esc_html_e( 'Confirm Run for money or email actions in this group', 'bt-mcp' ); ?></label>
 			<?php foreach ( $list as $row ) : ?>
 				<?php self::pl_row( $row ); ?>
 			<?php endforeach; ?>
@@ -1028,9 +1044,10 @@ class BT_MCP_Admin_Screen {
 	 * @param array $row Catalog row.
 	 */
 	private static function pl_row( $row ) {
-		$name    = (string) $row['name'];
-		$risky   = in_array( $row['category'], array( 'money', 'email' ), true );
-		$confirm = $risky && 'run' === (string) $row['stored_choice'] && empty( $row['changed'] );
+		$name      = (string) $row['name'];
+		$risky     = in_array( $row['category'], array( 'money', 'email' ), true );
+		$confirm   = $risky && 'run' === (string) $row['stored_choice'] && empty( $row['changed'] );
+		$effective = '' !== (string) $row['choice'] ? (string) $row['choice'] : ( 'run' === (string) $row['default_action'] ? 'run' : 'ask' );
 		?>
 		<div class="ss-policy-row">
 			<div class="ss-policy-line">
@@ -1043,7 +1060,7 @@ class BT_MCP_Admin_Screen {
 				</div>
 				<div class="ss-seg-group" role="radiogroup" aria-label="<?php echo esc_attr( (string) $row['label'] ); ?>">
 					<?php foreach ( array( 'run', 'ask', 'block' ) as $value ) : ?>
-						<?php $on = $value === (string) $row['choice']; ?>
+						<?php $on = $value === $effective; ?>
 						<label class="is-<?php echo esc_attr( $value ); ?><?php echo $on ? ' is-on' : ''; ?>">
 							<input type="radio" name="bt_mcp_ability_policy[<?php echo esc_attr( $name ); ?>]" value="<?php echo esc_attr( $value ); ?>" <?php checked( $on ); ?> />
 							<?php echo esc_html( ucfirst( $value ) ); ?>
@@ -1051,12 +1068,12 @@ class BT_MCP_Admin_Screen {
 					<?php endforeach; ?>
 				</div>
 			</div>
-			<input type="hidden" name="bt_mcp_ability_policy_shown[<?php echo esc_attr( $name ); ?>]" value="<?php echo esc_attr( (string) $row['choice'] ); ?>" />
+			<input type="hidden" name="bt_mcp_ability_policy_shown[<?php echo esc_attr( $name ); ?>]" value="<?php echo esc_attr( $effective ); ?>" />
 			<?php if ( ! empty( $row['changed'] ) ) : ?>
 				<input type="hidden" name="bt_mcp_ability_policy_was_changed[<?php echo esc_attr( $name ); ?>]" value="1" />
 			<?php endif; ?>
 			<?php if ( $risky ) : ?>
-				<div class="ss-warn">
+				<div class="ss-warn" data-risky="1">
 					<span><?php echo esc_html( 'money' === $row['category'] ? __( 'This moves real money. Let your agent do it without asking?', 'bt-mcp' ) : __( 'Customers will get these emails. Let your agent send them without asking?', 'bt-mcp' ) ); ?></span>
 					<label class="ss-confirm">
 						<input type="checkbox" name="bt_mcp_ability_policy_confirm[<?php echo esc_attr( $name ); ?>]" value="1" <?php checked( $confirm ); ?> />
@@ -1142,7 +1159,11 @@ class BT_MCP_Admin_Screen {
 					<?php foreach ( $rows as $row ) : ?>
 						<li>
 							<span class="ss-log-time"><?php echo esc_html( $row['time'] ); ?></span>
-							<div class="ss-log-what"><strong><?php echo esc_html( $row['what'] ); ?></strong><span class="ss-muted"><?php echo esc_html( sprintf( __( 'by %1$s · %2$s', 'bt-mcp' ), isset( $row['account'] ) ? (string) $row['account'] : '', (string) $row['more'] ) ); ?></span></div>
+							<div class="ss-log-what"><strong><?php echo esc_html( $row['what'] ); ?></strong><span class="ss-muted"><?php
+								$acct = isset( $row['account'] ) ? (string) $row['account'] : '';
+								$more = isset( $row['more'] ) ? trim( (string) $row['more'] ) : '';
+								echo esc_html( '' !== $more ? sprintf( __( 'by %1$s · %2$s', 'bt-mcp' ), $acct, $more ) : sprintf( __( 'by %s', 'bt-mcp' ), $acct ) );
+							?></span></div>
 							<span class="ss-log-state is-<?php echo esc_attr( $row['state_key'] ); ?>"><?php echo esc_html( $row['state'] ); ?></span>
 							<div class="ss-log-undo">
 								<?php if ( $row['undo_id'] > 0 ) : ?>
@@ -1285,7 +1306,7 @@ class BT_MCP_Admin_Screen {
 		$admin  = (int) get_option( 'bt_mcp_admin_user', 0 );
 		$a_user = $admin ? get_userdata( $admin ) : false;
 		?>
-		<form method="post" class="ss-track" style="margin-top:16px;border-top:1px solid var(--line);padding-top:14px">
+		<form method="post" class="ss-track" data-submit-name="bt_mcp_save_admin" style="margin-top:16px;border-top:1px solid var(--line);padding-top:14px">
 			<?php wp_nonce_field( 'bt_mcp_save_admin' ); ?>
 			<label class="ss-form-row">
 				<span><?php esc_html_e( 'Account allowed to do risky things (user ID)', 'bt-mcp' ); ?></span>
@@ -1500,13 +1521,20 @@ class BT_MCP_Admin_Screen {
 					</tr></thead>
 					<tbody>
 					<?php foreach ( $rows as $row ) : ?>
+						<?php
+						$tool   = (string) $row['tool_name'];
+						$detail = (string) $row['detail'];
+						if ( 'bt-mcp/admin-pin' === $tool ) {
+							$detail = (string) preg_replace( '/\buuid\s+[0-9a-z]+(?:-[0-9a-z]+)*(?:\s*->\s*[0-9a-z]+(?:-[0-9a-z]+)*)?/i', 'uuid [masked]', $detail );
+						}
+						?>
 						<tr>
 							<td><?php echo esc_html( (string) $row['logged_at'] ); ?></td>
 							<td><?php echo esc_html( class_exists( 'BT_MCP_Accounts' ) ? BT_MCP_Accounts::user_label( (int) $row['user_id'] ) : (string) (int) $row['user_id'] ); ?></td>
-							<td><?php echo esc_html( (string) $row['tool_name'] ); ?></td>
+							<td><?php echo esc_html( $tool ); ?></td>
 							<td><?php echo esc_html( isset( $row['target'] ) ? (string) $row['target'] : '' ); ?></td>
 							<td><?php echo esc_html( (string) $row['result'] ); ?></td>
-							<td><?php echo esc_html( (string) $row['detail'] ); ?></td>
+							<td><?php echo esc_html( $detail ); ?></td>
 						</tr>
 					<?php endforeach; ?>
 					</tbody>

@@ -373,9 +373,14 @@ function test_yolo_busy_retry() {
 	update_option( 'bt_mcp_yolo_backup', $state );
 	code( run( 'wp_update_user', $args ), 'bt_mcp_backup_running', 'busy past an hour records one failure' );
 	eq( get_option( 'bt_mcp_yolo_backup' )['attempts'], 1, 'busy past an hour counted once' );
+	code( run( 'wp_update_user', $args ), 'bt_mcp_backup_running', 'fresh busy provider after first failure waits instead of eating attempt two' );
+	eq( get_option( 'bt_mcp_yolo_backup' )['attempts'], 1, 'second busy wait does not immediately consume attempt two' );
+	$state               = get_option( 'bt_mcp_yolo_backup' );
+	$state['busy_since'] = time() - 4000;
+	update_option( 'bt_mcp_yolo_backup', $state );
 	$r = run( 'wp_update_user', $args );
-	code( $r, 'bt_mcp_approval_pending', 'second busy failure parks the call' );
-	eq( edata( $r, 'rule' ), 'BK', 'second busy failure parks under BK' );
+	code( $r, 'bt_mcp_approval_pending', 'second busy hour parks the call' );
+	eq( edata( $r, 'rule' ), 'BK', 'second busy hour parks under BK' );
 	$GLOBALS['backup_running'] = false;
 }
 

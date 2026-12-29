@@ -1847,7 +1847,22 @@ class BT_MCP_Change_Guard {
 			$return['reason'] = 'the WPCode status ability is not available';
 			return $return;
 		}
-		$result = $ability->execute( array( 'id' => $id, 'active' => (bool) $on ) );
+		$prev_user = function_exists( 'get_current_user_id' ) ? (int) get_current_user_id() : 0;
+		$switched  = false;
+		if ( 0 === $prev_user && function_exists( 'wp_set_current_user' ) && class_exists( 'BT_MCP_Capabilities' ) ) {
+			$admin_id = (int) BT_MCP_Capabilities::admin_user_id();
+			if ( $admin_id > 0 ) {
+				wp_set_current_user( $admin_id );
+				$switched = true;
+			}
+		}
+		try {
+			$result = $ability->execute( array( 'id' => $id, 'active' => (bool) $on ) );
+		} finally {
+			if ( $switched ) {
+				wp_set_current_user( $prev_user );
+			}
+		}
 		if ( is_wp_error( $result ) ) {
 			$return['reason'] = $result->get_error_message();
 			return $return;

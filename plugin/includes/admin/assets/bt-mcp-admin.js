@@ -59,9 +59,24 @@
           var input = label.querySelector('input[type="radio"]');
           label.classList.toggle('is-on', !!(input && input.checked));
         });
+        syncRiskyWarn(group.closest('.ss-policy-row'));
       }
     });
   });
+
+  function syncRiskyWarn(row) {
+    if (!row) {
+      return;
+    }
+    var warn = row.querySelector('.ss-warn[data-risky="1"]');
+    if (!warn) {
+      return;
+    }
+    var runInput = row.querySelector('.ss-seg-group input[type="radio"][value="run"]');
+    warn.hidden = !(runInput && runInput.checked);
+  }
+
+  root.querySelectorAll('.ss-policy-row').forEach(syncRiskyWarn);
 
   if (btn) {
     btn.addEventListener('click', function () {

@@ -369,9 +369,9 @@ class BT_MCP_Yolo_Night {
 				bt_mcp_snapshot_drive( $provider );
 			}
 			// A stale provider job past the hour counts as a failed attempt;
-			// a fresh owner backup only waits. One busy minute starts the clock.
+			// a fresh owner backup only waits, including before a retry.
 			$stale_other = $state['busy_since'] > 0 && $state['busy_since'] < time() - self::BACKUP_STALE;
-			if ( $state['attempts'] >= 1 || $stale_other ) {
+			if ( $stale_other ) {
 				if ( self::record_failure( $state ) ) {
 					return self::no_backup_error( 'The nightly backup could not be started twice, so risky changes wait in YOLO. Check UpdraftPlus and confirm a backup on the Second Shift settings screen.' );
 				}
