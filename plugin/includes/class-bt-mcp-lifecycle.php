@@ -220,6 +220,14 @@ class BT_MCP_Lifecycle {
 			foreach ( array_unique( $names ) as $name ) {
 				delete_transient( $name );
 			}
+			if ( ! class_exists( 'BT_MCP_Server' ) && file_exists( __DIR__ . '/class-bt-mcp-server.php' ) ) {
+				require_once __DIR__ . '/class-bt-mcp-server.php';
+			}
+			if ( class_exists( 'BT_MCP_Server' ) ) {
+				foreach ( BT_MCP_Server::DENY_CODES as $code ) {
+					delete_transient( BT_MCP_Server::deny_rate_key( $code ) );
+				}
+			}
 		}
 		$options = $wpdb->options;
 		$like    = $wpdb->esc_like( '_transient_bt_mcp_' ) . '%';

@@ -35,6 +35,13 @@ class BT_MCP_Server {
 	const DENY_LOG_CAP    = 30;
 	const DENY_LOG_WINDOW = 600;
 	const DENY_AUDIT_TOOL = 'bt-mcp/transport';
+	const DENY_CODES      = array(
+		'bt_mcp_not_logged_in',
+		'bt_mcp_no_connecting_user',
+		'bt_mcp_wrong_user',
+		'bt_mcp_app_password_required',
+		'bt_mcp_wrong_credential',
+	);
 
 	/**
 	 * Denial codes already audited in this request (one row per code per
@@ -159,7 +166,7 @@ class BT_MCP_Server {
 			return false;
 		}
 		self::$denials_logged[ $code ] = true;
-		$key = 'bt_mcp_deny_rl_' . substr( md5( $code ), 0, 12 );
+		$key = self::deny_rate_key( $code );
 		$n   = (int) get_transient( $key );
 		if ( $n >= self::DENY_LOG_CAP ) {
 			return false;
@@ -171,6 +178,16 @@ class BT_MCP_Server {
 		}
 		BT_MCP_Audit::log( self::DENY_AUDIT_TOOL, $args, 'denied', $code );
 		return true;
+	}
+
+	/**
+	 * Transient key for one transport denial code's rate-limit counter.
+	 *
+	 * @param string $code Denial code.
+	 * @return string
+	 */
+	public static function deny_rate_key( $code ) {
+		return 'bt_mcp_deny_rl_' . substr( md5( (string) $code ), 0, 12 );
 	}
 
 	/**

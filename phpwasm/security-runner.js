@@ -24,6 +24,7 @@ const CORE_SOURCES = [
   'includes/class-bt-mcp-presets.php',
   'includes/class-bt-mcp-onboarding.php',
   'includes/class-bt-mcp-lifecycle.php',
+  'includes/class-bt-mcp-server.php',
   'includes/class-bt-mcp-trust.php',
   'includes/class-bt-mcp-undo.php',
   'includes/class-bt-mcp-queue.php',

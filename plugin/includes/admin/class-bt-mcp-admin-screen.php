@@ -486,6 +486,8 @@ class BT_MCP_Admin_Screen {
 					<li><?php esc_html_e( "Code snippets that look risky or can't be read", 'bt-mcp' ); ?></li>
 					<li><?php esc_html_e( 'Passwords, emails and role changes, admin accounts and the site admin email', 'bt-mcp' ); ?></li>
 					<li><?php esc_html_e( 'Site-wide SEO and cache settings, and an author\'s social profiles', 'bt-mcp' ); ?></li>
+					<li><?php esc_html_e( 'Restoring a backup snapshot', 'bt-mcp' ); ?></li>
+					<li><?php esc_html_e( "Running a scheduled job that isn't one WordPress runs itself", 'bt-mcp' ); ?></li>
 					<li><?php esc_html_e( 'Money, customer emails and user deletion, in every mode', 'bt-mcp' ); ?></li>
 					<li><?php esc_html_e( 'Actions from other plugins that change something important, and anything you set to Ask', 'bt-mcp' ); ?></li>
 				</ul>
@@ -628,7 +630,7 @@ class BT_MCP_Admin_Screen {
 	private static function ov_connection_card() {
 		$checks = BT_MCP_Admin::preflight();
 		$rows   = array(
-			array( 'adapter', __( 'The MCP Adapter is on and up to date', 'bt-mcp' ), __( 'Install and activate the MCP Adapter plugin.', 'bt-mcp' ) ),
+			array( 'adapter', __( 'The MCP Adapter is on', 'bt-mcp' ), __( 'Install and activate the MCP Adapter plugin.', 'bt-mcp' ) ),
 			array( 'own_server', __( 'The connection address is registered', 'bt-mcp' ), __( 'Activate the MCP Adapter and set permalinks to a pretty option.', 'bt-mcp' ) ),
 			array( 'auth_header', __( "Your web host isn't blocking the agent", 'bt-mcp' ), __( 'Ask your host to pass the Authorization header, or add the rewrite rule in the connect guide.', 'bt-mcp' ), __( "No sign-in request on this page, so this cannot be confirmed here. Connect once with an Application Password to check it.", 'bt-mcp' ) ),
 			array( 'connecting_user', __( 'A WordPress account can connect', 'bt-mcp' ), __( 'Choose the account that may connect under Advanced.', 'bt-mcp' ) ),

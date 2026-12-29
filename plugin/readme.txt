@@ -70,8 +70,8 @@ Deactivating unschedules the plugin's cron events and keeps every record.
 Deleting the plugin runs `uninstall.php`: it drops `wp_bt_mcp_audit`,
 `wp_bt_mcp_undo`, `wp_bt_mcp_pending` and `wp_bt_mcp_tokens`, deletes every
 `bt_mcp_*` option and its stored `bt_mcp_*` database transients, deletes its
-named and per-user transients through WordPress so persistent object caches are
-cleared too, and clears its cron events. Application Passwords are left alone
+named, per-user and transport rate-limit transients through WordPress so
+persistent object caches are cleared too, and clears its cron events. Application Passwords are left alone
 because they belong to the user account;
 revoke the one you created for Second Shift MCP under Users → Profile if you no longer
 need it.

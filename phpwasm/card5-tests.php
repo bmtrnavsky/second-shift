@@ -59,6 +59,10 @@ function c5_test_module_hook( $registry ) {
 	$registry::register( 'c5-shadow', array( 'wp_count_posts' => 'ghost.php' ), '/tmp/c5-modules/' );
 }
 
+function c5_early_shadow_hook() {
+	BT_MCP_Modules::register( 'c5-early', array( 'wp_list_snippets' => 'ghost.php' ), '/tmp/c5-early/' );
+}
+
 function test_module_action() {
 	BT_MCP_Modules::reset();
 	add_action( 'bt_mcp_register_modules', 'c5_test_module_hook' );
@@ -70,6 +74,13 @@ function test_module_action() {
 	BT_MCP_Modules::register( 'c5-claim', array( 'wp_c5_test_tool' => 'other.php' ) );
 	c5_eq( '/tmp/c5-modules/c5-test.php', BT_MCP_Modules::file( 'wp_c5_test_tool' ), 'first module to claim a tool keeps it' );
 	c5_eq( true, BT_MCP_Modules::register( 'c5-empty', array() ), 'a module with no tools still registers' );
+
+	BT_MCP_Modules::reset();
+	add_action( 'bt_mcp_register_modules', 'c5_early_shadow_hook', 9 );
+	BT_MCP_Modules::init();
+	c5_not_contains( BT_MCP_Modules::file( 'wp_list_snippets' ), 'c5-early', 'an early hook callback cannot displace a shipped module handler' );
+	c5_contains( BT_MCP_Modules::file( 'wp_list_snippets' ), 'includes/modules/class-bt-mcp-handlers-snippets.php', 'shipped snippets handler survives an early hook callback' );
+	remove_action( 'bt_mcp_register_modules', 'c5_early_shadow_hook', 9 );
 }
 
 function test_module_builtin() {
@@ -149,6 +160,9 @@ function test_honest_docs() {
 	c5_contains( $guide, 'bt_mcp_approval_required', 'connect guide names the Safe error code' );
 	c5_contains( $guide, 'bt-mcp-search-tools', 'connect guide names the client-facing tool names' );
 	c5_not_contains( $guide, 'your pinned user\'s login', 'connect guide does not promise a login the card never shows' );
+	c5_not_contains( $guide, 'on and up to date', 'connect guide does not claim an adapter version check' );
+	c5_contains( $guide, 'WordPress did not sign a user in', 'connect guide describes bt_mcp_not_logged_in accurately' );
+	c5_not_contains( $guide, 'No Authorization header reached PHP', 'connect guide no longer equates not_logged_in with only a missing header' );
 
 	c5_contains( $catalog, 'Only a short list of collections is reachable', 'wp_rest_write description names its short allowlist' );
 	c5_contains( $catalog, 'posts, pages, media, categories, tags, comments, taxonomies', 'wp_rest_write description lists the reachable collections' );
@@ -169,6 +183,10 @@ function test_settings_link_and_copy() {
 	c5_ok( false === stripos( $out, 'donat' ), 'donation link is left out (no address supplied)' );
 	c5_ok( false === stripos( $out, 'nothing parks' ), 'settings screen does not say YOLO parks nothing' );
 	c5_contains( $out, 'runs nearly everything, and the stop list still waits', 'settings screen says the YOLO stop list still waits' );
+	c5_contains( $out, 'Restoring a backup snapshot', 'Smart card lists snapshot restore' );
+	c5_contains( $out, 'Running a scheduled job that isn', 'Smart card lists non-core scheduled jobs' );
+	c5_contains( $out, 'The MCP Adapter is on<', 'Connection check row does not claim a version check' );
+	c5_not_contains( $out, 'on and up to date', 'settings screen does not claim an adapter version check' );
 
 	$_GET = array( 'page' => 'bt-mcp', 'tab' => 'approvals' );
 	ob_start();

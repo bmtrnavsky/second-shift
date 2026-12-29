@@ -62,9 +62,9 @@ Settings > **Second Shift MCP** > **Advanced**:
   the part after the last `|` in the row's identifier.
 
 Save. The **Connection check** on Overview should show that the MCP Adapter is
-on and up to date, that the connection address is registered, that a WordPress
-account can connect, and that WordPress has the Abilities API. It cannot confirm
-that your host passes the Authorization header until you connect once.
+active, that the connection address is registered, that a WordPress account can
+connect, and that WordPress has the Abilities API. It cannot confirm that your
+host passes the Authorization header until you connect once.
 
 ## 5. Client configurations
 
@@ -157,7 +157,7 @@ means the credential authenticated but the pin refused it — read the code:
 
 | Error code | Meaning | Fix |
 |---|---|---|
-| `bt_mcp_not_logged_in` | No Authorization header reached PHP | Host strips the header; see HOST-BATTERY.md check H4 |
+| `bt_mcp_not_logged_in` | WordPress did not sign a user in: the Authorization header did not reach PHP, or the username/password was rejected | Check the header and password first; if both are right your host strips the header; see HOST-BATTERY.md check H4 |
 | `bt_mcp_app_password_required` | Cookie/OAuth session, not an Application Password | Use Basic auth with an Application Password |
 | `bt_mcp_no_connecting_user` | No pin set | Settings > Second Shift MCP |
 | `bt_mcp_wrong_user` | Password belongs to another user | Use the pinned user's password |

@@ -37,7 +37,8 @@ class BT_MCP_Modules {
 			return;
 		}
 		self::$booted = true;
-		add_action( 'bt_mcp_register_modules', array( __CLASS__, 'register_builtin' ) );
+		// Shipped modules claim their files before any add-on callback runs.
+		add_action( 'bt_mcp_register_modules', array( __CLASS__, 'register_builtin' ), -1000000 );
 		do_action( 'bt_mcp_register_modules', __CLASS__ );
 		// Test harnesses without live hooks skip the action; core modules must still load.
 		if ( ! isset( self::$registered['blocksy-spectra'] ) ) {

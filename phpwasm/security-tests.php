@@ -154,6 +154,9 @@ function test_lifecycle() {
 	$GLOBALS['options']['unrelated_plugin_option'] = 'keep-me';
 	$GLOBALS['transients']['bt_mcp_deny_rl_abc123'] = 3;
 	$GLOBALS['transients']['bt_mcp_screen_health'] = array( 'site' => 'ok' );
+	foreach ( BT_MCP_Server::DENY_CODES as $code ) {
+		$GLOBALS['transients'][ BT_MCP_Server::deny_rate_key( $code ) ] = 2;
+	}
 	$GLOBALS['cron']['bt_mcp_prune_audit_twice_daily'] = time();
 
 	BT_MCP_Lifecycle::uninstall();
@@ -167,6 +170,9 @@ function test_lifecycle() {
 	eq( 'keep-me', $GLOBALS['options']['unrelated_plugin_option'], 'uninstall: leaves other plugins alone' );
 	has( "DELETE FROM wp_options WHERE option_name LIKE", $queries, 'uninstall: deletes bt_mcp transients by prefix' );
 	ok( ! isset( $GLOBALS['transients']['bt_mcp_screen_health'] ), 'uninstall: deletes named transients through delete_transient (persistent caches)' );
+	foreach ( BT_MCP_Server::DENY_CODES as $code ) {
+		ok( ! isset( $GLOBALS['transients'][ BT_MCP_Server::deny_rate_key( $code ) ] ), 'uninstall: deletes transport rate-limit transient for ' . $code );
+	}
 	eq( 2 + count( BT_MCP_Lifecycle::OPTION_PREFIXES ), substr_count( $queries, 'option_name LIKE' ), 'uninstall: deletes both transient name shapes and every option family' );
 	has( 'transient', $queries, 'uninstall: transient keys' );
 	ok( false === strpos( $queries, "LIKE %s" ), 'uninstall: LIKE patterns are prepared, not left as placeholders' );
