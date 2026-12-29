@@ -42,9 +42,9 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-require_once __DIR__ . '/class-bt-mcp-block-tree.php';
-require_once __DIR__ . '/class-bt-mcp-handlers-posts.php';
-require_once __DIR__ . '/class-bt-mcp-precise-edit.php';
+require_once __DIR__ . '/../tools/class-bt-mcp-block-tree.php';
+require_once __DIR__ . '/../tools/class-bt-mcp-handlers-posts.php';
+require_once __DIR__ . '/../tools/class-bt-mcp-precise-edit.php';
 
 if ( ! defined( 'BT_MCP_SPECTRA_MAX_BLOCKS' ) ) {
 	define( 'BT_MCP_SPECTRA_MAX_BLOCKS', 10 );

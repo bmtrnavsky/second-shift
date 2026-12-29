@@ -19,8 +19,8 @@ const TESTS = path.join(__dirname, 'author-social-tests.php');
 const TOOL_SOURCES = [
   '../bt-mcp-args.php',
   '../bt-mcp-redact.php',
-  'class-bt-mcp-handlers-rankmath-globals.php',
-  'class-bt-mcp-handlers-author-social.php',
+  '../modules/class-bt-mcp-handlers-rankmath-globals.php',
+  '../modules/class-bt-mcp-handlers-author-social.php',
 ];
 
 const CORE_SOURCES = [
@@ -32,6 +32,7 @@ const CORE_SOURCES = [
   path.join(PLUGIN, 'includes', 'class-bt-mcp-change-guard.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-yolo-night.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-audit.php'),
+  path.join(PLUGIN, 'includes', 'class-bt-mcp-modules.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-risk-rules.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-undo.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-queue.php'),
@@ -98,7 +99,8 @@ const makePhp = async () => {
   const core = CORE_SOURCES.map((f) => stripLazyLoad(stripOpen(fs.readFileSync(f, 'utf8')))).join('\n');
 
   const footer =
-    "\n$groups = array('" + GROUPS.join("','") + "');\n" +
+    "\nBT_MCP_Modules::init();\n" +
+    "$groups = array('" + GROUPS.join("','") + "');\n" +
     "foreach ($groups as $t) {\n" +
     "  $p0 = $GLOBALS['passes']; $f0 = $GLOBALS['fails'];\n" +
     "  try { $t(); } catch (Throwable $e) { echo 'FAIL ' . $t . ' threw ' . $e->getMessage() . ' @' . $e->getFile() . ':' . $e->getLine() . \"\\n\"; $GLOBALS['fails']++; }\n" +

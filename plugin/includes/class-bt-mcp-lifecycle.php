@@ -197,12 +197,30 @@ class BT_MCP_Lifecycle {
 	/**
 	 * Delete every transient whose name starts with bt_mcp_.
 	 *
-	 * A LIKE delete is the only reliable way here: the rate-limit keys embed
-	 * a hash suffix and the issued-token keys embed a nonce, so enumerating
-	 * them by name would always miss the ones written by the last request.
+	 * A LIKE delete covers the options table rows. Named transients and the
+	 * per-user notice keys are also deleted through delete_transient(), because
+	 * a persistent object cache keeps them out of the options table.
 	 */
 	private static function delete_transients() {
 		global $wpdb;
+		if ( function_exists( 'delete_transient' ) ) {
+			$names = array( 'bt_mcp_screen_health', 'bt_mcp_snapshot_kicked', 'bt_mcp_orphan_sweep', 'bt_mcp_spectra_census' );
+			if ( function_exists( 'get_users' ) ) {
+				foreach ( (array) get_users( array( 'fields' => 'ID', 'number' => -1 ) ) as $user_id ) {
+					$user_id = (int) ( is_object( $user_id ) && isset( $user_id->ID ) ? $user_id->ID : $user_id );
+					if ( $user_id <= 0 ) {
+						continue;
+					}
+					$names[] = 'bt_mcp_activity_msg_' . $user_id;
+					$names[] = 'bt_mcp_activity_ok_' . $user_id;
+					$names[] = 'bt_mcp_decision_error_' . $user_id;
+					$names[] = 'bt_mcp_issued_token_' . $user_id;
+				}
+			}
+			foreach ( array_unique( $names ) as $name ) {
+				delete_transient( $name );
+			}
+		}
 		$options = $wpdb->options;
 		$like    = $wpdb->esc_like( '_transient_bt_mcp_' ) . '%';
 		$timeout = $wpdb->esc_like( '_transient_timeout_bt_mcp_' ) . '%';

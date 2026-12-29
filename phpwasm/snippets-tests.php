@@ -727,7 +727,7 @@ function test_no_execution() {
 	eq( $GLOBALS['cs_exec_total'], 0, 'no snippet code executed in the whole run (F1)' );
 	// Normalise CRLF: assertions below compare literal ";\n		" spans, and a
 	// Windows checkout is CRLF while the index is LF.
-	$src = str_replace( "\r\n", "\n", (string) file_get_contents( $GLOBALS['plugin_tools'] . '/class-bt-mcp-handlers-snippets.php' ) );
+	$src = str_replace( "\r\n", "\n", (string) file_get_contents( $GLOBALS['plugin_modules'] . '/class-bt-mcp-handlers-snippets.php' ) );
 	$code = '';
 	foreach ( token_get_all( $src ) as $tok ) {
 		if ( is_array( $tok ) && in_array( $tok[0], array( T_COMMENT, T_DOC_COMMENT ), true ) ) {

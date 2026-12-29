@@ -1517,8 +1517,8 @@ class BT_MCP_Risk {
 	 * @return array
 	 */
 	private static function rule_b6( $args, $mode = null ) {
-		if ( ! class_exists( 'BT_MCP_Snippets_Adapter' ) && defined( 'BT_MCP_DIR' ) && file_exists( BT_MCP_DIR . 'includes/tools/class-bt-mcp-handlers-snippets.php' ) ) {
-			require_once BT_MCP_DIR . 'includes/tools/class-bt-mcp-handlers-snippets.php';
+		if ( ! class_exists( 'BT_MCP_Snippets_Adapter' ) && defined( 'BT_MCP_DIR' ) && file_exists( BT_MCP_DIR . 'includes/modules/class-bt-mcp-handlers-snippets.php' ) ) {
+			require_once BT_MCP_DIR . 'includes/modules/class-bt-mcp-handlers-snippets.php';
 		}
 		if ( ! class_exists( 'BT_MCP_Snippets_Adapter' ) || '' !== BT_MCP_Snippets_Adapter::unavailable_reason() ) {
 			// The handler refuses with snippets_unavailable; nothing can run.

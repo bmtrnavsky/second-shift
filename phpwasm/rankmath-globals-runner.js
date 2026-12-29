@@ -19,7 +19,7 @@ const TESTS = path.join(__dirname, 'rankmath-globals-tests.php');
 const TOOL_SOURCES = [
   '../bt-mcp-args.php',
   '../bt-mcp-redact.php',
-  'class-bt-mcp-handlers-rankmath-globals.php',
+  '../modules/class-bt-mcp-handlers-rankmath-globals.php',
 ];
 
 const CORE_SOURCES = [

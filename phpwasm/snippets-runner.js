@@ -22,7 +22,7 @@ const TOOL_SOURCES = [
   '../bt-mcp-args.php', // shared unknown-arg validator, always loaded by bt-mcp.php
   '../bt-mcp-redact.php', // shared secret-key test, always loaded by bt-mcp.php
   'class-bt-mcp-handlers-system-base.php',
-  'class-bt-mcp-handlers-snippets.php',
+  '../modules/class-bt-mcp-handlers-snippets.php',
 ];
 
 const CORE_SOURCES = [
@@ -34,6 +34,7 @@ const CORE_SOURCES = [
   path.join(PLUGIN, 'includes', 'class-bt-mcp-change-guard.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-yolo-night.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-audit.php'),
+  path.join(PLUGIN, 'includes', 'class-bt-mcp-modules.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-risk-rules.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-ability-policy.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-mail-file-switches.php'),
@@ -110,9 +111,10 @@ const makePhp = async () => {
   // Real source files inside the wasm FS, for the source-shape assertions.
   php.mkdir('/src/includes/tools');
   php.mkdir('/src/includes/admin');
+  php.mkdir('/src/includes/modules');
   for (const f of files) {
     const rel = path.relative(PLUGIN, f).replace(/\\/g, '/');
-    if (rel.startsWith('includes/tools/') || rel.startsWith('includes/admin/') || rel === 'uninstall.php') {
+    if (rel.startsWith('includes/tools/') || rel.startsWith('includes/modules/') || rel.startsWith('includes/admin/') || rel === 'uninstall.php') {
       php.writeFile('/src/' + rel, fs.readFileSync(f, 'utf8'));
     }
   }
@@ -128,7 +130,8 @@ const makePhp = async () => {
   const core = CORE_SOURCES.map((f) => stripLazyLoad(stripOpen(fs.readFileSync(f, 'utf8')))).join('\n');
 
   const footer =
-    "\n$GLOBALS['plugin_root'] = '/src'; $GLOBALS['plugin_tools'] = '/src/includes/tools';\n" +
+    "\n$GLOBALS['plugin_root'] = '/src'; $GLOBALS['plugin_tools'] = '/src/includes/tools'; $GLOBALS['plugin_modules'] = '/src/includes/modules';\n" +
+    "BT_MCP_Modules::init();\n" +
     "$groups = array('" + GROUPS.join("','") + "');\n" +
     "foreach ($groups as $t) {\n" +
     "  $p0 = $GLOBALS['passes']; $f0 = $GLOBALS['fails'];\n" +

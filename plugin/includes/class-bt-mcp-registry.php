@@ -246,9 +246,7 @@ class BT_MCP_Registry {
 			'wp_update_post_meta' => 'class-bt-mcp-handlers-posts-meta.php',
 			'wp_delete_post_meta' => 'class-bt-mcp-handlers-posts-meta.php',
 			'wp_get_post_blocks'  => 'class-bt-mcp-handlers-posts-blocks.php',
-		'wp_get_spectra_census' => 'class-bt-mcp-handlers-blocksy-spectra.php',
 			'wp_update_post_blocks' => 'class-bt-mcp-handlers-posts-blocks.php',
-		'wp_update_spectra_attrs' => 'class-bt-mcp-handlers-blocksy-spectra.php',
 			// Media (10). Split per plan §3: the upload/SSRF path is its own file,
 			// which require_once's the library file for the shared helpers.
 			'wp_upload_media'     => 'class-bt-mcp-handlers-media-upload.php',
@@ -306,10 +304,6 @@ class BT_MCP_Registry {
 			'wp_list_revisions'   => 'class-bt-mcp-handlers-revisions.php',
 			'wp_restore_revision' => 'class-bt-mcp-handlers-revisions.php',
 			'wp_get_revision'     => 'class-bt-mcp-handlers-revisions.php',
-			'wp_get_rankmath_globals' => 'class-bt-mcp-handlers-rankmath-globals.php',
-			'wp_update_rankmath_globals' => 'class-bt-mcp-handlers-rankmath-globals.php',
-			'wp_get_author_social' => 'class-bt-mcp-handlers-author-social.php',
-			'wp_update_author_social' => 'class-bt-mcp-handlers-author-social.php',
 			'wp_delete_revision'  => 'class-bt-mcp-handlers-revisions.php',
 			'wp_history_apply'    => 'class-bt-mcp-handlers-revisions-history.php',
 			'wp_history_diff'     => 'class-bt-mcp-handlers-revisions-history.php',
@@ -340,9 +334,7 @@ class BT_MCP_Registry {
 			// sub-domain so a dispatch loads one handler file plus the shared one.
 			// Theme mods (3).
 			'wp_get_theme_mods'   => 'class-bt-mcp-handlers-appearance.php',
-		'wp_get_blocksy_status'   => 'class-bt-mcp-handlers-blocksy-spectra.php',
 			'wp_update_theme_mod' => 'class-bt-mcp-handlers-appearance.php',
-		'wp_toggle_blocksy_extension' => 'class-bt-mcp-handlers-blocksy-spectra.php',
 			'wp_delete_theme_mod' => 'class-bt-mcp-handlers-appearance.php',
 			// Additional CSS (2, 1 dangerous).
 			'wp_get_custom_css'   => 'class-bt-mcp-handlers-appearance-css.php',
@@ -359,8 +351,6 @@ class BT_MCP_Registry {
 			'wp_update_template'  => 'class-bt-mcp-handlers-appearance-templates.php',
 			'wp_get_global_styles' => 'class-bt-mcp-handlers-appearance-templates.php',
 			'wp_update_global_styles' => 'class-bt-mcp-handlers-appearance-templates.php',
-			'wp_get_litespeed_config' => 'class-bt-mcp-handlers-litespeed-config.php',
-			'wp_update_litespeed_config' => 'class-bt-mcp-handlers-litespeed-config.php',
 			// Menus (5).
 			'wp_create_menu'      => 'class-bt-mcp-handlers-appearance-menus.php',
 			'wp_get_menu'         => 'class-bt-mcp-handlers-appearance-menus.php',
@@ -425,12 +415,7 @@ class BT_MCP_Registry {
 			'wp_get_snapshot'     => 'class-bt-mcp-handlers-snapshots.php',
 			'wp_create_snapshot'  => 'class-bt-mcp-handlers-snapshots-write.php',
 			'wp_restore_snapshot' => 'class-bt-mcp-handlers-snapshots-write.php',
-			// Code Snippets (no abilities registered, no core fallback): one file.
-			'wp_list_snippets'      => 'class-bt-mcp-handlers-snippets.php',
-			'wp_get_snippet'        => 'class-bt-mcp-handlers-snippets.php',
-			'wp_save_snippet'       => 'class-bt-mcp-handlers-snippets.php',
-			'wp_activate_snippet'   => 'class-bt-mcp-handlers-snippets.php',
-			'wp_deactivate_snippet' => 'class-bt-mcp-handlers-snippets.php',
+			// Code Snippets tools live in the snippets module (registered through bt_mcp_register_modules).
 			// Smart mode read tools (own rows only).
 			'wp_get_approval'       => 'class-bt-mcp-handlers-smart.php',
 			'wp_get_undo'           => 'class-bt-mcp-handlers-smart.php',
@@ -439,6 +424,10 @@ class BT_MCP_Registry {
 			'wp_get_ability'        => 'class-bt-mcp-handlers-abilities.php',
 			'wp_run_ability'        => 'class-bt-mcp-handlers-abilities.php',
 		);
+		if ( class_exists( 'BT_MCP_Modules' ) ) {
+			// Core handlers win: a module can add tools, never replace one.
+			$map = array_merge( BT_MCP_Modules::handler_map(), $map );
+		}
 		return $map;
 	}
 

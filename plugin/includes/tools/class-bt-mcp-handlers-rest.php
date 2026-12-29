@@ -9,9 +9,10 @@
  * site address (url) or admin email (email) through the settings route.
  *
  * Rewritten, not copied: no BT-MCP route wrapper, no change-recorder and no
- * vendor config. /wp/v2 is the only namespace reached, the route string is
- * validated before dispatch, params are capped and key-checked, and a write
- * is read back through the same route to report what actually persisted.
+ * vendor config. Reads reach the /wp/v2 namespace; writes reach only the short
+ * allowlist in bt_mcp_rest_write_allowlist(). The route string is validated
+ * before dispatch, params are capped and key-checked, and a write is read back
+ * through the same route to report what actually persisted.
  * wp_rest_write stays dangerous: BT_MCP_Capabilities::check_call() pins it to
  * the designated admin user. DELETE is accepted but needs confirm=true.
  *

@@ -27,6 +27,7 @@ const CORE_SOURCES = [
   'includes/class-bt-mcp-change-guard.php',
   'includes/class-bt-mcp-yolo-night.php',
   'includes/class-bt-mcp-audit.php',
+  'includes/class-bt-mcp-modules.php',
   'includes/class-bt-mcp-risk-rules.php',
   'includes/class-bt-mcp-undo.php',
   'includes/class-bt-mcp-queue.php',
@@ -83,6 +84,7 @@ function buildPass(label, testsFile, groups, state, skip) {
     "if ( ! is_dir( '/fake' ) ) { @mkdir( '/fake', 0777, true ); }\n" +
     "file_put_contents( '/fake/code-snippets.php', $fake );\n" +
     stateLine +
+    "BT_MCP_Modules::init();\n" +
     "$groups = array('" + groups.join("','") + "');\n" +
     "foreach ( $groups as $t ) {\n" +
     "  $p0 = $GLOBALS['passes']; $f0 = $GLOBALS['fails'];\n" +
@@ -144,7 +146,7 @@ async function runPass(pass) {
   const passes = [
     ['approve', ['card1_approve_fresh'], [], {}],
     ['changed', ['card1_changed_refused'], [], {}],
-    ['missing-file', ['card1_missing_file_plain'], ['includes/tools/class-bt-mcp-handlers-snippets.php'], {}],
+    ['missing-file', ['card1_missing_file_plain'], ['includes/modules/class-bt-mcp-handlers-snippets.php'], {}],
     ['missing-plugin', ['card1_missing_plugin_plain'], [], {}],
     ['missing-helper', ['card1_missing_helper_plain'], ['includes/tools/class-bt-mcp-handlers-system-base.php'], {}],
     ['legacy-snippet', ['card1_legacy_snippet_hash'], [], {}],

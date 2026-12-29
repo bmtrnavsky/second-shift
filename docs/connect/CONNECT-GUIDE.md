@@ -12,7 +12,7 @@ notice naming the missing piece — that notice and this guide are the same list
 | # | Requirement | How to check |
 |---|---|---|
 | 1 | WordPress 6.9 or newer (Abilities API) | Dashboard > Updates |
-| 2 | **MCP Adapter** plugin installed and active (`WordPress/mcp-adapter`) | Plugins screen. Without it the endpoint 404s. |
+| 2 | **MCP Adapter** plugin installed and active, folder `mcp-adapter/` (`WordPress/mcp-adapter`) | Plugins screen. Second Shift declares `Requires Plugins: mcp-adapter`, so WordPress checks it before activation; without it the endpoint 404s. |
 | 3 | HTTPS on the site | The URL starts `https://` |
 | 4 | Permalinks not set to **Plain** | Settings > Permalinks |
 | 5 | Application Passwords available | Users > Profile: the Application Passwords section is visible |
@@ -49,7 +49,7 @@ You will paste that base64 string as `Authorization: Basic <value>`.
 
 ## 4. Pin the identity in WordPress
 
-Settings > **Second Shift MCP**:
+Settings > **Second Shift MCP** > **Advanced**:
 
 - **Allowed accounts**: the WordPress accounts the Application Passwords belong
   to. The transport gate fails closed when the list is empty. Each account can
@@ -61,9 +61,10 @@ Settings > **Second Shift MCP**:
   credential. Copy it from Users > Profile > Application Passwords; the id is
   the part after the last `|` in the row's identifier.
 
-Save. The preflight table should show `mcp-adapter present`,
-`Abilities API present`, `Route /wp-json/bt-mcp/mcp is registered`, and your
-pinned user's login.
+Save. The **Connection check** on Overview should show that the MCP Adapter is
+on and up to date, that the connection address is registered, that a WordPress
+account can connect, and that WordPress has the Abilities API. It cannot confirm
+that your host passes the Authorization header until you connect once.
 
 ## 5. Client configurations
 
@@ -76,8 +77,8 @@ claude mcp add --transport http second-shift \
 ```
 
 Verify with `/mcp` inside a session: three tools appear —
-`search-tools`, `get-tool-info`, `execute-tool`. The 176-tool catalog is
-behind `execute-tool`, it is never dumped on connect.
+`bt-mcp-search-tools`, `bt-mcp-get-tool-info`, `bt-mcp-execute-tool`. The
+179-tool catalog is behind `bt-mcp-execute-tool`, it is never dumped on connect.
 
 ### Claude Desktop / claude.ai connector
 
@@ -165,9 +166,12 @@ means the credential authenticated but the pin refused it — read the code:
 
 ## 7. After it connects
 
-- `search-tools` to find a tool, `get-tool-info` to read its arguments,
-  `execute-tool` to run it.
-- Dangerous tools and destructive writes park for approval depending on the
-  mode (Settings > Second Shift MCP). Expect a `bt_mcp_approval_required` reply on those;
-  it is not an error, it is the gate.
-- Every call lands in the audit log (Settings > Second Shift MCP > Audit).
+- `bt-mcp-search-tools` to find a tool, `bt-mcp-get-tool-info` to read its
+  arguments, `bt-mcp-execute-tool` to run it.
+- Calls that need the owner wait for approval depending on the mode
+  (Settings > Second Shift MCP > Overview lists what Smart asks about). In
+  Smart and YOLO an approval hold returns `bt_mcp_approval_pending` (202); in
+  Safe it returns `bt_mcp_approval_required` (409). Neither is an error, it is
+  the gate. The owner approves or declines on the **Approvals** tab.
+- Every call lands in the audit log (Settings > Second Shift MCP > **Advanced**,
+  Recent activity log; **Activity** shows what ran and what can be undone).

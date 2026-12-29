@@ -336,6 +336,8 @@ body.bt-mcp-screen .ss-tab:hover { background: transparent; color: #fff; }
 .ss-savebar .ss-savebar-err { color: #F2D184; font-weight: 600; }
 .ss-savebar .button-primary { background: var(--lead); color: var(--onlead); border-color: var(--lead); }
 .ss-savedline { margin: 0; text-align: center; font-weight: 600; color: var(--leadtx); min-height: 22px; }
+.ss-footer { margin: 12px 0 0; text-align: center; }
+.ss-footer a { color: var(--leadtx); }
 
 .ss.js-on .nojs-save { display: none !important; }
 .ss.js-on .nojs-yolo-confirm { display: none !important; }

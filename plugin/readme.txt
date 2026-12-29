@@ -4,7 +4,7 @@ Tags: mcp, ai, model context protocol, ai agent, automation
 Requires at least: 6.9
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.0.2
+Stable tag: 1.1.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/old-licenses/gpl-2.0.txt
 
@@ -28,7 +28,7 @@ Every tool call writes an audit row. Calls refused at the transport (not logged 
 
 == Installation ==
 
-1. Requires the official WordPress mcp-adapter plugin (0.7.1+) for transport.
+1. Requires the official WordPress mcp-adapter plugin (0.7.1+) for transport. The plugin header declares Requires Plugins: mcp-adapter, so WordPress checks it before activation.
 2. Upload `bt-mcp`, activate. The activating user becomes the pinned connecting/admin user.
 3. Create a dedicated connecting user (or keep your own) and set its ID under Settings → Second Shift MCP, together with the admin user ID (must hold manage_options) and, optionally, the Application Password UUID. Every save, accepted or refused, is audited.
 4. Create an Application Password for that user; connect your MCP client to `https://<site>/wp-json/bt-mcp/mcp` with it.
@@ -69,12 +69,24 @@ configured.
 Deactivating unschedules the plugin's cron events and keeps every record.
 Deleting the plugin runs `uninstall.php`: it drops `wp_bt_mcp_audit`,
 `wp_bt_mcp_undo`, `wp_bt_mcp_pending` and `wp_bt_mcp_tokens`, deletes every
-`bt_mcp_*` option and `bt_mcp_*` transient, and clears its cron events.
-Application Passwords are left alone because they belong to the user account;
+`bt_mcp_*` option and its stored `bt_mcp_*` database transients, deletes its
+named and per-user transients through WordPress so persistent object caches are
+cleared too, and clears its cron events. Application Passwords are left alone
+because they belong to the user account;
 revoke the one you created for Second Shift MCP under Users → Profile if you no longer
 need it.
 
 == Changelog ==
+
+= 1.1.0 =
+Second Shift 1.1.0. Safe / Smart / YOLO decision order with the stop list and
+owner Run, Ask or Block choices for other plugins' actions; a hold on outgoing
+email and a code scan for snippets; theme installs from WordPress.org; eight
+YOLO switches; overnight YOLO with a backup gate, lock and 7 a.m. email; a site
+check that rolls back or shuts off a change that breaks the site; a rebuilt
+five-tab settings screen with one-click undo; and more than one connecting
+account. The plugin header now declares Requires Plugins: mcp-adapter. See
+CHANGELOG.md for details.
 
 = 1.0.2 =
 Plugin Check clean (0 errors, 0 warnings): admin form and server-header

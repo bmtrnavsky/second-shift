@@ -38,7 +38,7 @@ const TOOL_SOURCES = [
   'class-bt-mcp-handlers-posts-write.php',
   'class-bt-mcp-precise-edit.php',
   'class-bt-mcp-handlers-smart.php',
-  'class-bt-mcp-handlers-blocksy-spectra.php', // capture coverage needs bt_mcp_capture_blocksy_extension
+  '../modules/class-bt-mcp-handlers-blocksy-spectra.php', // capture coverage needs bt_mcp_capture_blocksy_extension
   'class-bt-mcp-handlers-appearance.php',
   'class-bt-mcp-handlers-appearance-themes.php',
 ];
@@ -52,6 +52,7 @@ const CORE_SOURCES = [
   path.join(PLUGIN, 'includes', 'class-bt-mcp-change-guard.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-yolo-night.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-audit.php'),
+  path.join(PLUGIN, 'includes', 'class-bt-mcp-modules.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-risk-rules.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-ability-policy.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-mail-file-switches.php'),
@@ -128,6 +129,7 @@ const stripLazyLoad = (src) =>
   const runPass = async (groups, prefix) => {
     const footer =
       "\n$GLOBALS['plugin_sources'] = json_decode( base64_decode('" + srcB64 + "'), true );\n" +
+      "BT_MCP_Modules::init();\n" +
       "$groups = array('" + groups.join("','") + "');\n" +
       "foreach ($groups as $t) {\n" +
       "  $p0 = $GLOBALS['passes']; $f0 = $GLOBALS['fails'];\n" +

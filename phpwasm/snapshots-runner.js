@@ -36,6 +36,7 @@ const CORE_SOURCES = [
   path.join(PLUGIN, 'includes', 'class-bt-mcp-change-guard.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-yolo-night.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-audit.php'),
+  path.join(PLUGIN, 'includes', 'class-bt-mcp-modules.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-risk-rules.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-undo.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-queue.php'),
@@ -124,6 +125,7 @@ const makePhp = async () => {
 
   const footer =
     "\n$GLOBALS['plugin_root'] = '/src'; $GLOBALS['plugin_tools'] = '/src/includes/tools';\n" +
+    "BT_MCP_Modules::init();\n" +
     "$groups = array('" + GROUPS.join("','") + "');\n" +
     "foreach ($groups as $t) {\n" +
     "  $p0 = $GLOBALS['passes']; $f0 = $GLOBALS['fails'];\n" +

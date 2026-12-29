@@ -3,9 +3,10 @@
  * Plugin Name:       Second Shift MCP
  * Plugin URI:        https://bradtrnavsky.com/
  * Description:       WordPress MCP server: 179 tools behind 3 wire tools on its own /wp-json/bt-mcp/mcp route. Application-Passwords-only auth, two-gate capability checks, audit logging.
- * Version:           1.0.2
+ * Version:           1.1.0
  * Requires at least: 6.9
  * Requires PHP:      7.4
+ * Requires Plugins:  mcp-adapter
  * Author:            Brad Trnavsky
  * License:           GPL-2.0-or-later
  * License URI:       https://www.gnu.org/licenses/old-licenses/gpl-2.0.txt
@@ -18,7 +19,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'BT_MCP_VERSION', '1.0.2' );
+define( 'BT_MCP_VERSION', '1.1.0' );
 define( 'BT_MCP_FILE', __FILE__ );
 define( 'BT_MCP_DIR', plugin_dir_path( __FILE__ ) );
 define( 'BT_MCP_AUDIT_RETENTION_DAYS', 90 );
@@ -34,6 +35,7 @@ require_once BT_MCP_DIR . 'includes/bt-mcp-text.php';
 require_once BT_MCP_DIR . 'includes/bt-mcp-trash.php';
 require_once BT_MCP_DIR . 'includes/bt-mcp-args.php';
 require_once BT_MCP_DIR . 'includes/bt-mcp-redact.php';
+require_once BT_MCP_DIR . 'includes/class-bt-mcp-modules.php';
 require_once BT_MCP_DIR . 'includes/class-bt-mcp-accounts.php';
 require_once BT_MCP_DIR . 'includes/class-bt-mcp-capabilities.php';
 require_once BT_MCP_DIR . 'includes/class-bt-mcp-audit.php';
@@ -157,6 +159,7 @@ function bt_mcp_boot() {
 	if ( '9' !== (string) get_option( 'bt_mcp_db_version', '1' ) ) {
 		bt_mcp_upgrade_schema();
 	}
+	BT_MCP_Modules::init();
 	BT_MCP_Accounts::init();
 	BT_MCP_Server::init();
 	if ( is_admin() ) {

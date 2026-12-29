@@ -42,7 +42,7 @@ const TOOL_SOURCES = [
   'class-bt-mcp-handlers-appearance-css.php',
   'class-bt-mcp-handlers-appearance-templates.php',
   'class-bt-mcp-handlers-appearance-themes.php',
-  'class-bt-mcp-handlers-blocksy-spectra.php',
+  '../modules/class-bt-mcp-handlers-blocksy-spectra.php',
 ];
 
 const PLUGIN_SOURCES = [

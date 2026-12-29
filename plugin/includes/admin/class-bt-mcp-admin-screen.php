@@ -115,6 +115,9 @@ class BT_MCP_Admin_Screen {
 				self::render_savebar();
 				?>
 				<p class="ss-savedline" id="ss-savedline" aria-live="polite"></p>
+				<footer class="ss-footer">
+					<a href="https://bradtrnavsky.com/work-with-me/" target="_blank" rel="noopener noreferrer"><?php esc_html_e( 'Work with me', 'bt-mcp' ); ?></a>
+				</footer>
 			</main>
 		</div>
 		<?php
@@ -478,12 +481,15 @@ class BT_MCP_Admin_Screen {
 				<h2 class="ss-h2-tight"><?php esc_html_e( 'What Smart asks about', 'bt-mcp' ); ?></h2>
 				<ul style="margin:0;padding-left:20px;display:flex;flex-direction:column;gap:8px">
 					<li><?php esc_html_e( 'Installing or deleting a plugin, or installing a theme', 'bt-mcp' ); ?></li>
-					<li><?php esc_html_e( 'Deleting content for good, skipping the trash', 'bt-mcp' ); ?></li>
 					<li><?php esc_html_e( "Updating a plugin or theme when there's no recent backup", 'bt-mcp' ); ?></li>
+					<li><?php esc_html_e( 'Deleting content for good, skipping the trash, or emptying large sets of terms or meta', 'bt-mcp' ); ?></li>
 					<li><?php esc_html_e( "Code snippets that look risky or can't be read", 'bt-mcp' ); ?></li>
-					<li><?php esc_html_e( 'Actions from other plugins that delete or change something important', 'bt-mcp' ); ?></li>
+					<li><?php esc_html_e( 'Passwords, emails and role changes, admin accounts and the site admin email', 'bt-mcp' ); ?></li>
+					<li><?php esc_html_e( 'Site-wide SEO and cache settings, and an author\'s social profiles', 'bt-mcp' ); ?></li>
+					<li><?php esc_html_e( 'Money, customer emails and user deletion, in every mode', 'bt-mcp' ); ?></li>
+					<li><?php esc_html_e( 'Actions from other plugins that change something important, and anything you set to Ask', 'bt-mcp' ); ?></li>
 				</ul>
-				<p class="ss-muted" style="margin:12px 0 0"><?php esc_html_e( 'Everything else runs, and you can undo most of it.', 'bt-mcp' ); ?></p>
+				<p class="ss-muted" style="margin:12px 0 0"><?php esc_html_e( 'Anything else runs; you can undo most changes. A call also waits if its before-state cannot be saved.', 'bt-mcp' ); ?></p>
 			</section>
 			<?php
 			return;

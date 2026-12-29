@@ -29,9 +29,9 @@ const TOOL_SOURCES = [
   'class-bt-mcp-handlers-snapshots.php',
   'class-bt-mcp-handlers-site.php',
   'class-bt-mcp-handlers-rest.php',
-  'class-bt-mcp-handlers-rankmath-globals.php', // 2 globals tools (seo domain)
-  'class-bt-mcp-handlers-author-social.php', // 2 author social tools (users domain)
-  'class-bt-mcp-handlers-litespeed-config.php', // 2 config tools (cache domain)
+  '../modules/class-bt-mcp-handlers-rankmath-globals.php', // 2 globals tools (seo domain)
+  '../modules/class-bt-mcp-handlers-author-social.php', // 2 author social tools (users domain)
+  '../modules/class-bt-mcp-handlers-litespeed-config.php', // 2 config tools (cache domain)
 ];
 
 const CORE_SOURCES = [

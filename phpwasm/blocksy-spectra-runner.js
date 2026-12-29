@@ -22,7 +22,7 @@ const SOURCES = [
   'class-bt-mcp-handlers-posts.php',
   'class-bt-mcp-precise-edit.php',
   'class-bt-mcp-block-tree.php',
-  'class-bt-mcp-handlers-blocksy-spectra.php',
+  '../modules/class-bt-mcp-handlers-blocksy-spectra.php',
 ];
 
 const GROUPS = [

@@ -28,7 +28,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-require_once __DIR__ . '/class-bt-mcp-handlers-system-base.php';
+require_once __DIR__ . '/../tools/class-bt-mcp-handlers-system-base.php';
 
 if ( ! defined( 'BT_MCP_SNIPPET_MAX_CODE' ) ) {
 	define( 'BT_MCP_SNIPPET_MAX_CODE', 262144 );

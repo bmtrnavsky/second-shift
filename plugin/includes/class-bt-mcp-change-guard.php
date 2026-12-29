@@ -1912,8 +1912,8 @@ class BT_MCP_Change_Guard {
 		if ( $id <= 0 ) {
 			return $result;
 		}
-		if ( ! class_exists( 'BT_MCP_Snippets_Adapter' ) && defined( 'BT_MCP_DIR' ) && file_exists( BT_MCP_DIR . 'includes/tools/class-bt-mcp-handlers-snippets.php' ) ) {
-			require_once BT_MCP_DIR . 'includes/tools/class-bt-mcp-handlers-snippets.php';
+		if ( ! class_exists( 'BT_MCP_Snippets_Adapter' ) && defined( 'BT_MCP_DIR' ) && file_exists( BT_MCP_DIR . 'includes/modules/class-bt-mcp-handlers-snippets.php' ) ) {
+			require_once BT_MCP_DIR . 'includes/modules/class-bt-mcp-handlers-snippets.php';
 		}
 		if ( ! class_exists( 'BT_MCP_Snippets_Adapter' ) ) {
 			$result['reason'] = 'the Code Snippets tools are not available';
@@ -1942,8 +1942,8 @@ class BT_MCP_Change_Guard {
 	 * @return true|WP_Error
 	 */
 	private static function deactivate_snippet( $id ) {
-		if ( ! class_exists( 'BT_MCP_Snippets_Adapter' ) && defined( 'BT_MCP_DIR' ) && file_exists( BT_MCP_DIR . 'includes/tools/class-bt-mcp-handlers-snippets.php' ) ) {
-			require_once BT_MCP_DIR . 'includes/tools/class-bt-mcp-handlers-snippets.php';
+		if ( ! class_exists( 'BT_MCP_Snippets_Adapter' ) && defined( 'BT_MCP_DIR' ) && file_exists( BT_MCP_DIR . 'includes/modules/class-bt-mcp-handlers-snippets.php' ) ) {
+			require_once BT_MCP_DIR . 'includes/modules/class-bt-mcp-handlers-snippets.php';
 		}
 		if ( $id <= 0 || ! class_exists( 'BT_MCP_Snippets_Adapter' ) ) {
 			return new WP_Error( 'bt_mcp_snippet_recovery_unavailable', 'The Code Snippets tools are not available, so the interrupted snippet could not be switched off.' );

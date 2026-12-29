@@ -200,9 +200,19 @@ class BT_MCP_Undo {
 		}
 		$map  = BT_MCP_Registry::handler_map();
 		$file = isset( $map[ $tool ] ) ? (string) $map[ $tool ] : '';
-		if ( '' !== $file && defined( 'BT_MCP_DIR' ) && file_exists( BT_MCP_DIR . 'includes/tools/' . $file ) ) {
+		$path = '';
+		if ( '' !== $file && defined( 'BT_MCP_DIR' ) ) {
+			$core = BT_MCP_DIR . 'includes/tools/' . $file;
+			if ( file_exists( $core ) ) {
+				$path = $core;
+			}
+		}
+		if ( '' === $path && class_exists( 'BT_MCP_Modules' ) ) {
+			$path = BT_MCP_Modules::file( $tool );
+		}
+		if ( '' !== $path && defined( 'BT_MCP_DIR' ) && file_exists( $path ) ) {
 			try {
-				require_once BT_MCP_DIR . 'includes/tools/' . $file;
+				require_once $path;
 			} catch ( Throwable $e ) {
 				return new WP_Error( 'bt_mcp_capture_missing', 'The tool file for ' . $tool . ' is missing a file it needs, so it cannot run.' );
 			}

@@ -7,11 +7,12 @@
 ![Second Shift](docs/social-preview.png)
 
 A GPL WordPress MCP server. It exposes **179 tools** through **3 wire tools**,
-with Application-Password-only authentication, per-call capability checks, a
-Smart mode approval queue, and an audit log.
+with Application-Password-only authentication, per-call capability checks,
+Safe / Smart / YOLO modes, an approval queue, rollback when a change breaks the
+site, and an audit log.
 
 - Plugin code: [`plugin/`](plugin/) (slug `bt-mcp`, route `/wp-json/bt-mcp/mcp`)
-- Version: **1.0.2**
+- Version: **1.1.0**
 - License: GPL-2.0-or-later ([LICENSE](LICENSE), [ATTRIBUTION.md](ATTRIBUTION.md))
 
 ## What it is
@@ -25,7 +26,11 @@ at once. The client sees three tools:
 
 Every catalog tool checks WordPress capabilities for the current user. Dangerous
 tools (users, plugins, themes, settings, raw REST, cron) also require the pinned
-admin user and, in Smart mode, the owner's approval. Every call writes an audit
+admin user. Smart mode does not ask about every dangerous tool: it runs everyday
+work and asks only about specific holds, such as installing or deleting a
+plugin, installing a theme, permanent deletes, risky or unreadable snippets, and
+other plugins' actions that change something important. Safe asks about more,
+and YOLO runs nearly everything except its stop list. Every call writes an audit
 row; refused calls are audited too.
 
 It sends no telemetry and makes no OAuth or `/.well-known` claims. Cookies and
@@ -36,7 +41,9 @@ OAuth tokens are refused: only Application Passwords are accepted.
 - WordPress 6.9 or newer
 - PHP 7.4 or newer
 - The official WordPress [MCP Adapter](https://wordpress.org/plugins/mcp-adapter/)
-  plugin, 0.7.1 or newer (GPL-2.0-or-later), for transport
+  plugin, 0.7.1 or newer (GPL-2.0-or-later), for transport. Second Shift
+  declares `Requires Plugins: mcp-adapter`, so WordPress checks that the adapter
+  is installed (expected folder `mcp-adapter/`) before Second Shift activates.
 
 ## Setup
 
@@ -56,8 +63,10 @@ OAuth tokens are refused: only Application Passwords are accepted.
    ```
 
    with HTTP Basic auth: WordPress username plus the Application Password.
-6. Choose a mode on the settings page. **Smart** is the default: reads run,
-   normal writes run, and destructive calls park for owner approval.
+6. Choose a mode on the settings page. **Smart** is the default: reads and
+   normal edits run, and the specific holds listed under Overview wait for the
+   owner's approval. Safe asks about more; YOLO runs nearly everything except
+   its stop list and uses its switches to decide what asks first.
 
 ## MCP clients
 
@@ -90,7 +99,7 @@ and `FULL-SUITE-VERIFY.md` as proof of what was tested.
 
 ## Layout
 
-- `plugin/` — the WordPress plugin source (75 files, 73 PHP files)
+- `plugin/` — the WordPress plugin source (96 files, 92 PHP files)
 - `phpwasm/` — the php-wasm test harness
 - `B*-AUDIT.md`, `FULL-SUITE-VERIFY.md` — per-batch audit records
 - `ATTRIBUTION.md` — the borrow ledger for every upstream source

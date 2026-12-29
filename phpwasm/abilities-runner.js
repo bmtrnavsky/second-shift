@@ -60,6 +60,7 @@ const PLUGIN_SOURCES = [
   path.join(PLUGIN, 'includes', 'class-bt-mcp-change-guard.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-yolo-night.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-audit.php'),
+  path.join(PLUGIN, 'includes', 'class-bt-mcp-modules.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-risk-rules.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-ability-policy.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-presets.php'),
@@ -196,6 +197,7 @@ const stripLazyLoad = (src) =>
       .replace(/\breturn\s+array\(/, "$GLOBALS['bt_mcp_ability_category_table_override'] = array(");
     const footer =
       "\n$GLOBALS['plugin_sources'] = json_decode( base64_decode('" + srcB64 + "'), true );\n" +
+      "BT_MCP_Modules::init();\n" +
       "$GLOBALS['plugin_sha_before'] = '" + shaBefore + "';\n" +
       "$GLOBALS['plugin_sha_now'] = '" + pluginSha() + "';\n" +
       (withCore
