@@ -79,6 +79,7 @@ class BT_MCP_Lifecycle {
 		'bt_mcp_change_lock',
 		'bt_mcp_open_change',
 		'bt_mcp_db_version',
+		'bt_mcp_upgraded_from_legacy',
 		'bt_mcp_snapshot_ledger',
 		'bt_mcp_snapshot_before_update',
 		'bt_mcp_snippet_backups',

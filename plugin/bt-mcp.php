@@ -121,6 +121,10 @@ function bt_mcp_upgrade_schema() {
 	if ( '9' !== $target ) {
 		BT_MCP_Audit::log( 'bt-mcp/schema', array( 'version' => $target ), 'error', 'upgrade incomplete: pending queue scope/type or undo after-state column missing' );
 	}
+	$prev_db = (string) get_option( 'bt_mcp_db_version', '' );
+	if ( ( '' !== $prev_db && version_compare( $prev_db, '9', '<' ) ) || false !== get_option( 'bt_mcp_admin_autonomy', false ) ) {
+		update_option( 'bt_mcp_upgraded_from_legacy', '1', false );
+	}
 	update_option( 'bt_mcp_db_version', $target );
 }
 

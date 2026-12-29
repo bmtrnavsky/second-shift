@@ -98,10 +98,14 @@ class BT_MCP_Activity {
 	 * @return string
 	 */
 	private static function account_label( $user_id ) {
-		if ( class_exists( 'BT_MCP_Accounts' ) && method_exists( 'BT_MCP_Accounts', 'user_label' ) ) {
-			return BT_MCP_Accounts::user_label( (int) $user_id );
+		$user_id = (int) $user_id;
+		if ( $user_id <= 0 ) {
+			return __( 'Second Shift', 'bt-mcp' );
 		}
-		return sprintf( __( 'user #%d', 'bt-mcp' ), (int) $user_id );
+		if ( class_exists( 'BT_MCP_Accounts' ) && method_exists( 'BT_MCP_Accounts', 'user_label' ) ) {
+			return BT_MCP_Accounts::user_label( $user_id );
+		}
+		return sprintf( __( 'user #%d', 'bt-mcp' ), $user_id );
 	}
 
 	/**
@@ -234,7 +238,11 @@ class BT_MCP_Activity {
 		}
 		if ( isset( $hint['note'] ) && '' !== (string) $hint['note'] ) {
 			// Rule codes belong to Advanced, not the Activity list.
-			return trim( (string) preg_replace( '/\s*\([A-Z]\d+\)/', '', (string) $hint['note'] ) );
+			$note = trim( (string) preg_replace( '/\s*\([A-Z]\d+\)/', '', (string) $hint['note'] ) );
+			if ( 'wp_update_user' === (string) $undo['tool_name'] && false !== stripos( $note, 'deleted user' ) ) {
+				return __( 'Passwords are never captured. Put the old profile fields or role back under Users.', 'bt-mcp' );
+			}
+			return $note;
 		}
 		$tool = isset( $hint['tool'] ) ? (string) $hint['tool'] : '';
 		if ( 'wp_switch_theme' === $tool ) {

@@ -841,3 +841,73 @@ function test_approve_failure_message_and_b7_reason() {
 	$_GET = array();
 	unset( $GLOBALS['pagenow'] );
 }
+
+function test_screen_truth_fixes() {
+	// Item 4: unknown health chip uses neutral icon and says what to do.
+	c5_reset();
+	set_transient( 'bt_mcp_screen_health', array( 'site' => 'unknown', 'at' => time() ), 300 );
+	$_GET = array( 'page' => 'bt-mcp', 'tab' => 'overview' );
+	ob_start();
+	BT_MCP_Admin_Screen::render();
+	$out = ob_get_clean();
+	c5_ok( false !== strpos( $out, 'Site could not be checked — click Check again' ), 'unknown health chip tells owner what to do' );
+	c5_ok( false !== strpos( $out, 'stroke="var(--hmut)"' ), 'unknown health chip uses neutral icon' );
+	c5_ok( false === strpos( $out, '<path d="M3 8.5l3.2 3.2L13 5"/></svg>Site could not be checked' ), 'unknown health chip does not show green tick' );
+
+	// Item 5: Connection check headings match failing / unknown states.
+	c5_ok( false !== strpos( $out, 'Web host sign-in header not checked yet' ), 'unknown auth_header heading matches unknown state' );
+	$GLOBALS['wp_rewrite'] = new WP_Rewrite();
+	$GLOBALS['wp_rewrite']->extra_rules_top = array( '^\.well-known/oauth-protected-resource$' => 'index.php?oauth=1' );
+	ob_start();
+	BT_MCP_Admin_Screen::render();
+	$wk_out = ob_get_clean();
+	c5_ok( false !== strpos( $wk_out, 'Another plugin claims the connection address' ), 'failing well_known heading matches failure' );
+	c5_ok( false === strpos( $wk_out, 'Nothing else claims the connection address' ), 'failing well_known does not show passing heading' );
+	$GLOBALS['wp_rewrite']->extra_rules_top = array();
+
+	// Item 7: automatic rollback (user_id 0) says Second Shift, not user #0.
+	c5_reset();
+	$GLOBALS['audit_rows'][] = array(
+		'id'        => 901,
+		'logged_at' => current_time( 'mysql' ),
+		'user_id'   => 0,
+		'tool_name' => 'wp_update_template',
+		'target'    => 'id=twentytwentyfive//home',
+		'result'    => 'error',
+		'detail'    => 'bt_mcp_change_reverted recovery',
+	);
+	$rows = BT_MCP_Activity::rows( 'rolled_back', 20, 0 );
+	c5_ok( count( $rows ) >= 1 && 'Second Shift' === $rows[0]['account'], 'automatic rollback attributes to Second Shift' );
+	$_GET = array( 'page' => 'bt-mcp', 'tab' => 'activity' );
+	ob_start();
+	BT_MCP_Admin_Screen::render();
+	$act_out = ob_get_clean();
+	c5_ok( false !== strpos( $act_out, 'by Second Shift' ) && false === strpos( $act_out, 'by user #0' ), 'Activity screen renders by Second Shift' );
+
+	// Item 9: wp_update_user vs wp_delete_user carry distinct recovery notes.
+	$GLOBALS['users'][7] = (object) array(
+		'ID'    => 7,
+		'roles' => array( 'editor' ),
+		'data'  => (object) array( 'ID' => 7, 'user_login' => 'alice', 'user_email' => 'alice@example.com' ),
+	);
+	$upd = bt_mcp_capture_user( array( 'id' => 7 ), 'wp_update_user' );
+	$del = bt_mcp_capture_user( array( 'id' => 7 ), 'wp_delete_user' );
+	c5_ok( is_array( $upd ) && false === stripos( $upd['hint']['note'], 'deleted user' ), 'wp_update_user note does not mention deleted user' );
+	c5_ok( is_array( $del ) && false !== stripos( $del['hint']['note'], 'deleted user' ), 'wp_delete_user note keeps deleted-user guidance' );
+
+	// Item 10: upgraded-only YOLO note hidden on fresh site, shown on upgraded site.
+	c5_reset();
+	set_transient( 'bt_mcp_screen_health', array( 'site' => 'ok', 'at' => time() ), 300 );
+	$_GET = array( 'page' => 'bt-mcp', 'tab' => 'overview' );
+	ob_start();
+	BT_MCP_Admin_Screen::render();
+	$fresh_ov = ob_get_clean();
+	c5_ok( false === strpos( $fresh_ov, 'YOLO replaces the old full-autonomy checkbox' ), 'fresh install hides upgraded-only YOLO note' );
+	update_option( 'bt_mcp_upgraded_from_legacy', '1', false );
+	ob_start();
+	BT_MCP_Admin_Screen::render();
+	$upg_ov = ob_get_clean();
+	c5_ok( false !== strpos( $upg_ov, 'YOLO replaces the old full-autonomy checkbox' ), 'upgraded site shows YOLO replaces autonomy note' );
+	delete_option( 'bt_mcp_upgraded_from_legacy' );
+	$_GET = array();
+}

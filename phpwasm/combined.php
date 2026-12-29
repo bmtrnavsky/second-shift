@@ -18220,6 +18220,9 @@ function bt_mcp_capture_user( $args, $tool = '' ) {
 		unset( $meta['session_tokens'], $meta['_application_passwords'] );
 		$state['meta'] = is_array( $meta ) ? $meta : array();
 	}
+	$note = 'wp_delete_user' === $tool
+		? 'Passwords are never captured. A deleted user is re-created with wp_create_user.'
+		: 'Passwords are never captured. Put the old profile fields or role back under Users.';
 	return array(
 		'state' => $state,
 		'hint'  => array(
@@ -18231,7 +18234,7 @@ function bt_mcp_capture_user( $args, $tool = '' ) {
 				),
 				$fields
 			),
-			'note' => 'Passwords are never captured. A deleted user is re-created with wp_create_user.',
+			'note' => $note,
 		),
 	);
 }

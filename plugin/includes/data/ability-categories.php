@@ -20,6 +20,7 @@ return array(
 	'woocommerce/order-update'                => array( 'category' => 'money', 'source' => 'woocommerce/src/Internal/Abilities/Domain/OrderUpdate.php:126' ),
 	'woocommerce/order-update-status'         => array( 'category' => 'money', 'source' => 'woocommerce/src/Internal/Abilities/Domain/OrderUpdateStatus.php:99' ),
 	'woocommerce/order-create'                => array( 'category' => 'money', 'source' => 'woocommerce/src/Internal/Abilities/Domain/OrderCreate.php:131' ),
+	'woocommerce/order-delete'                => array( 'category' => 'money', 'source' => 'woocommerce/src/Internal/Abilities/Domain/OrderDelete.php:36' ),
 	'woocommerce/payment-gateway-update'      => array( 'category' => 'money', 'source' => 'woocommerce/src/Internal/Abilities/Domain/PaymentGatewayUpdate.php:106' ),
 	'woocommerce/coupon-create'               => array( 'category' => 'money', 'source' => 'woocommerce/src/Internal/Abilities/Domain/CouponCreate.php:86' ),
 	'woocommerce/coupon-update'               => array( 'category' => 'money', 'source' => 'woocommerce/src/Internal/Abilities/Domain/CouponUpdate.php:86' ),
@@ -45,4 +46,18 @@ return array(
 	'woocommerce/product-term-update'         => array( 'category' => 'content', 'source' => 'woocommerce/src/Internal/Abilities/Domain/ProductTermUpdate.php:81' ),
 	'woocommerce/product-attribute-create'    => array( 'category' => 'content', 'source' => 'woocommerce/src/Internal/Abilities/Domain/ProductAttributeCreate.php:90' ),
 	'woocommerce/customer-update'             => array( 'category' => 'content', 'source' => 'woocommerce/src/Internal/Abilities/Domain/CustomerUpdate.php:203' ),
+	// Ninja Forms 3.16.4 — email (triggers email action processing).
+	'ninjaforms/process-submission'           => array( 'category' => 'email', 'source' => 'ninja-forms/includes/Abilities/Utils/SubmissionUtils.php:394' ),
+	// Ninja Forms 3.16.4 — pure reads missing readOnlyHint.
+	'ninjaforms/export-form-definition'       => array( 'category' => 'read', 'source' => 'ninja-forms/includes/Abilities/Utils/FormUtils.php:1071' ),
+	'ninjaforms/export-submissions'           => array( 'category' => 'read', 'source' => 'ninja-forms/includes/Abilities/Utils/SubmissionUtils.php:308' ),
+	'ninjaforms/get-form'                     => array( 'category' => 'read', 'source' => 'ninja-forms/includes/Abilities/Utils/FormUtils.php:798' ),
+	'ninjaforms/get-plugin-settings'          => array( 'category' => 'read', 'source' => 'ninja-forms/includes/Abilities/Utils/PluginUtils.php:16' ),
+	'ninjaforms/get-submission'               => array( 'category' => 'read', 'source' => 'ninja-forms/includes/Abilities/Utils/SubmissionUtils.php:86' ),
+	'ninjaforms/get-submission-fields'        => array( 'category' => 'read', 'source' => 'ninja-forms/includes/Abilities/Utils/SubmissionUtils.php:130' ),
+	'ninjaforms/get-submissions'              => array( 'category' => 'read', 'source' => 'ninja-forms/includes/Abilities/Utils/SubmissionUtils.php:36' ),
+	'ninjaforms/list-actions'                 => array( 'category' => 'read', 'source' => 'ninja-forms/includes/Abilities/Utils/ActionUtils.php:312' ),
+	'ninjaforms/list-calculations'            => array( 'category' => 'read', 'source' => 'ninja-forms/includes/Abilities/Utils/CalculationUtils.php:252' ),
+	'ninjaforms/list-field-types'             => array( 'category' => 'read', 'source' => 'ninja-forms/includes/Abilities/Utils/FieldUtils.php:1409' ),
+	'ninjaforms/list-forms'                   => array( 'category' => 'read', 'source' => 'ninja-forms/includes/Abilities/Utils/FormUtils.php:704' ),
 );

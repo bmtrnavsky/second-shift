@@ -186,14 +186,22 @@ function test_settings_link_and_copy() {
 	c5_contains( $out, '>Work with me</a>', 'link label is Work with me' );
 	c5_ok( false === stripos( $out, 'donat' ), 'donation link is left out (no address supplied)' );
 	c5_ok( false === stripos( $out, 'nothing parks' ), 'settings screen does not say YOLO parks nothing' );
-	c5_contains( $out, 'runs nearly everything, and the stop list still waits', 'settings screen says the YOLO stop list still waits' );
+	c5_not_contains( $out, 'YOLO replaces the old full-autonomy checkbox', 'fresh install does not show upgraded-only autonomy note' );
 	c5_contains( $out, 'Restoring a backup snapshot', 'Smart card lists snapshot restore' );
 	c5_contains( $out, 'Running a scheduled job that isn', 'Smart card lists non-core scheduled jobs' );
 	c5_contains( $out, 'deleting a menu with more than 200 items', 'Smart card lists large menu deletes' );
-	c5_contains( $out, 'The MCP Adapter is on<', 'Connection check row does not claim a version check' );
+	c5_contains( $out, 'The MCP Adapter is off<', 'Connection check row matches failing state without claiming a version check' );
 	c5_not_contains( $out, 'on and up to date', 'settings screen does not claim an adapter version check' );
 	c5_contains( $out, 'An account is allowed to connect', 'Connection check says allowed-list membership, not a proven connection' );
 	c5_not_contains( $out, 'A WordPress account can connect', 'Connection check does not claim a connection works without a password' );
+
+	// On an upgraded site, the YOLO replaces full-autonomy note does appear.
+	update_option( 'bt_mcp_upgraded_from_legacy', '1', false );
+	ob_start();
+	BT_MCP_Admin_Screen::render();
+	$upgraded_out = ob_get_clean();
+	c5_contains( $upgraded_out, 'runs nearly everything, and the stop list still waits', 'upgraded site says the YOLO stop list still waits' );
+	delete_option( 'bt_mcp_upgraded_from_legacy' );
 
 	$_GET = array( 'page' => 'bt-mcp', 'tab' => 'approvals' );
 	ob_start();

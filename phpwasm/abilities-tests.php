@@ -2422,6 +2422,22 @@ function test_ability_policy() {
 	sort( $hits );
 	eq( $hits, array( 'includes/admin/class-bt-mcp-admin.php', 'includes/class-bt-mcp-ability-policy.php', 'includes/class-bt-mcp-lifecycle.php', 'includes/tools/class-bt-mcp-handlers-snapshots-write.php' ), 'only the policy module, settings form, uninstall and snapshot keep-list name the option' );
 
+	// Item 11: both-directions keyword classification tests.
+	// False positives in descriptions must NOT inflate category.
+	eq( bt_mcp_ability_keyword_category( 'ninjaforms/add-field', 'Add Field', 'Example: {"label":"Monthly Payment","default":"$100"} for calculator forms. Email, phone, and address field types.' ), 'content', 'prose payment/email example in description stays content' );
+	eq( bt_mcp_ability_keyword_category( 'ninjaforms/get-public-link', 'Get Public Link', 'Enable or disable public link. Explain that they can share this link directly (via email, social media, etc.).' ), 'content', 'prose via email in description stays content' );
+	eq( bt_mcp_ability_keyword_category( 'yoast-seo/set-schema-framework-status', 'Set Schema Framework Status', 'Enable or disable Yoast SEO Schema Framework feature. If code on the site, like a filter, turns the graph off, enabling it has no effect until that code is removed.' ), 'settings', 'prose code filter warning in description does not make feature toggle code' );
+	eq( bt_mcp_ability_keyword_category( 'yoast-seo/update-archive-and-special-page-seo-settings', 'Update SEO Settings for Archives and Special Pages', 'Update the SEO settings of the homepage. Snippet variables that do not apply to a page are replaced with nothing.' ), 'settings', 'Yoast snippet variables in description stay settings, not code' );
+	// Real money, email, code, and user actions in name, label, OR description action phrases MUST stay strict.
+	eq( bt_mcp_ability_keyword_category( 'shop/do-it', 'Process Action', 'Refunds the customer payment and issues a full refund.' ), 'money', 'real money action phrase in description stays money' );
+	eq( bt_mcp_ability_keyword_category( 'shop/do-it', 'Process Action', 'Sends an email notification to the customer immediately.' ), 'email', 'real email action phrase in description stays email' );
+	eq( bt_mcp_ability_keyword_category( 'ninjaforms/process-submission', 'Process Submission', 'Manually trigger action processing for an existing submission. Currently only supports email actions.' ), 'email', 'process-submission email action description stays email' );
+	eq( bt_mcp_ability_keyword_category( 'tools/do-it', 'Run Task', 'Executes arbitrary PHP code on the site.' ), 'code', 'real code execution phrase in description stays code' );
+	eq( bt_mcp_ability_keyword_category( 'tools/do-it', 'Manage Member', 'Deletes a WordPress user account permanently.' ), 'user_delete', 'real user deletion phrase in description stays user_delete' );
+	eq( bt_mcp_ability_keyword_category( 'tools/do-it', 'Manage Member', 'Promotes a subscriber to administrator role.' ), 'users', 'real user promotion phrase in description stays users' );
+	eq( bt_mcp_ability_action_category( 'woocommerce/order-delete', 'Delete order', 'Move an order to the trash.', 'destructive' ), 'money', 'woocommerce/order-delete is money in shipped table' );
+	eq( bt_mcp_ability_action_category( 'ninjaforms/get-plugin-settings', 'Get Plugin Settings', 'Retrieve global plugin settings.', 'additive' ), 'read', 'ninjaforms/get-plugin-settings is read in shipped table' );
+
 	pa_unregister_all();
 	abilities_reset();
 }

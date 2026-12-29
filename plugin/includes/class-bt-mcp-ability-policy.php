@@ -159,12 +159,75 @@ function bt_mcp_ability_desc_user_category( $description ) {
 }
 
 /**
+ * Whether a description contains an action phrase that moves money.
+ *
+ * @param string $description Ability description.
+ * @return bool
+ */
+function bt_mcp_ability_desc_money( $description ) {
+	$text = strtolower( preg_replace( '/[\'’]s\b/u', '', (string) $description ) );
+	$mod  = '(?:\s+(?:a|an|the|new|existing|selected|specified|customer|order|store|woocommerce|stripe|paypal)){0,3}';
+	$verb = '\b(?:refund|refunds|refunding|charge|charges|charging|bill|bills|billing|collect|collects|collecting|capture|captures|capturing|void|voids|voiding|payout|pay|pays|paying|issue|issues|issuing|create|creates|creating|update|updates|updating|delete|deletes|deleting|modify|modifies|modifying|process|processes|processing)\b';
+	$noun = '\b(?:refund|refunds|payment|payments|payout|payouts|charge|charges|invoice|invoices|subscription|subscriptions|payment\s+gateway|payment\s+gateways|tax\s+rate|tax\s+rates|coupon|coupons|transaction|transactions)\b';
+	return 1 === preg_match( '/' . $verb . $mod . '\s+' . $noun . '/', $text );
+}
+
+/**
+ * Whether a description contains an action phrase that runs or changes code.
+ *
+ * SEO "snippet variables" (title/meta placeholders) and conditional prose like
+ * "if code on the site" are not code execution or snippet management.
+ *
+ * @param string $description Ability description.
+ * @return bool
+ */
+function bt_mcp_ability_desc_code( $description ) {
+	$text = strtolower( preg_replace( '/[\'’]s\b/u', '', (string) $description ) );
+	$text = (string) preg_replace( '/\bsnippet\s+variables?\b/', '', $text );
+	$mod  = '(?:\s+(?:a|an|the|new|existing|custom|arbitrary|raw|active|inactive|php|js|javascript|code)){0,3}';
+	$verb = '\b(?:run|runs|running|execute|executes|executing|eval|evaluate|evaluates|evaluating|inject|injects|injecting|create|creates|creating|add|adds|adding|update|updates|updating|edit|edits|editing|save|saves|saving|activate|activates|activating|enable|enables|enabling)\b';
+	$noun = '\b(?:php|php\s+code|code\s+snippet|code\s+snippets|snippet|snippets|custom\s+code|script|scripts|javascript)\b';
+	return 1 === preg_match( '/' . $verb . $mod . '\s+' . $noun . '/', $text );
+}
+
+/**
+ * Whether a description contains an action phrase that sends email.
+ *
+ * @param string $description Ability description.
+ * @return bool
+ */
+function bt_mcp_ability_desc_email( $description ) {
+	$text = strtolower( preg_replace( '/[\'’]s\b/u', '', (string) $description ) );
+	if ( false !== strpos( $text, 'only supports email action' ) ) {
+		return true;
+	}
+	$mod  = '(?:\s+(?:a|an|the|new|existing|transactional|order|customer|admin|confirmation|notification|marketing|email|mail)){0,3}';
+	$verb = '\b(?:send|sends|sending|emails|emailing|mails|mailing|dispatch|dispatches|dispatching|deliver|delivers|delivering|trigger|triggers|triggering|process|processes|processing|broadcast|broadcasts|broadcasting|notify|notifies|notifying)\b';
+	$noun = '\b(?:email|emails|email\s+action|email\s+actions|mail|newsletter|newsletters|campaign|campaigns|notification|notifications|customer|customers|recipient|recipients|subscriber|subscribers)\b';
+	return 1 === preg_match( '/' . $verb . $mod . '\s+' . $noun . '/', $text );
+}
+
+/**
+ * Whether a description contains an action phrase that changes settings.
+ *
+ * @param string $description Ability description.
+ * @return bool
+ */
+function bt_mcp_ability_desc_settings( $description ) {
+	$text = strtolower( preg_replace( '/[\'’]s\b/u', '', (string) $description ) );
+	$mod  = '(?:[\s\-]+[a-z0-9.]+){0,6}';
+	$verb = '\b(?:update|updates|updating|change|changes|changing|modify|modifies|modifying|set|sets|setting|save|saves|saving|configure|configures|configuring|enable|enables|enabling|disable|disables|disabling|toggle|toggles|toggling|reset|resets|resetting)\b';
+	$noun = '\b(?:setting|settings|option|options|configuration|configurations|feature|features|robots\.txt)\b';
+	return 1 === preg_match( '/' . $verb . $mod . '\s+' . $noun . '/', $text );
+}
+
+/**
  * Category from keywords in the name, label and description. Only ever
  * makes an unlisted ability stricter than content.
  *
- * User words are checked against name and label; the description is used
- * only for phrases that really change or delete users, so prose like
- * "ask the user" or "user-agent" does not misclassify unrelated actions.
+ * Single words are checked against name and label only; the description is
+ * matched only for action phrases (verb + noun) so prose examples, warnings
+ * and explanations do not misclassify unrelated actions.
  *
  * @param string $name        Ability name.
  * @param string $label       Label.
@@ -176,15 +239,15 @@ function bt_mcp_ability_keyword_category( $name, $label, $description ) {
 		bt_mcp_ability_words( $name ),
 		bt_mcp_ability_words( $label )
 	) ) );
-	$tokens = array_values( array_unique( array_merge(
-		$head,
-		bt_mcp_ability_words( $description )
-	) ) );
 	$user_words   = array( 'user', 'role', 'capability', 'password', 'login', 'member', 'account' );
 	$delete_words = array( 'delete', 'remove', 'erase', 'drop', 'destroy' );
+	$money_words  = array( 'refund', 'payment', 'payout', 'charge', 'invoice', 'subscription', 'gateway' );
+	$email_words  = array( 'email', 'mail', 'send', 'campaign', 'notify', 'newsletter' );
+	$set_words    = array( 'setting', 'option', 'configure' );
+	$is_money     = bt_mcp_ability_has_words( $head, $money_words ) || bt_mcp_ability_desc_money( $description );
 	// A snippet-management ability is code whatever its description mentions,
 	// so the snippet scan runs on the code it saves or switches on.
-	if ( bt_mcp_ability_has_words( $head, array( 'snippet' ) ) && ! bt_mcp_ability_has_words( $tokens, array( 'refund', 'payment', 'payout', 'charge', 'invoice', 'subscription', 'gateway' ) ) ) {
+	if ( bt_mcp_ability_has_words( $head, array( 'snippet' ) ) && ! $is_money ) {
 		return 'code';
 	}
 	$desc_user = bt_mcp_ability_desc_user_category( $description );
@@ -197,19 +260,19 @@ function bt_mcp_ability_keyword_category( $name, $label, $description ) {
 	if ( '' !== $desc_user ) {
 		return $desc_user;
 	}
-	if ( bt_mcp_ability_has_words( $tokens, array( 'refund', 'payment', 'payout', 'charge', 'invoice', 'subscription', 'gateway' ) ) ) {
+	if ( $is_money ) {
 		return 'money';
 	}
-	if ( bt_mcp_ability_has_words( $tokens, array( 'php', 'snippet', 'script', 'eval' ) ) ) {
+	if ( bt_mcp_ability_has_words( $head, array( 'php', 'snippet', 'script', 'eval' ) ) || bt_mcp_ability_desc_code( $description ) ) {
 		return 'code';
 	}
-	if ( bt_mcp_ability_has_words( $tokens, array( 'email', 'mail', 'send', 'campaign', 'notify', 'newsletter' ) ) ) {
+	if ( bt_mcp_ability_has_words( $head, $email_words ) || bt_mcp_ability_desc_email( $description ) ) {
 		return 'email';
 	}
-	if ( bt_mcp_ability_has_words( $tokens, array( 'code' ) ) ) {
+	if ( bt_mcp_ability_has_words( $head, array( 'code' ) ) ) {
 		return 'code';
 	}
-	if ( bt_mcp_ability_has_words( $tokens, array( 'setting', 'option', 'configure' ) ) ) {
+	if ( bt_mcp_ability_has_words( $head, $set_words ) || bt_mcp_ability_desc_settings( $description ) ) {
 		return 'settings';
 	}
 	return 'content';

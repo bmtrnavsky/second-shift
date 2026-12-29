@@ -159,8 +159,12 @@ class BT_MCP_Admin_Screen {
 						<p><?php esc_html_e( "Your site's night crew", 'bt-mcp' ); ?></p>
 					</div>
 					<div class="ss-chips">
-						<span class="ss-chip"><?php self::check_icon(); ?><?php echo esc_html( self::health_label() ); ?></span>
-						<span class="ss-chip"><?php self::check_icon(); ?><?php echo esc_html( self::backup_label() ); ?></span>
+						<?php
+						$health = self::health_status();
+						$backup = self::backup_status();
+						?>
+						<span class="ss-chip"><?php self::chip_icon( $health['state'] ); ?><?php echo esc_html( $health['label'] ); ?></span>
+						<span class="ss-chip"><?php self::chip_icon( $backup['state'] ); ?><?php echo esc_html( $backup['label'] ); ?></span>
 					</div>
 				</div>
 				<form method="post" class="ss-look-form" id="bt-mcp-look-form">
@@ -185,10 +189,20 @@ class BT_MCP_Admin_Screen {
 	}
 
 	/**
-	 * Small check mark icon for the header chips and lists.
+	 * Status icon for a header chip: ok (check), broken (warning) or neutral.
+	 *
+	 * @param string $state ok, broken or unknown.
 	 */
-	private static function check_icon() {
-		echo '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="var(--hacc)" stroke-width="2" aria-hidden="true"><path d="M3 8.5l3.2 3.2L13 5"/></svg>';
+	private static function chip_icon( $state ) {
+		if ( 'ok' === $state ) {
+			echo '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="var(--hacc)" stroke-width="2" aria-hidden="true"><path d="M3 8.5l3.2 3.2L13 5"/></svg>';
+			return;
+		}
+		if ( 'broken' === $state ) {
+			echo '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="#F2D184" stroke-width="2" aria-hidden="true"><path d="M8 3v6M8 12v.5"/></svg>';
+			return;
+		}
+		echo '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="var(--hmut)" stroke-width="2" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><path d="M5.5 8h5"/></svg>';
 	}
 
 	/**
@@ -221,11 +235,11 @@ class BT_MCP_Admin_Screen {
 	}
 
 	/**
-	 * Plain health label for the header chip.
+	 * Plain health state and label for the header chip.
 	 *
-	 * @return string
+	 * @return array{state:string,label:string}
 	 */
-	private static function health_label() {
+	private static function health_status() {
 		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- the recheck button is a plain link.
 		if ( isset( $_GET['check'] ) ) {
 			delete_transient( 'bt_mcp_screen_health' );
@@ -242,41 +256,41 @@ class BT_MCP_Admin_Screen {
 		}
 		$site = isset( $cached['site'] ) ? (string) $cached['site'] : 'ok';
 		if ( 'broken' === $site ) {
-			return __( 'Site needs a look', 'bt-mcp' );
+			return array( 'state' => 'broken', 'label' => __( 'Site needs a look', 'bt-mcp' ) );
 		}
 		if ( 'unknown' === $site ) {
-			return __( 'Site could not be checked', 'bt-mcp' );
+			return array( 'state' => 'unknown', 'label' => __( 'Site could not be checked — click Check again', 'bt-mcp' ) );
 		}
-		return __( 'Site is healthy', 'bt-mcp' );
+		return array( 'state' => 'ok', 'label' => __( 'Site is healthy', 'bt-mcp' ) );
 	}
 
 	/**
-	 * Plain label for the latest backup, if one exists.
+	 * Plain state and label for the latest backup, if one exists.
 	 *
-	 * @return string
+	 * @return array{state:string,label:string}
 	 */
-	private static function backup_label() {
+	private static function backup_status() {
 		if ( ! class_exists( 'BT_MCP_Yolo_Night' ) ) {
-			return __( 'No backup plugin', 'bt-mcp' );
+			return array( 'state' => 'unknown', 'label' => __( 'No backup plugin', 'bt-mcp' ) );
 		}
 		$provider = BT_MCP_Yolo_Night::provider();
 		if ( ! $provider ) {
-			return __( 'No backup plugin', 'bt-mcp' );
+			return array( 'state' => 'unknown', 'label' => __( 'No backup plugin', 'bt-mcp' ) );
 		}
 		$features = $provider->features();
 		if ( empty( $features['full_snapshots'] ) || ! method_exists( $provider, 'sets' ) ) {
-			return __( 'No backup plugin', 'bt-mcp' );
+			return array( 'state' => 'unknown', 'label' => __( 'No backup plugin', 'bt-mcp' ) );
 		}
-		$sets  = $provider->sets();
+		$sets   = $provider->sets();
 		$newest = 0;
 		foreach ( (array) $sets as $set ) {
 			$newest = max( $newest, isset( $set['timestamp'] ) ? (int) $set['timestamp'] : 0 );
 		}
 		if ( $newest <= 0 ) {
-			return __( 'No backup yet', 'bt-mcp' );
+			return array( 'state' => 'unknown', 'label' => __( 'No backup yet', 'bt-mcp' ) );
 		}
 		$when = function_exists( 'wp_date' ) ? wp_date( 'g:i A', $newest ) : date_i18n( 'g:i A', $newest );
-		return sprintf( __( 'Backed up %s', 'bt-mcp' ), $when );
+		return array( 'state' => 'ok', 'label' => sprintf( __( 'Backed up %s', 'bt-mcp' ), $when ) );
 	}
 
 	/**
@@ -397,9 +411,22 @@ class BT_MCP_Admin_Screen {
 					<?php self::save_button( 'bt_mcp_save_mode' ); ?>
 				<?php endif; ?>
 			</form>
-			<p class="ss-muted" style="margin:10px 0 0"><?php esc_html_e( 'YOLO replaces the old full-autonomy checkbox: it runs nearly everything, and the stop list still waits.', 'bt-mcp' ); ?></p>
+			<?php if ( self::is_upgraded_site() ) : ?>
+				<p class="ss-muted" style="margin:10px 0 0"><?php esc_html_e( 'YOLO replaces the old full-autonomy checkbox: it runs nearly everything, and the stop list still waits.', 'bt-mcp' ); ?></p>
+			<?php endif; ?>
 		</section>
 		<?php
+	}
+
+	/**
+	 * Whether this site upgraded from an earlier version that had the old
+	 * full-autonomy checkbox.
+	 *
+	 * @return bool
+	 */
+	private static function is_upgraded_site() {
+		return '1' === (string) get_option( 'bt_mcp_upgraded_from_legacy', '' )
+			|| false !== get_option( 'bt_mcp_admin_autonomy', false );
 	}
 
 	/**
@@ -630,12 +657,44 @@ class BT_MCP_Admin_Screen {
 	private static function ov_connection_card() {
 		$checks = BT_MCP_Admin::preflight();
 		$rows   = array(
-			array( 'adapter', __( 'The MCP Adapter is on', 'bt-mcp' ), __( 'Install and activate the MCP Adapter plugin.', 'bt-mcp' ) ),
-			array( 'own_server', __( 'The connection address is registered', 'bt-mcp' ), __( 'Activate the MCP Adapter and set permalinks to a pretty option.', 'bt-mcp' ) ),
-			array( 'auth_header', __( "Your web host isn't blocking the agent", 'bt-mcp' ), __( 'Ask your host to pass the Authorization header, or add the rewrite rule in the connect guide.', 'bt-mcp' ), __( "No sign-in request on this page, so this cannot be confirmed here. Connect once with an Application Password to check it.", 'bt-mcp' ) ),
-			array( 'connecting_user', __( 'An account is allowed to connect', 'bt-mcp' ), __( 'Add at least one account under Advanced.', 'bt-mcp' ) ),
-			array( 'abilities', __( 'WordPress has the Abilities API', 'bt-mcp' ), __( 'Upgrade WordPress so the Abilities API exists.', 'bt-mcp' ) ),
-			array( 'well_known', __( 'Nothing else claims the connection address', 'bt-mcp' ), __( 'Deactivate the plugin that claims /.well-known.', 'bt-mcp' ) ),
+			array(
+				'key'     => 'adapter',
+				'ok'      => __( 'The MCP Adapter is on', 'bt-mcp' ),
+				'fail'    => __( 'The MCP Adapter is off', 'bt-mcp' ),
+				'fix'     => __( 'Install and activate the MCP Adapter plugin.', 'bt-mcp' ),
+			),
+			array(
+				'key'     => 'own_server',
+				'ok'      => __( 'The connection address is registered', 'bt-mcp' ),
+				'fail'    => __( 'The connection address is not registered', 'bt-mcp' ),
+				'fix'     => __( 'Activate the MCP Adapter and set permalinks to a pretty option.', 'bt-mcp' ),
+			),
+			array(
+				'key'     => 'auth_header',
+				'ok'      => __( "Your web host isn't blocking the agent", 'bt-mcp' ),
+				'fail'    => __( 'Your web host is blocking the agent', 'bt-mcp' ),
+				'fix'     => __( 'Ask your host to pass the Authorization header, or add the rewrite rule in the connect guide.', 'bt-mcp' ),
+				'unk'     => __( 'Web host sign-in header not checked yet', 'bt-mcp' ),
+				'unk_fix' => __( 'No sign-in request on this page, so this cannot be confirmed here. Connect once with an Application Password to check it.', 'bt-mcp' ),
+			),
+			array(
+				'key'     => 'connecting_user',
+				'ok'      => __( 'An account is allowed to connect', 'bt-mcp' ),
+				'fail'    => __( 'No account is allowed to connect', 'bt-mcp' ),
+				'fix'     => __( 'Add at least one account under Advanced.', 'bt-mcp' ),
+			),
+			array(
+				'key'     => 'abilities',
+				'ok'      => __( 'WordPress has the Abilities API', 'bt-mcp' ),
+				'fail'    => __( 'WordPress is missing the Abilities API', 'bt-mcp' ),
+				'fix'     => __( 'Upgrade WordPress so the Abilities API exists.', 'bt-mcp' ),
+			),
+			array(
+				'key'     => 'well_known',
+				'ok'      => __( 'Nothing else claims the connection address', 'bt-mcp' ),
+				'fail'    => __( 'Another plugin claims the connection address', 'bt-mcp' ),
+				'fix'     => __( 'Deactivate the plugin that claims /.well-known.', 'bt-mcp' ),
+			),
 		);
 		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- the recheck button is a plain link.
 		$checked = isset( $_GET['check'] ) ? __( 'Checked just now.', 'bt-mcp' ) : '';
@@ -645,20 +704,20 @@ class BT_MCP_Admin_Screen {
 			<ul class="ss-list">
 				<?php foreach ( $rows as $row ) : ?>
 					<?php
-					$check   = isset( $checks[ $row[0] ] ) ? $checks[ $row[0] ] : array( 'ok' => false );
+					$check   = isset( $checks[ $row['key'] ] ) ? $checks[ $row['key'] ] : array( 'ok' => false );
 					$ok      = ! empty( $check['ok'] );
 					$unknown = array_key_exists( 'ok', $check ) && null === $check['ok'];
 					?>
 					<li>
 						<?php if ( $ok ) : ?>
 							<svg width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="var(--leadtx)" stroke-width="2" role="img" aria-label="<?php esc_attr_e( 'OK', 'bt-mcp' ); ?>"><path d="M3 8.5l3.2 3.2L13 5"/></svg>
-							<span><?php echo esc_html( $row[1] ); ?></span>
+							<span><?php echo esc_html( $row['ok'] ); ?></span>
 						<?php elseif ( $unknown ) : ?>
 							<svg width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="var(--mut)" stroke-width="2" role="img" aria-label="<?php esc_attr_e( 'Not checked', 'bt-mcp' ); ?>"><path d="M3 8h10"/></svg>
-							<span><strong><?php echo esc_html( $row[1] ); ?></strong><br><?php echo esc_html( isset( $row[3] ) ? $row[3] : __( 'Test a connection to confirm.', 'bt-mcp' ) ); ?></span>
+							<span><strong><?php echo esc_html( isset( $row['unk'] ) ? $row['unk'] : $row['fail'] ); ?></strong><br><?php echo esc_html( isset( $row['unk_fix'] ) ? $row['unk_fix'] : __( 'Test a connection to confirm.', 'bt-mcp' ) ); ?></span>
 						<?php else : ?>
 							<svg width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="var(--warntx)" stroke-width="2" role="img" aria-label="<?php esc_attr_e( 'Needs a fix', 'bt-mcp' ); ?>"><path d="M8 2v8M8 13v.5"/></svg>
-							<span><strong><?php echo esc_html( $row[1] ); ?></strong><br><?php echo esc_html( $row[2] ); ?></span>
+							<span><strong><?php echo esc_html( $row['fail'] ); ?></strong><br><?php echo esc_html( $row['fix'] ); ?></span>
 						<?php endif; ?>
 					</li>
 				<?php endforeach; ?>
@@ -1018,18 +1077,29 @@ class BT_MCP_Admin_Screen {
 	 * @param string $state Policy state.
 	 */
 	private static function pl_group( $slug, $label, $list, $state ) {
+		$has_risky = false;
+		foreach ( $list as $row ) {
+			if ( in_array( (string) $row['category'], array( 'money', 'email' ), true ) ) {
+				$has_risky = true;
+				break;
+			}
+		}
 		?>
 		<form method="post" class="ss-group ss-track" data-submit-name="bt_mcp_save_ability_policy">
 			<?php wp_nonce_field( 'bt_mcp_save_ability_policy' ); ?>
 			<input type="hidden" name="bt_mcp_ability_policy_state" value="<?php echo esc_attr( $state ); ?>" />
 			<div class="ss-group-head">
 				<h3><?php echo esc_html( $label ); ?></h3>
-				<span class="ss-muted"><?php esc_html_e( 'Set all to', 'bt-mcp' ); ?></span>
-				<button type="submit" class="button" name="bt_mcp_ability_policy_all[<?php echo esc_attr( $slug ); ?>]" value="run" aria-label="<?php echo esc_attr( sprintf( __( 'Set all %s actions to Run', 'bt-mcp' ), $label ) ); ?>"><?php esc_html_e( 'Run', 'bt-mcp' ); ?></button>
-				<button type="submit" class="button" name="bt_mcp_ability_policy_all[<?php echo esc_attr( $slug ); ?>]" value="ask" aria-label="<?php echo esc_attr( sprintf( __( 'Set all %s actions to Ask', 'bt-mcp' ), $label ) ); ?>"><?php esc_html_e( 'Ask', 'bt-mcp' ); ?></button>
-				<button type="submit" class="button" name="bt_mcp_ability_policy_all[<?php echo esc_attr( $slug ); ?>]" value="block" aria-label="<?php echo esc_attr( sprintf( __( 'Set all %s actions to Block', 'bt-mcp' ), $label ) ); ?>"><?php esc_html_e( 'Block', 'bt-mcp' ); ?></button>
+				<div class="ss-group-bulk">
+					<span class="ss-muted"><?php esc_html_e( 'Set all to', 'bt-mcp' ); ?></span>
+					<button type="submit" class="button" name="bt_mcp_ability_policy_all[<?php echo esc_attr( $slug ); ?>]" value="run" aria-label="<?php echo esc_attr( sprintf( __( 'Set all %s actions to Run', 'bt-mcp' ), $label ) ); ?>"><?php esc_html_e( 'Run', 'bt-mcp' ); ?></button>
+					<button type="submit" class="button" name="bt_mcp_ability_policy_all[<?php echo esc_attr( $slug ); ?>]" value="ask" aria-label="<?php echo esc_attr( sprintf( __( 'Set all %s actions to Ask', 'bt-mcp' ), $label ) ); ?>"><?php esc_html_e( 'Ask', 'bt-mcp' ); ?></button>
+					<button type="submit" class="button" name="bt_mcp_ability_policy_all[<?php echo esc_attr( $slug ); ?>]" value="block" aria-label="<?php echo esc_attr( sprintf( __( 'Set all %s actions to Block', 'bt-mcp' ), $label ) ); ?>"><?php esc_html_e( 'Block', 'bt-mcp' ); ?></button>
+				</div>
 			</div>
-			<label class="ss-inline ss-group-confirm"><input type="checkbox" name="bt_mcp_ability_policy_all_confirm[<?php echo esc_attr( $slug ); ?>]" value="1" /> <?php esc_html_e( 'Confirm Run for money or email actions in this group', 'bt-mcp' ); ?></label>
+			<?php if ( $has_risky ) : ?>
+				<label class="ss-inline ss-group-confirm"><input type="checkbox" name="bt_mcp_ability_policy_all_confirm[<?php echo esc_attr( $slug ); ?>]" value="1" /> <?php esc_html_e( 'Confirm Run for money or email actions in this group', 'bt-mcp' ); ?></label>
+			<?php endif; ?>
 			<?php foreach ( $list as $row ) : ?>
 				<?php self::pl_row( $row ); ?>
 			<?php endforeach; ?>
@@ -1225,7 +1295,7 @@ class BT_MCP_Admin_Screen {
 				<p class="ss-muted"><?php esc_html_e( 'No account can connect right now. Add one below.', 'bt-mcp' ); ?></p>
 			<?php else : ?>
 				<div class="ss-table-wrap">
-					<table class="ss-table">
+					<table class="ss-table ss-table--stacked">
 						<thead><tr>
 							<th scope="col"><?php esc_html_e( 'Account', 'bt-mcp' ); ?></th>
 							<th scope="col"><?php esc_html_e( 'Password', 'bt-mcp' ); ?></th>
@@ -1265,9 +1335,9 @@ class BT_MCP_Admin_Screen {
 		?>
 		<tr>
 			<th scope="row"><?php echo esc_html( $login ); ?></th>
-			<td><?php echo esc_html( '' !== $uuid ? sprintf( __( 'Only password ending %s', 'bt-mcp' ), substr( $uuid, -4 ) ) : __( 'Any password on the account', 'bt-mcp' ) ); ?></td>
-			<td><?php echo esc_html( $limit ); ?></td>
-			<td>
+			<td data-label="<?php esc_attr_e( 'Password', 'bt-mcp' ); ?>"><?php echo esc_html( '' !== $uuid ? sprintf( __( 'Only password ending %s', 'bt-mcp' ), substr( $uuid, -4 ) ) : __( 'Any password on the account', 'bt-mcp' ) ); ?></td>
+			<td data-label="<?php esc_attr_e( 'Limit', 'bt-mcp' ); ?>"><?php echo esc_html( $limit ); ?></td>
+			<td class="ss-cell-action">
 				<form method="post">
 					<?php wp_nonce_field( 'bt_mcp_account_remove' ); ?>
 					<input type="hidden" name="bt_mcp_account_user" value="<?php echo esc_attr( (string) $user_id ); ?>" />
@@ -1404,9 +1474,9 @@ class BT_MCP_Admin_Screen {
 						<?php $bound = isset( $seat['app_password_uuid'] ) ? (string) $seat['app_password_uuid'] : ''; ?>
 						<tr>
 							<th scope="row"><?php echo esc_html( (string) $seat['preset'] ); ?></th>
-							<td><?php echo esc_html( (string) $seat['user_id'] ); ?></td>
-							<td><?php echo esc_html( self::scope_text( BT_MCP_Presets::scope_for_preset( (string) $seat['preset'] ) ) ); ?></td>
-							<td>
+							<td data-label="<?php esc_attr_e( 'Account', 'bt-mcp' ); ?>"><?php echo esc_html( (string) $seat['user_id'] ); ?></td>
+							<td data-label="<?php esc_attr_e( 'Can do', 'bt-mcp' ); ?>"><?php echo esc_html( self::scope_text( BT_MCP_Presets::scope_for_preset( (string) $seat['preset'] ) ) ); ?></td>
+							<td data-label="<?php esc_attr_e( 'Password', 'bt-mcp' ); ?>">
 								<?php echo esc_html( '' !== $bound ? sprintf( __( 'Limited to %s', 'bt-mcp' ), BT_MCP_Presets::mask_uuid( $bound ) ) : __( 'Any password on the account', 'bt-mcp' ) ); ?>
 								<form method="post" style="margin-top:6px;display:flex;flex-wrap:wrap;gap:6px">
 									<?php wp_nonce_field( 'bt_mcp_preset_bind' ); ?>
@@ -1416,8 +1486,8 @@ class BT_MCP_Admin_Screen {
 									<button type="submit" name="bt_mcp_preset_bind" class="button" value="1"><?php esc_html_e( 'Bind', 'bt-mcp' ); ?></button>
 								</form>
 							</td>
-							<td><?php echo esc_html( (string) $seat['created_at'] ); ?></td>
-							<td>
+							<td data-label="<?php esc_attr_e( 'Created', 'bt-mcp' ); ?>"><?php echo esc_html( (string) $seat['created_at'] ); ?></td>
+							<td class="ss-cell-action">
 								<form method="post">
 									<?php wp_nonce_field( 'bt_mcp_preset_revoke' ); ?>
 									<input type="hidden" name="bt_mcp_preset_seat" value="<?php echo esc_attr( (string) $seat['id'] ); ?>" />
@@ -1528,13 +1598,19 @@ class BT_MCP_Admin_Screen {
 							$detail = (string) preg_replace( '/\buuid\s+[0-9a-z]+(?:-[0-9a-z]+)*(?:\s*->\s*[0-9a-z]+(?:-[0-9a-z]+)*)?/i', 'uuid [masked]', $detail );
 						}
 						?>
+						<?php
+						$row_uid = (int) $row['user_id'];
+						$acct    = $row_uid <= 0
+							? __( 'Second Shift', 'bt-mcp' )
+							: ( class_exists( 'BT_MCP_Accounts' ) ? BT_MCP_Accounts::user_label( $row_uid ) : (string) $row_uid );
+						?>
 						<tr>
-							<td><?php echo esc_html( (string) $row['logged_at'] ); ?></td>
-							<td><?php echo esc_html( class_exists( 'BT_MCP_Accounts' ) ? BT_MCP_Accounts::user_label( (int) $row['user_id'] ) : (string) (int) $row['user_id'] ); ?></td>
-							<td><?php echo esc_html( $tool ); ?></td>
-							<td><?php echo esc_html( isset( $row['target'] ) ? (string) $row['target'] : '' ); ?></td>
-							<td><?php echo esc_html( (string) $row['result'] ); ?></td>
-							<td><?php echo esc_html( $detail ); ?></td>
+							<td data-label="<?php esc_attr_e( 'Time', 'bt-mcp' ); ?>"><?php echo esc_html( (string) $row['logged_at'] ); ?></td>
+							<td data-label="<?php esc_attr_e( 'Account', 'bt-mcp' ); ?>"><?php echo esc_html( $acct ); ?></td>
+							<td data-label="<?php esc_attr_e( 'Action', 'bt-mcp' ); ?>"><?php echo esc_html( $tool ); ?></td>
+							<td data-label="<?php esc_attr_e( 'Target', 'bt-mcp' ); ?>"><?php echo esc_html( isset( $row['target'] ) ? (string) $row['target'] : '' ); ?></td>
+							<td data-label="<?php esc_attr_e( 'Result', 'bt-mcp' ); ?>"><?php echo esc_html( (string) $row['result'] ); ?></td>
+							<td data-label="<?php esc_attr_e( 'Detail', 'bt-mcp' ); ?>"><?php echo esc_html( $detail ); ?></td>
 						</tr>
 					<?php endforeach; ?>
 					</tbody>

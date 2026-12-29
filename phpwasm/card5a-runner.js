@@ -98,6 +98,7 @@ const GROUPS = [
   'test_held_email_token_and_queue_limits',
   'test_health_unknown_backup_chip_and_look_readback',
   'test_approve_failure_message_and_b7_reason',
+  'test_screen_truth_fixes',
 ];
 
 function walk(dir, out = []) {

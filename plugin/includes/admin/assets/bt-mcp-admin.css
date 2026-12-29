@@ -279,15 +279,16 @@ body.bt-mcp-screen #wpbody-content > .notice { margin: 0 20px 12px; }
 
 .ss .regular-text, .ss .small-text, .ss select, .ss input[type=number], .ss input[type=text], .ss input[type=url] {
 	min-height: 40px; border: 1px solid var(--fld); border-radius: 2px; padding: 0 12px;
-	background: var(--card); color: var(--ink); max-width: 100%; box-shadow: none;
+	background: var(--card); color: var(--ink); max-width: 100%; min-width: 0; box-shadow: none;
 }
+.ss .regular-text { width: 100%; max-width: 260px; }
 .ss .small-text { width: 96px; }
 .ss select option { color: #10161D; background: #fff; }
 .ss .ss-field { min-height: 40px; border: 1px solid var(--fld); border-radius: 2px; padding: 0 12px; background: var(--card); color: var(--ink); max-width: 100%; }
 .ss textarea { background: var(--card); color: var(--ink); border: 1px solid var(--fld); border-radius: 2px; }
 .ss .ss-form-row { display: flex; flex-direction: column; gap: 4px; margin: 0 0 12px; }
 .ss .ss-form-row > span:first-child, .ss .ss-label { font-weight: 600; color: var(--ink); }
-.ss .ss-inline { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ss .ss-inline { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; max-width: 100%; min-width: 0; }
 .ss .ss-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; align-items: center; }
 
 .ss-seg-group { display: inline-flex; border: 1px solid var(--edge); border-radius: 2px; overflow: hidden; }
@@ -322,13 +323,14 @@ body.bt-mcp-screen #wpbody-content > .notice { margin: 0 20px 12px; }
 .ss-group { background: var(--card); border: 1px solid var(--box); border-radius: 2px; padding: 20px 24px; }
 .ss-group-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding-bottom: 10px; }
 .ss-group-head h3 { margin: 0; font-size: 16px; flex: 1 1 160px; color: var(--ink); }
+.ss-group-bulk { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .ss-group-confirm { margin: 0 0 12px; color: var(--mut); font-size: 13px; }
 .ss-policy-row { border-top: 1px solid var(--line); padding: 14px 0; }
 .ss-policy-row .ss-policy-line { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 20px; }
 .ss-policy-text { flex: 1 1 260px; min-width: 0; }
 .ss-policy-name { display: block; font-weight: 600; font-size: 14px; }
 .ss-confirm { display: flex; align-items: flex-start; gap: 8px; }
-.ss-actions-row { display: flex; flex-wrap: wrap; gap: 8px; }
+.ss-actions-row { display: flex; flex-wrap: wrap; gap: 10px 12px; align-items: center; }
 
 .ss-filters { display: flex; flex-wrap: wrap; gap: 8px; }
 .ss-filters .button[aria-pressed=true] { background: var(--inv); color: var(--oninv); border-color: var(--inv); }
@@ -336,7 +338,7 @@ body.bt-mcp-screen #wpbody-content > .notice { margin: 0 20px 12px; }
 .ss-log { list-style: none; margin: 0; padding: 4px 24px; background: var(--card); border: 1px solid var(--box); border-radius: 2px; }
 .ss-log li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 20px; padding: 16px 0; border-top: 1px solid var(--line); }
 .ss-log li:first-child { border-top: 0; }
-.ss-log-time { flex: 0 0 96px; color: var(--mut); }
+.ss-log-time { flex: 0 0 124px; white-space: nowrap; color: var(--mut); }
 .ss-log-what { flex: 1 1 280px; min-width: 0; }
 .ss-log-what strong { display: block; font-weight: 600; font-size: 14px; }
 .ss-log-state { flex: 0 0 104px; font-size: 14px; font-weight: 600; text-align: center; border-radius: 2px; padding: 4px 0; background: var(--okbg); color: var(--okt); }
@@ -347,13 +349,21 @@ body.bt-mcp-screen #wpbody-content > .notice { margin: 0 20px 12px; }
 .ss-log-undo .ss-muted { font-size: 13px; }
 
 .ss-adv-grid > * { min-width: 0; }
-.ss-table-wrap { max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
-.ss-table { width: 100%; min-width: 520px; border-collapse: separate; border-spacing: 0; text-align: left; }
-.ss-table .regular-text { max-width: 220px; width: 100%; min-width: 120px; }
-.ss-table th, .ss-table td { text-align: left; vertical-align: top; }
+.ss-table-wrap { width: 100%; max-width: 100%; }
+.ss-table { width: 100%; border-collapse: separate; border-spacing: 0; text-align: left; }
+.ss-table .regular-text { max-width: 220px; width: 100%; min-width: 0; }
+.ss-table th, .ss-table td { text-align: left; vertical-align: top; overflow-wrap: anywhere; word-break: break-word; }
 .ss-table thead th { padding: 10px 12px 10px 0; color: var(--mut); font-weight: 600; }
 .ss-table tbody th, .ss-table tbody td { border-top: 1px solid var(--line); padding: 14px 12px 14px 0; }
 .ss-table tbody th { font-weight: 600; }
+.ss-table--stacked thead { display: none; }
+.ss-table--stacked, .ss-table--stacked tbody, .ss-table--stacked tr, .ss-table--stacked th, .ss-table--stacked td { display: block; width: 100%; box-sizing: border-box; }
+.ss-table--stacked tbody tr { border-top: 1px solid var(--line); padding: 12px 0; }
+.ss-table--stacked tbody tr:first-child { border-top: 0; padding-top: 4px; }
+.ss-table--stacked tbody th, .ss-table--stacked tbody td { border-top: 0; padding: 3px 0; }
+.ss-table--stacked tbody td[data-label]::before { content: attr(data-label) ": "; font-weight: 600; color: var(--mut); }
+.ss-table--stacked tbody td.ss-cell-action { padding-top: 8px; }
+.ss-table--stacked tbody td.ss-cell-action form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 
 /* WordPress notices, kept as WordPress's own boxes. */
 .ss .notice { margin: 0 0 16px; }
@@ -382,7 +392,23 @@ body.bt-mcp-screen #wpbody-content > .notice { margin: 0 20px 12px; }
 	.ss .card, .ss-card, .ss-group { padding: 16px; }
 	.ss-col-main, .ss-col-side { flex: 1 1 100%; }
 	.ss-log { padding: 4px 14px; }
+	.ss-log-time { flex: 0 0 auto; }
 	.ss-log-undo { flex: 1 1 100px; }
 	.ss-dl { grid-template-columns: 1fr; gap: 2px 0; }
 	.ss-dl dd { margin: 0 0 8px; }
+	.ss-group-head { gap: 8px; }
+	.ss-group-head h3 { flex: 1 0 100%; }
+	.ss-group-bulk { width: 100%; flex-wrap: nowrap; gap: 6px; }
+	.ss-group-bulk .ss-muted { font-size: 13px; white-space: nowrap; }
+	.ss-group-bulk .button { padding: 0 12px; min-height: 36px; }
+	.ss .regular-text, .ss select { width: 100%; max-width: 100%; }
+	.ss .ss-actions-row > label.ss-inline { width: 100%; }
+	.ss-table thead { display: none; }
+	.ss-table, .ss-table tbody, .ss-table tr, .ss-table th, .ss-table td { display: block; width: 100%; box-sizing: border-box; }
+	.ss-table tbody tr { border-top: 1px solid var(--line); padding: 12px 0; }
+	.ss-table tbody tr:first-child { border-top: 0; padding-top: 4px; }
+	.ss-table tbody th, .ss-table tbody td { border-top: 0; padding: 3px 0; }
+	.ss-table tbody td[data-label]::before { content: attr(data-label) ": "; font-weight: 600; color: var(--mut); }
+	.ss-table tbody td.ss-cell-action { padding-top: 8px; }
+	.ss-table tbody td.ss-cell-action form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 }
