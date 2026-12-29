@@ -73,6 +73,7 @@ const GROUPS = [
   'test_crash_recovery',
   'test_unknown_report_top',
   'test_snippet_safe_mode_constant',
+  'test_change_guard_hardening',
 ];
 
 function walk(dir, out = []) {

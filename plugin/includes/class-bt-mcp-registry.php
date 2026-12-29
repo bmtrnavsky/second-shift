@@ -1391,14 +1391,6 @@ public static function search_tools( $args ) {
 	private static $site_check_passed = false;
 
 	/**
-	 * Snapshot taken by the Smart before-check, reusable by the handler so
-	 * the pages are fetched once before the change.
-	 *
-	 * @var array|null
-	 */
-	private static $site_check_snapshot = null;
-
-	/**
 	 * True while the handler runs inside a call the owner approved (queue
 	 * approval, open row or token), so backup gates let the decision stand.
 	 *
@@ -1425,15 +1417,6 @@ public static function search_tools( $args ) {
 	}
 
 	/**
-	 * The before snapshot from the Smart site check, when it passed.
-	 *
-	 * @return array|null
-	 */
-	public static function site_check_snapshot() {
-		return self::$site_check_passed && is_array( self::$site_check_snapshot ) ? self::$site_check_snapshot : null;
-	}
-
-	/**
 	 * Smart waits under rule HC when the site check cannot run before a
 	 * snippet activation. Returns the park verdict, or false to go on.
 	 *
@@ -1441,8 +1424,7 @@ public static function search_tools( $args ) {
 	 * @return array|false
 	 */
 	private static function smart_site_check( $args ) {
-		self::$site_check_passed   = false;
-		self::$site_check_snapshot = null;
+		self::$site_check_passed = false;
 		if ( ! class_exists( 'BT_MCP_Snippets_Adapter' ) || '' !== BT_MCP_Snippets_Adapter::unavailable_reason() ) {
 			return false;
 		}
@@ -1465,8 +1447,7 @@ public static function search_tools( $args ) {
 		$targets = BT_MCP_Site_Check::targets_from_urls( bt_mcp_snippets_probe_urls( $scope ) );
 		$probe   = BT_MCP_Site_Check::snapshot( $targets );
 		if ( 'ok' === $probe['state'] ) {
-			self::$site_check_passed   = true;
-			self::$site_check_snapshot = $probe;
+			self::$site_check_passed = true;
 			return false;
 		}
 		if ( 'unknown' !== $probe['state'] ) {

@@ -480,8 +480,8 @@ class BT_MCP_Morning_Report {
 				sprintf( __( '%d email(s) were sent without asking while the customer email switch is on.', 'bt-mcp' ), (int) $data['sent'] ),
 			);
 		}
-		$listed = self::listed_noted_count( $data['noted'] ) + max( 0, $data['noted_total'] - count( $data['noted'] ) );
-		$others = self::other_calls_count( $data['audit_rows'], $listed + $data['missing'] );
+		$unlinked = max( 0, $data['noted_total'] - count( $data['noted'] ) );
+		$others   = self::other_calls_count( $data['audit_rows'], $data['noted'], $unlinked + $data['missing'] );
 		if ( $others > 0 || $data['audit_left'] > 0 ) {
 			$sections[ __( 'Everything else', 'bt-mcp' ) ] = self::other_lines( $others, $data['audit_left'] );
 		}
@@ -709,39 +709,43 @@ class BT_MCP_Morning_Report {
 	}
 
 	/**
-	 * Noted rows whose original call has an audit row, so the everything-else
-	 * count does not list the same risky call twice.
-	 *
-	 * @param array $noted Queue rows.
-	 * @return int
-	 */
-	private static function listed_noted_count( $noted ) {
-		$n = 0;
-		foreach ( $noted as $row ) {
-			if ( ! empty( $row['result_audit_id'] ) ) {
-				++$n;
-			}
-		}
-		return $n;
-	}
-
-	/**
 	 * Successful tool calls not listed in another section.
 	 *
-	 * @param array $rows   Audit rows in the window.
-	 * @param int   $listed Calls already listed as risky (or missing details).
+	 * A noted call is subtracted only when its audit row is in the count, so
+	 * a call listed elsewhere (like an unknown-health update) neither adds to
+	 * nor subtracts from this total.
+	 *
+	 * @param array $rows         Audit rows in the window.
+	 * @param array $noted        Noted queue rows in the window.
+	 * @param int   $other_listed Calls listed without a matching audit row
+	 *                            (missing details) plus unlinked notes.
 	 * @return int
 	 */
-	private static function other_calls_count( $rows, $listed ) {
-		$total = 0;
+	private static function other_calls_count( $rows, $noted, $other_listed ) {
+		$total    = 0;
+		$excluded = array();
 		foreach ( $rows as $row ) {
 			$tool   = isset( $row['tool_name'] ) ? (string) $row['tool_name'] : '';
 			$detail = isset( $row['detail'] ) ? (string) $row['detail'] : '';
-			if ( 0 === strpos( $tool, 'wp_' ) && isset( $row['result'] ) && 'ok' === $row['result'] && false === strpos( $detail, 'health=unknown' ) ) {
-				++$total;
+			if ( 0 !== strpos( $tool, 'wp_' ) || ! isset( $row['result'] ) || 'ok' !== $row['result'] ) {
+				continue;
+			}
+			if ( false !== strpos( $detail, 'health=unknown' ) ) {
+				if ( ! empty( $row['id'] ) ) {
+					$excluded[ (int) $row['id'] ] = true;
+				}
+				continue;
+			}
+			++$total;
+		}
+		$noted_here = 0;
+		foreach ( (array) $noted as $note ) {
+			$ref = isset( $note['result_audit_id'] ) ? (int) $note['result_audit_id'] : 0;
+			if ( $ref > 0 && ! isset( $excluded[ $ref ] ) ) {
+				++$noted_here;
 			}
 		}
-		return max( 0, $total - (int) $listed );
+		return max( 0, $total - $noted_here - (int) $other_listed );
 	}
 
 	/**

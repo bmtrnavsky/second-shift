@@ -124,7 +124,11 @@ class BT_MCP_Site_Check {
 	 * @return bool
 	 */
 	private static function has_content( $body ) {
-		$text = function_exists( 'wp_strip_all_tags' ) ? wp_strip_all_tags( (string) $body ) : strip_tags( (string) $body ); // phpcs:ignore WordPress.WP.AlternativeFunctions.strip_tags_strip_tags -- fallback only.
+		$body = (string) $body;
+		if ( preg_match( '/<(img|picture|video|audio|iframe|object|embed|svg|canvas)\b/i', $body ) ) {
+			return true;
+		}
+		$text = function_exists( 'wp_strip_all_tags' ) ? wp_strip_all_tags( $body ) : strip_tags( $body ); // phpcs:ignore WordPress.WP.AlternativeFunctions.strip_tags_strip_tags -- fallback only.
 		return '' !== trim( $text );
 	}
 
@@ -305,7 +309,17 @@ class BT_MCP_Site_Check {
 	public static function compare( $before, $after ) {
 		$failed  = array();
 		$notes   = array();
-		$unknown = false;
+		// The site could fetch itself before the change when at least one
+		// baseline page answered at all. Only a site with no answer from any
+		// page is unknown.
+		$reachable = false;
+		foreach ( (array) ( isset( $before['pages'] ) ? $before['pages'] : array() ) as $base_page ) {
+			if ( isset( $base_page['status'] ) && null !== $base_page['status'] ) {
+				$reachable = true;
+				break;
+			}
+		}
+		$unknown = ! $reachable;
 		foreach ( $after['pages'] as $key => $page ) {
 			$was = isset( $before['pages'][ $key ] ) ? $before['pages'][ $key ] : null;
 			if ( ! $was ) {
@@ -327,9 +341,6 @@ class BT_MCP_Site_Check {
 				continue;
 			}
 			$notes[ $key ] = 'could not be fetched before the change';
-			if ( self::is_home( $key, $page ) ) {
-				$unknown = true;
-			}
 		}
 		if ( $failed ) {
 			return array(

@@ -669,3 +669,174 @@ function test_snippet_safe_mode_constant() {
 	c4_ok( defined( 'CODE_SNIPPETS_SAFE_MODE' ), 'snippet recovery defines CODE_SNIPPETS_SAFE_MODE for this visit' );
 	c4_eq( get_option( 'bt_mcp_open_change', false ), false, 'snippet recovery clears the marker' );
 }
+
+function test_change_guard_hardening() {
+	// Baseline home timeout while login and ajax answer: the site can fetch
+	// itself, so a later healthy home is a note, not unknown.
+	c4_reset();
+	$GLOBALS['remote_get_handler'] = static function ( $url ) {
+		$path = (string) parse_url( $url, PHP_URL_PATH );
+		if ( '/' === $path ) {
+			return new WP_Error( 'http_request_failed', 'cURL error 28: timed out' );
+		}
+		return array( 'response' => array( 'code' => 200 ), 'body' => '<html>ok</html>' );
+	};
+	$before = BT_MCP_Site_Check::snapshot();
+	$GLOBALS['remote_get_handler'] = 'c4_site_handler';
+	$after = BT_MCP_Site_Check::after( $before );
+	$cmp   = BT_MCP_Site_Check::compare( $before, $after );
+	c4_eq( $cmp['state'], 'ok', 'baseline home timeout with other pages answering is not unknown' );
+	c4_ok( isset( $cmp['notes']['home'] ), 'baseline home timeout is noted' );
+
+	// Every baseline target unreachable: unknown, even with no home target.
+	$GLOBALS['remote_get_handler'] = static function () {
+		return new WP_Error( 'http_request_failed', 'cURL error 7: Failed to connect' );
+	};
+	$before = BT_MCP_Site_Check::snapshot( array( 'ajax' => admin_url( 'admin-ajax.php' ) ) );
+	$after  = BT_MCP_Site_Check::after( $before, array( 'ajax' => admin_url( 'admin-ajax.php' ) ) );
+	$cmp    = BT_MCP_Site_Check::compare( $before, $after );
+	c4_eq( $cmp['state'], 'unknown', 'an unreachable baseline with no home target is unknown' );
+
+	// Image-only home page counts as content before the change.
+	$GLOBALS['blank_home'] = false;
+	$GLOBALS['remote_get_handler'] = static function ( $url ) {
+		$path = (string) parse_url( $url, PHP_URL_PATH );
+		if ( '/' === $path ) {
+			return array(
+				'response' => array( 'code' => 200 ),
+				'body'     => ! empty( $GLOBALS['blank_home'] ) ? '<html><body></body></html>' : '<html><body><img src="a.jpg"></body></html>',
+			);
+		}
+		return array( 'response' => array( 'code' => 200 ), 'body' => '<html>ok</html>' );
+	};
+	$before = BT_MCP_Site_Check::snapshot();
+	$GLOBALS['blank_home'] = true;
+	$after = BT_MCP_Site_Check::after( $before );
+	$cmp   = BT_MCP_Site_Check::compare( $before, $after );
+	c4_eq( $cmp['state'], 'failed', 'an image-only home page that becomes blank fails' );
+
+	// Protection-file failure refuses the copy and changes nothing.
+	c4_reset();
+	$GLOBALS['remote_get_handler'] = 'c4_site_handler';
+	$GLOBALS['active_plugins']     = array( 'hello-dolly/hello.php' );
+	c4_offer_plugin( 'hello-dolly/hello.php', '1.8' );
+	$protect_fail = static function ( $value, $point ) {
+		return 'protect' === $point ? 'protect' : $value;
+	};
+	add_filter( 'bt_mcp_test_change_failure', $protect_fail, 10, 2 );
+	$r = bt_mcp_handle_wp_update_plugin( array( 'plugin' => 'hello-dolly/hello.php' ) );
+	remove_filter( 'bt_mcp_test_change_failure', $protect_fail, 10 );
+	c4_code( $r, 'bt_mcp_backup_copy_failed', 'a protection write failure refuses the copy' );
+	c4_eq( c4_edata( $r, 'status' ), 507, 'protection failure is 507' );
+	c4_eq( c4_backups(), array(), 'protection failure removes the copy folder' );
+	c4_ok( false !== strpos( (string) file_get_contents( c4_plugin_file( 'hello-dolly/hello.php' ) ), 'OLD_VERSION' ), 'nothing changed when protection fails' );
+
+	// Active plugin order could not be saved: refuse before the swap.
+	c4_reset();
+	$GLOBALS['remote_get_handler'] = 'c4_site_handler';
+	$GLOBALS['active_plugins']     = array( 'akismet/akismet.php', 'bt-mcp/bt-mcp.php', 'hello-dolly/hello.php' );
+	c4_offer_plugin( 'hello-dolly/hello.php', '1.8' );
+	$order_fail = static function ( $value, $point ) {
+		return 'order' === $point ? 'order' : $value;
+	};
+	add_filter( 'bt_mcp_test_change_failure', $order_fail, 10, 2 );
+	$r = bt_mcp_handle_wp_update_plugin( array( 'plugin' => 'hello-dolly/hello.php' ) );
+	remove_filter( 'bt_mcp_test_change_failure', $order_fail, 10 );
+	c4_code( $r, 'bt_mcp_plugin_order_failed', 'a failed plugin-order save refuses the update' );
+	c4_eq( c4_backups(), array(), 'order failure removes the copy' );
+	c4_eq( get_option( 'bt_mcp_open_change', false ), false, 'order failure leaves no marker' );
+	c4_eq( BT_MCP_Change_Lock::held(), false, 'order failure releases the lock' );
+	c4_ok( false !== strpos( (string) file_get_contents( c4_plugin_file( 'hello-dolly/hello.php' ) ), 'OLD_VERSION' ), 'order failure changes nothing' );
+
+	// A committed marker left by an interrupted cleanup keeps the new files.
+	c4_reset();
+	$GLOBALS['remote_get_handler'] = 'c4_site_handler';
+	$GLOBALS['active_plugins']     = array( 'hello-dolly/hello.php' );
+	$ctx = BT_MCP_Change_Guard::begin_update( 'plugin', 'hello-dolly/hello.php' );
+	c4_noerr( $ctx, 'guard begins an update for the committed marker test' );
+	file_put_contents( c4_plugin_file( 'hello-dolly/hello.php' ), "<?php\n// New kept version\n" );
+	$marker              = $ctx['marker'];
+	$marker['committed'] = true;
+	update_option( 'bt_mcp_open_change', $marker, false );
+	BT_MCP_Change_Lock::release();
+	c4_eq( BT_MCP_Change_Guard::early_recovery(), true, 'committed marker recovery runs' );
+	c4_ok( false !== strpos( (string) file_get_contents( c4_plugin_file( 'hello-dolly/hello.php' ) ), 'New kept version' ), 'committed recovery keeps the new files' );
+	c4_eq( get_option( 'bt_mcp_open_change', false ), false, 'committed recovery clears the marker' );
+	c4_eq( c4_backups(), array(), 'committed recovery removes the leftover copy' );
+
+	// A restore interrupted after the rename finishes on the next request.
+	c4_reset();
+	$GLOBALS['remote_get_handler'] = 'c4_site_handler';
+	$GLOBALS['active_plugins']     = array( 'hello-dolly/hello.php' );
+	$ctx = BT_MCP_Change_Guard::begin_update( 'plugin', 'hello-dolly/hello.php' );
+	c4_noerr( $ctx, 'guard begins an update for the interrupted restore test' );
+	$marker              = $ctx['marker'];
+	$marker['restoring'] = true;
+	update_option( 'bt_mcp_open_change', $marker, false );
+	file_put_contents( c4_plugin_file( 'hello-dolly/hello.php' ), "<?php\n// OLD_VERSION restored\n" );
+	BT_MCP_Change_Guard::remove_path( $ctx['marker']['undo']['backup_dir'] );
+	BT_MCP_Change_Lock::release();
+	c4_eq( BT_MCP_Change_Guard::early_recovery(), true, 'an interrupted restore completes on the next request' );
+	c4_eq( get_option( 'bt_mcp_open_change', false ), false, 'interrupted restore clears the marker' );
+	c4_ok( false !== strpos( (string) file_get_contents( c4_plugin_file( 'hello-dolly/hello.php' ) ), 'OLD_VERSION restored' ), 'restored files stay in place' );
+
+	// Shutdown must not restore when this request lost the lock.
+	c4_reset();
+	$GLOBALS['remote_get_handler'] = 'c4_site_handler';
+	$GLOBALS['active_plugins']     = array( 'hello-dolly/hello.php' );
+	$ctx = BT_MCP_Change_Guard::begin_update( 'plugin', 'hello-dolly/hello.php' );
+	c4_noerr( $ctx, 'guard begins an update for the shutdown lock test' );
+	file_put_contents( c4_plugin_file( 'hello-dolly/hello.php' ), "<?php\n// NEW_VERSION\n" );
+	BT_MCP_Change_Lock::release();
+	BT_MCP_Change_Guard::shutdown_recovery();
+	c4_eq( get_option( 'bt_mcp_open_change', false ), $ctx['marker'], 'shutdown without the lock keeps the marker' );
+	c4_ok( false !== strpos( (string) file_get_contents( c4_plugin_file( 'hello-dolly/hello.php' ) ), 'NEW_VERSION' ), 'shutdown without the lock does not touch files' );
+	BT_MCP_Change_Guard::early_recovery();
+	c4_eq( get_option( 'bt_mcp_open_change', false ), false, 'next request still recovers after that shutdown' );
+
+	// Upgrader error on an unreachable site rolls the old files back.
+	c4_reset();
+	$GLOBALS['active_plugins']     = array( 'hello-dolly/hello.php' );
+	$GLOBALS['remote_get_handler'] = static function () {
+		return new WP_Error( 'http_request_failed', 'cURL error 7: Failed to connect' );
+	};
+	$GLOBALS['upgrade_fails']      = array( 'hello-dolly/hello.php' => true );
+	$GLOBALS['upgrade_writer']     = static function ( $kind, $plugin ) {
+		if ( 'plugin' === $kind ) {
+			file_put_contents( c4_plugin_file( $plugin ), "<?php\n// NEW_VERSION partial\n" );
+		}
+	};
+	c4_offer_plugin( 'hello-dolly/hello.php', '1.8' );
+	$r = bt_mcp_handle_wp_update_plugin( array( 'plugin' => 'hello-dolly/hello.php' ) );
+	unset( $GLOBALS['upgrade_fails'] );
+	c4_code( $r, 'bt_mcp_update_rolled_back', 'upgrader error on an unreachable site rolls back' );
+	c4_ok( false !== strpos( (string) file_get_contents( c4_plugin_file( 'hello-dolly/hello.php' ) ), 'OLD_VERSION' ), 'partial files are put back after an unreachable upgrader error' );
+	c4_eq( c4_backups(), array(), 'the copy is removed after that rollback' );
+
+	// Another request saving the plugin list during an open change keeps
+	// Second Shift first.
+	c4_reset();
+	update_option( 'bt_mcp_open_change', array( 'id' => 'busy1', 'type' => 'plugin_update' ), false );
+	$GLOBALS['active_plugins'] = array( 'akismet/akismet.php', 'bt-mcp/bt-mcp.php' );
+	$GLOBALS['lock_busy']      = true;
+	$GLOBALS['lock_owner']     = 999;
+	c4_eq( BT_MCP_Change_Guard::early_recovery(), false, 'a busy open change is left alone' );
+	update_option( 'active_plugins', array( 'akismet/akismet.php', 'bt-mcp/bt-mcp.php' ) );
+	$now = array_values( (array) get_option( 'active_plugins', array() ) );
+	c4_eq( $now[0], 'bt-mcp/bt-mcp.php', 'a visitor save during an open change keeps Second Shift first' );
+	$GLOBALS['lock_busy']  = false;
+	$GLOBALS['lock_owner'] = 0;
+	delete_option( 'bt_mcp_open_change' );
+
+	// Morning report: an unknown-health noted call does not subtract from the
+	// count of unrelated successful calls.
+	$m = new ReflectionMethod( 'BT_MCP_Morning_Report', 'other_calls_count' );
+	$m->setAccessible( true );
+	$rows   = array(
+		array( 'id' => 11, 'tool_name' => 'wp_update_plugin', 'result' => 'ok', 'detail' => 'undo=1 health=unknown' ),
+		array( 'id' => 12, 'tool_name' => 'wp_update_post', 'result' => 'ok', 'detail' => 'undo=2' ),
+	);
+	$noted  = array( array( 'result_audit_id' => 11 ) );
+	$others = $m->invoke( null, $rows, $noted, 0 );
+	c4_eq( $others, 1, 'unknown-health noted call is not subtracted from unrelated successful calls' );
+}

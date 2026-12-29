@@ -490,7 +490,7 @@ function test_activate() {
 	eq( row( 1 )['active'], '1', 'active in table' );
 	eq( $a['verified'], true, 'verified' );
 	eq( $a['health'], 'ok', 'health ok' );
-	eq( count( $GLOBALS['probes'] ), 4, 'Smart pre-check plus after probes, front and admin' );
+	eq( count( $GLOBALS['probes'] ), 6, 'Smart check, locked before snapshot and after probes, front and admin' );
 	ok( false !== strpos( $GLOBALS['probes'][2]['url'], 'bt_mcp_health=' ), 'probe busts caches' );
 	eq( $GLOBALS['probes'][0]['args']['timeout'], 10, 'probe timeout' );
 	$attempt = $GLOBALS['audit_rows'][ count( $GLOBALS['audit_rows'] ) - 1 ];
@@ -525,6 +525,9 @@ function test_activate() {
 	$x = snip_apply( array( 'id' => 1, 'dry_run' => false ) );
 	eq( $x->get_error_data()['rolled_back'], false, 'failed rollback reported' );
 	ok( false !== strpos( $x->get_error_message(), 'could NOT' ), 'failed rollback message is loud' );
+	ok( is_array( get_option( 'bt_mcp_open_change', false ) ), 'failed rollback leaves the marker for the next request' );
+	eq( BT_MCP_Change_Lock::held(), false, 'failed rollback releases the lock' );
+	delete_option( 'bt_mcp_open_change' );
 	$GLOBALS['cs_deactivate_fail']  = false;
 	$GLOBALS['cs_table'][1]['active'] = '0';
 	// health_check false in Smart: waits under B6; an approved call then
@@ -780,16 +783,16 @@ function test_change_guard() {
 
 	// Healthy baseline, then a dropped connection: retried, then rolled back.
 	bt_mcp_snip_reset();
-	$GLOBALS['probe_sequence'] = array( 'ok', 'ok', 'unknown', 'ok', 'unknown' );
+	$GLOBALS['probe_sequence'] = array( 'ok', 'ok', 'ok', 'ok', 'unknown', 'ok', 'unknown' );
 	$x = snip_apply( array( 'id' => 1, 'dry_run' => false ) );
 	code( $x, 'bt_mcp_snippet_health_failed', 'a dropped connection after a healthy baseline fails' );
 	eq( is_wp_error( $x ) ? $x->get_error_data()['rolled_back'] : null, true, 'dropped-connection activation is switched off again' );
 	eq( row( 1 )['active'], '0', 'snippet inactive after dropped connection' );
-	ok( 5 <= count( $GLOBALS['probes'] ), 'the dropped page was tried once more' );
+	eq( count( $GLOBALS['probes'] ), 7, 'the dropped page was tried once more' );
 
 	// Empty home page after activation: rolled back.
 	bt_mcp_snip_reset();
-	$GLOBALS['probe_sequence'] = array( 'ok', 'ok', 'empty', 'ok' );
+	$GLOBALS['probe_sequence'] = array( 'ok', 'ok', 'ok', 'ok', 'empty', 'ok' );
 	$e = snip_apply( array( 'id' => 1, 'dry_run' => false ) );
 	code( $e, 'bt_mcp_snippet_health_failed', 'an empty home page after activation fails' );
 	eq( row( 1 )['active'], '0', 'snippet inactive after empty home page' );
@@ -818,4 +821,31 @@ function test_change_guard() {
 	eq( row( 1 )['active'], '0', 'the interrupted snippet is switched off after load' );
 	eq( get_option( 'bt_mcp_open_change', false ), false, 'snippet recovery clears the marker' );
 	eq( BT_MCP_Change_Lock::held(), false, 'snippet recovery releases the lock' );
+
+	// Request dies mid snippet activation: shutdown switches it off too.
+	bt_mcp_snip_reset();
+	$GLOBALS['cs_table'][1]['active'] = '1';
+	update_option(
+		'bt_mcp_open_change',
+		array(
+			'id'                    => 'snipshutdown',
+			'type'                  => 'snippet',
+			'target'                => '1',
+			'started'               => time(),
+			'undo'                  => array( 'action' => 'snippet_off', 'id' => 1 ),
+			'before_active_plugins' => (array) get_option( 'active_plugins', array() ),
+			'before_stylesheet'     => (string) get_option( 'stylesheet', '' ),
+			'before_template'       => (string) get_option( 'template', '' ),
+			'needs_second'          => true,
+		),
+		false
+	);
+	BT_MCP_Change_Lock::acquire();
+	$cur = new ReflectionProperty( 'BT_MCP_Change_Guard', 'current_id' );
+	$cur->setAccessible( true );
+	$cur->setValue( null, 'snipshutdown' );
+	BT_MCP_Change_Guard::shutdown_recovery();
+	eq( row( 1 )['active'], '0', 'shutdown switches off an interrupted snippet' );
+	eq( get_option( 'bt_mcp_open_change', false ), false, 'shutdown snippet recovery clears the marker' );
+	eq( BT_MCP_Change_Lock::held(), false, 'shutdown snippet recovery releases the lock' );
 }
