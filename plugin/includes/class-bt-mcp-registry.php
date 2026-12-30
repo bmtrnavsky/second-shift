@@ -40,9 +40,10 @@ class BT_MCP_Registry {
 	 *
 	 * Authorship decides, not the tool: posts, pages and media follow their
 	 * author and last editor (`_edit_last`); users follow their role; comments,
-	 * settings, snippets, logs, off-site reads and bridged ability reads are
-	 * outside. Menus, terms, widgets and templates are site-team content
-	 * because only Editors and Admins can write them. Anything else a reader
+	 * settings, snippets, logs and off-site reads are outside. Menus, terms,
+	 * widgets and templates are site-team content because only Editors and
+	 * Admins can write them. A bridged ability read follows the authors its
+	 * result names, and an unknown author is outside. Anything else a reader
 	 * returns is outside by default.
 	 *
 	 * @param string $name   Tool name.
@@ -58,8 +59,23 @@ class BT_MCP_Registry {
 			return array();
 		}
 		if ( 'wp_run_ability' === $name ) {
-			$risk = function_exists( 'bt_mcp_abilities_call_risk' ) ? bt_mcp_abilities_call_risk( $args ) : 'unknown';
-			return ( 'read' === $risk && ! empty( $result['executed'] ) ) ? array( 'ability_content' ) : array();
+			if ( empty( $result['executed'] ) ) {
+				return array();
+			}
+			// A bridged read is the policy layer's read category, which covers
+			// read-only annotations and additive abilities the shipped table
+			// classifies as pure reads (Ninja Forms submissions, form lists).
+			$is_read = function_exists( 'bt_mcp_abilities_call_category' )
+				? 'read' === bt_mcp_abilities_call_category( $args )
+				: ( function_exists( 'bt_mcp_abilities_call_risk' ) && 'read' === bt_mcp_abilities_call_risk( $args ) );
+			if ( ! $is_read ) {
+				return array();
+			}
+			$payload = isset( $result['result'] ) ? $result['result'] : array();
+			if ( ! self::ability_result_has_text( $payload ) ) {
+				return array();
+			}
+			return false === self::ability_result_author( $payload ) ? array() : array( 'ability_content' );
 		}
 		if ( in_array( $name, array( 'wp_get_comment', 'wp_list_comments' ), true ) ) {
 			return self::comments_present( $result ) ? array( 'comment_content' ) : array();
@@ -184,6 +200,77 @@ class BT_MCP_Registry {
 	}
 
 	/**
+	 * Whether a bridged ability result carries text somebody wrote.
+	 *
+	 * @param mixed $value Result payload.
+	 * @return bool
+	 */
+	private static function ability_result_has_text( $value ) {
+		if ( is_string( $value ) ) {
+			return '' !== trim( $value );
+		}
+		if ( is_object( $value ) ) {
+			$value = get_object_vars( $value );
+		}
+		if ( is_array( $value ) ) {
+			foreach ( $value as $item ) {
+				if ( self::ability_result_has_text( $item ) ) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Author of a bridged ability result: true when outsider/unknown-account,
+	 * false when every author and role named is Editor or Admin, null when the
+	 * result names no author (the caller treats unknown as outside).
+	 *
+	 * @param mixed $value Result payload.
+	 * @return bool|null
+	 */
+	private static function ability_result_author( $value ) {
+		$state = null;
+		$scan  = static function ( $node ) use ( &$scan, &$state ) {
+			if ( is_object( $node ) ) {
+				$node = get_object_vars( $node );
+			}
+			if ( ! is_array( $node ) ) {
+				return;
+			}
+			foreach ( $node as $key => $item ) {
+				$key = (string) $key;
+				if (
+					in_array( $key, array( 'author', 'author_id', 'post_author', 'user_id', 'created_by', 'modified_by', 'last_edited_by', 'edit_last' ), true )
+					&& ( is_int( $item ) || ( is_string( $item ) && ctype_digit( trim( $item ) ) ) )
+				) {
+					$uid = (int) $item;
+					if ( $uid <= 0 || ! BT_MCP_Registry::user_is_site_team( $uid ) ) {
+						$state = true;
+						return;
+					}
+					if ( null === $state ) {
+						$state = false;
+					}
+				}
+				if ( 'roles' === $key && is_array( $item ) ) {
+					if ( ! BT_MCP_Registry::roles_are_site_team( $item ) ) {
+						$state = true;
+						return;
+					}
+					if ( null === $state ) {
+						$state = false;
+					}
+				}
+				$scan( $item );
+			}
+		};
+		$scan( $value );
+		return $state;
+	}
+
+	/**
 	 * Whether a post-backed result contains content from someone below
 	 * Editor or with no account. Unknown author fails closed.
 	 *
@@ -195,7 +282,7 @@ class BT_MCP_Registry {
 		$ids     = array();
 		$authors = array();
 		$list    = false;
-		foreach ( array( 'posts', 'pages', 'items', 'blocks', 'revisions', 'results' ) as $key ) {
+		foreach ( array( 'posts', 'pages', 'items', 'blocks', 'revisions', 'results', 'media' ) as $key ) {
 			if ( isset( $result[ $key ] ) && is_array( $result[ $key ] ) ) {
 				$list = true;
 				foreach ( $result[ $key ] as $row ) {

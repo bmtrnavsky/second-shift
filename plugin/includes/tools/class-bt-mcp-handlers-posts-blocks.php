@@ -318,6 +318,7 @@ function bt_mcp_handle_wp_update_post_blocks( $args ) {
 			array( 'status' => 500 )
 		);
 	}
+	bt_mcp_content_note_editor( $post_id );
 
 	$verified = bt_mcp_precise_verify( $post_id, array( 'post_content' => (string) $content ) );
 	if ( ! $verified['ok'] ) {

@@ -555,6 +555,10 @@ function bt_mcp_handle_wp_history_apply( $args ) {
 		bt_mcp_revisions_snapshot_discard( $post_id, $envelope['token'] );
 		return new WP_Error( 'bt_mcp_apply_failed', 'WordPress refused the write: ' . $result->get_error_message() . ' Nothing was written.', array( 'status' => 500 ) );
 	}
+	$uid = (int) get_current_user_id();
+	if ( $uid > 0 ) {
+		update_post_meta( $post_id, '_edit_last', $uid );
+	}
 
 	bt_mcp_revisions_snapshot_consume( $post_id, $token );
 

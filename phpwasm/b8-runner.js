@@ -36,6 +36,7 @@ const SOURCES = [
   'class-bt-mcp-handlers-taxonomy.php',
   'class-bt-mcp-handlers-taxonomy-read.php',
   'class-bt-mcp-handlers-taxonomy-write.php',
+  '../class-bt-mcp-registry.php',
 ];
 
 const MAIN_GROUPS = [
@@ -84,6 +85,7 @@ const MAIN_GROUPS = [
   'test_args_validator_equivalence',
   'test_redact_union_equivalence',
   'test_moderate_alias_equivalence',
+  'test_last_editor_recorded',
 ];
 
 const TRASH_GROUPS = ['test_trash_disabled_comment', 'test_trash_disabled_posts'];

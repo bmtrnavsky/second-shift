@@ -1003,6 +1003,20 @@ function bt_mcp_content_check_media( $args ) {
 }
 
 /**
+ * Record the acting account as the post's last editor (what wp-admin writes
+ * as `_edit_last`), so an Admin/Editor edit through the tools clears a
+ * low-role last editor the same way a wp-admin edit does.
+ *
+ * @param int $post_id Post ID.
+ */
+function bt_mcp_content_note_editor( $post_id ) {
+	$uid = (int) get_current_user_id();
+	if ( $uid > 0 ) {
+		update_post_meta( (int) $post_id, '_edit_last', $uid );
+	}
+}
+
+/**
  * Trash a post or page, or delete it permanently with force.
  *
  * @param int    $post_id         Item ID.

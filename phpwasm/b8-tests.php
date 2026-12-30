@@ -1798,3 +1798,28 @@ function test_moderate_alias_equivalence() {
 	eq( $still['status'], 'approved', 'moderate: alias gate untouched by the new gate' );
 	ok( count_gate( 'wp_moderate_comment' ) && count_gate( 'wp_approve_comment' ), 'moderate: both tools gate under their own names' );
 }
+
+/**
+ * Content writes through Second Shift record `_edit_last` like wp-admin:
+ * an Admin edit becomes trusted and a low-role edit stays outside.
+ */
+function test_last_editor_recorded() {
+	bt_mcp_test_reset();
+	$GLOBALS['users'][1]['roles'] = array( 'administrator' );
+	$GLOBALS['users'][2]['roles'] = array( 'editor' );
+	$GLOBALS['users'][7]          = array( 'ID' => 7, 'display_name' => 'Author', 'user_email' => 'author@example.test', 'roles' => array( 'author' ) );
+	$page_id = seed_page( array( 'post_author' => 1, 'post_title' => 'Tool edit' ) );
+	$GLOBALS['meta'][ $page_id ]['_edit_last'] = array( '7' );
+
+	$GLOBALS['user_id'] = 1;
+	$r = bt_mcp_handle_wp_update_page( array( 'id' => $page_id, 'excerpt' => 'Admin edited via tool' ) );
+	ok( is_array( $r ) && true === $r['updated'], 'admin page edit through tool succeeds' );
+	eq( (int) get_post_meta( $page_id, '_edit_last', true ), 1, 'admin tool edit records Admin as last editor' );
+	ok( ! BT_MCP_Registry::post_is_outside( $page_id ), 'page edited as Admin through tool becomes trusted' );
+
+	$GLOBALS['user_id'] = 7;
+	$r = bt_mcp_handle_wp_update_page( array( 'id' => $page_id, 'excerpt' => 'Low-role edited via tool' ) );
+	ok( is_array( $r ) && true === $r['updated'], 'low-role page edit through tool succeeds' );
+	eq( (int) get_post_meta( $page_id, '_edit_last', true ), 7, 'low-role tool edit records low-role last editor' );
+	ok( BT_MCP_Registry::post_is_outside( $page_id ), 'page last edited by a low-role user stays outside' );
+}

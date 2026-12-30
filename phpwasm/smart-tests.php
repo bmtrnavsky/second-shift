@@ -2288,3 +2288,19 @@ function test_taint_by_author() {
 	eq( BT_MCP_Mail_File_Switches::is_on( 'run_php_js' ), false, 'run_php_js switch defaults off' );
 	ok( in_array( 'run_php_js', BT_MCP_Mail_File_Switches::keys(), true ), 'run_php_js is a switch key' );
 }
+
+/**
+ * wp_list_media follows its media rows' author and last editor, so Admin and
+ * Editor media stays trusted while a low-role upload still taints.
+ */
+function test_media_list_taint_by_author() {
+	smart_reset();
+	bt_mcp_test_add_post( 320, array( 'post_author' => 1, 'post_type' => 'attachment' ) );
+	bt_mcp_test_add_post( 321, array( 'post_author' => 2, 'post_type' => 'attachment' ) );
+	bt_mcp_test_add_post( 322, array( 'post_author' => 3, 'post_type' => 'attachment' ) );
+	eq( BT_MCP_Registry::untrusted_sources_for( 'wp_get_media', array( 'id' => 320 ), array( 'id' => 320, 'author' => 1 ) ), array(), 'wp_get_media of Admin media is trusted' );
+	eq( BT_MCP_Registry::untrusted_sources_for( 'wp_list_media', array(), array( 'media' => array( array( 'id' => 320, 'author' => 1 ) ) ) ), array(), 'wp_list_media over Admin media is trusted' );
+	eq( BT_MCP_Registry::untrusted_sources_for( 'wp_list_media', array(), array( 'media' => array( array( 'id' => 321, 'author' => 2 ) ) ) ), array(), 'wp_list_media over Editor media is trusted' );
+	eq( BT_MCP_Registry::untrusted_sources_for( 'wp_list_media', array(), array( 'media' => array( array( 'id' => 322, 'author' => 3 ) ) ) ), array( 'media_caption' ), 'wp_list_media over low-role media is outside' );
+	eq( BT_MCP_Registry::untrusted_sources_for( 'wp_list_media', array(), array( 'media' => array( array( 'id' => 320, 'author' => 1 ), array( 'id' => 322, 'author' => 3 ) ) ) ), array( 'media_caption' ), 'wp_list_media mixing Admin and low-role media is outside' );
+}

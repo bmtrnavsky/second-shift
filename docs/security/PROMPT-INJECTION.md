@@ -21,11 +21,18 @@ public.
      written or last edited (`_edit_last`) by anyone below Editor or with no
      account; anything fetched from off the site; snippets, settings, SEO
      globals, custom CSS, theme mods, logs, cron text, undo before-states,
-     plugin lists and bridged `wp_run_ability` reads (their author cannot be
-     determined).
+     plugin lists; and bridged `wp_run_ability` reads whose result text names
+     no site-team author (including additive-classified Ninja Forms
+     submissions and form lists). A result that names Admin/Editor authors is
+     trusted.
    - **Not outside:** posts, pages, blocks and media from Editors and Admins;
      menus, tags and other terms, widgets and templates (only Editor/Admin
      capabilities write them); Editor/Admin user bios and meta.
+   - **Second Shift content writes record the editor.** Editing a page, post,
+     block, CPT item, media item or replacing post content through Second
+     Shift sets `_edit_last` to the acting account, like the wp-admin editor:
+     an Admin/Editor edit clears a low-role last editor and the item becomes
+     trusted; a low-role edit keeps it outside.
    - **Unknown author is outside.** If the author cannot be determined, the
      read is tagged. Any other reader whose author cannot be determined is
      outside by default (`tool_content`), so a new tool returning text does
@@ -164,8 +171,17 @@ escaped snippet code and the current code after an edit while waiting.
 
 `test_sentinel_snippet_lock` covers the snippet envelope, the code-hash
 activation lock and the Smart approval binding. `test_lookups_not_writes` in
-`phpwasm/abilities-tests.php` covers bridged reads tainting the seat and the
-next bridged write being held under `T1`.
+`phpwasm/abilities-tests.php` covers bridged read-class reads tainting the seat
+and the next bridged write being held under `T1`.
+`test_bridged_read_taints_by_author` covers the read control, additive-classified
+Ninja Forms `get-submission` and `list-forms` paths (envelope, taint, next risky
+native and bridged writes parked `T1`), Admin/Editor-authored additive results
+staying trusted, and additive write/count results not tainting.
+`test_media_list_taint_by_author` in `phpwasm/smart-tests.php` covers
+`wp_list_media` over Admin/Editor media staying trusted and low-role media
+staying outside. `test_last_editor_recorded` in `phpwasm/b8-tests.php` covers an
+Admin `wp_update_page` tool edit becoming trusted and a low-role edit staying
+outside.
 
 ```
 cd phpwasm

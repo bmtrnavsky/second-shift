@@ -88,6 +88,7 @@ const MAIN_GROUPS = [
   'test_no_elevation',
   'test_zero_plugin_code',
   'test_lookups_not_writes',
+  'test_bridged_read_taints_by_author',
   'test_read_scope_abilities',
   'test_ability_policy',
   'test_ability_change_guard',

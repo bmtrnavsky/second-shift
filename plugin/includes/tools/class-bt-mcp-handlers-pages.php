@@ -371,6 +371,7 @@ function bt_mcp_handle_wp_update_page( $args ) {
 	if ( ! $updated ) {
 		return new WP_Error( 'bt_mcp_update_failed', 'Page was not updated.', array( 'status' => 500 ) );
 	}
+	bt_mcp_content_note_editor( $page_id );
 
 	if ( isset( $args['featured_media'] ) ) {
 		$thumb = bt_mcp_pages_set_thumbnail( $page_id, $args['featured_media'] );
