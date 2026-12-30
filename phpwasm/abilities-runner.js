@@ -63,10 +63,12 @@ const PLUGIN_SOURCES = [
   path.join(PLUGIN, 'includes', 'class-bt-mcp-modules.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-risk-rules.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-ability-policy.php'),
+  path.join(PLUGIN, 'includes', 'class-bt-mcp-ability-owner.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-presets.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-undo.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-queue.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-registry.php'),
+  path.join(PLUGIN, 'includes', 'class-bt-mcp-activity.php'),
   path.join(PLUGIN, 'includes', 'admin', 'class-bt-mcp-admin.php'),
   path.join(PLUGIN, 'includes', 'admin', 'class-bt-mcp-admin-approvals.php'),
 ];
@@ -88,6 +90,7 @@ const MAIN_GROUPS = [
   'test_lookups_not_writes',
   'test_read_scope_abilities',
   'test_ability_policy',
+  'test_ability_change_guard',
 ];
 
 // Seeded faults (spec section 11 asks for the first four).

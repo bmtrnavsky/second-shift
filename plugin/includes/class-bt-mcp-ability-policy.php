@@ -947,6 +947,16 @@ function bt_mcp_ability_normalized_input( $ability, $args ) {
  */
 function bt_mcp_ability_policy_category( $ability, $args = array() ) {
 	$class    = bt_mcp_abilities_classified( $ability );
+	// A screen or listing asks for the ability itself (no call arguments):
+	// an input-dependent entry shows its own screen category there. A call
+	// passes at least its ability or input, so it keeps the stricter answer.
+	if ( ! $args ) {
+		$table = bt_mcp_ability_category_table();
+		$name  = (string) $ability->get_name();
+		if ( isset( $table[ $name ]['screen'] ) && in_array( $table[ $name ]['screen'], bt_mcp_ability_categories(), true ) ) {
+			return $table[ $name ]['screen'];
+		}
+	}
 	$filtered = ! empty( $ability->get_input_schema() ) && function_exists( 'has_filter' ) && has_filter( 'wp_ability_normalize_input' );
 	if ( $filtered ) {
 		// A normalization filter can return a different value when core
@@ -1236,6 +1246,7 @@ function bt_mcp_ability_policy_catalog( $stored = null ) {
 	$mode      = BT_MCP_Capabilities::mode();
 	$stored    = is_array( $stored ) ? $stored : bt_mcp_ability_policy_stored();
 	$names_map = bt_mcp_ability_plugin_names();
+	$table     = bt_mcp_ability_category_table();
 	$ns_slugs  = array();
 	$out       = array();
 	foreach ( wp_get_abilities() as $ability ) {
@@ -1251,6 +1262,7 @@ function bt_mcp_ability_policy_catalog( $stored = null ) {
 		}
 		$class = bt_mcp_abilities_classified( $ability );
 		$cat   = bt_mcp_ability_policy_category( $ability, array() );
+		$risky = in_array( $cat, array( 'money', 'email' ), true ) || ( isset( $table[ $name ]['risky'] ) && ! empty( $table[ $name ]['risky'] ) );
 		$pol   = bt_mcp_ability_policy_choice( $ability, $stored );
 		$out[ $name ] = array(
 			'name'           => $name,
@@ -1261,6 +1273,7 @@ function bt_mcp_ability_policy_catalog( $stored = null ) {
 			'description'    => (string) $ability->get_description(),
 			'risk'           => $class['risk'],
 			'category'       => $cat,
+			'risky'          => $risky,
 			'stored_choice'  => $pol['stored'],
 			'choice'         => $pol['choice'],
 			'changed'        => $pol['changed'],
@@ -1431,7 +1444,7 @@ function bt_mcp_ability_policy_rows( $choices, $confirms, $shown, $was_changed, 
 			unset( $next[ $name ] );
 			continue;
 		}
-		if ( 'run' === $choice && in_array( $row['category'], array( 'money', 'email' ), true ) && empty( $confirms[ $name ] ) ) {
+		if ( 'run' === $choice && ! empty( $row['risky'] ) && empty( $confirms[ $name ] ) ) {
 			BT_MCP_Audit::log( 'bt-mcp/admin-ability-policy', array( 'ability' => $name ), 'denied', 'bt_mcp_policy_confirm' );
 			return new WP_Error( 'bt_mcp_policy_confirm', 'Money and email actions need the confirm box before they can be set to Run.' );
 		}

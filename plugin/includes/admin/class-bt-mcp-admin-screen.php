@@ -1098,7 +1098,7 @@ class BT_MCP_Admin_Screen {
 	private static function pl_group( $slug, $label, $list, $state ) {
 		$has_risky = false;
 		foreach ( $list as $row ) {
-			if ( in_array( (string) $row['category'], array( 'money', 'email' ), true ) ) {
+			if ( ! empty( $row['risky'] ) ) {
 				$has_risky = true;
 				break;
 			}
@@ -1134,7 +1134,7 @@ class BT_MCP_Admin_Screen {
 	 */
 	private static function pl_row( $row ) {
 		$name      = (string) $row['name'];
-		$risky     = in_array( $row['category'], array( 'money', 'email' ), true );
+		$risky     = ! empty( $row['risky'] );
 		$confirm   = $risky && 'run' === (string) $row['stored_choice'] && empty( $row['changed'] );
 		$effective = '' !== (string) $row['choice'] ? (string) $row['choice'] : ( 'run' === (string) $row['default_action'] ? 'run' : 'ask' );
 		?>
@@ -1163,7 +1163,7 @@ class BT_MCP_Admin_Screen {
 			<?php endif; ?>
 			<?php if ( $risky ) : ?>
 				<div class="ss-warn" data-risky="1">
-					<span><?php echo esc_html( 'money' === $row['category'] ? __( 'This moves real money. Let your agent do it without asking?', 'bt-mcp' ) : __( 'Customers will get these emails. Let your agent send them without asking?', 'bt-mcp' ) ); ?></span>
+					<span><?php echo esc_html( 'money' === $row['category'] ? __( 'This moves real money. Let your agent do it without asking?', 'bt-mcp' ) : ( 'email' === $row['category'] ? __( 'Customers will get these emails. Let your agent send them without asking?', 'bt-mcp' ) : __( 'Some changes it makes can move money or send email. Let your agent do it without asking?', 'bt-mcp' ) ) ); ?></span>
 					<label class="ss-confirm">
 						<input type="checkbox" name="bt_mcp_ability_policy_confirm[<?php echo esc_attr( $name ); ?>]" value="1" <?php checked( $confirm ); ?> />
 						<?php esc_html_e( 'Yes, let it run', 'bt-mcp' ); ?>

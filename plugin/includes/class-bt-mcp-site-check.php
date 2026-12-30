@@ -341,6 +341,13 @@ class BT_MCP_Site_Check {
 				continue;
 			}
 			if ( 'ok' === $was['state'] ) {
+				if ( 'unknown' === $page['state'] ) {
+					// A page that did not answer is not proof the change broke
+					// the site: keep the change and report health unknown.
+					$unknown            = true;
+					$notes[ $key ]      = 'could not be checked after the change';
+					continue;
+				}
 				$reason = self::broke_reason( $key, $was, $page );
 				if ( '' !== $reason ) {
 					$failed[ $key ] = $reason;
@@ -354,6 +361,9 @@ class BT_MCP_Site_Check {
 			if ( 'failed' === $page['state'] ) {
 				$failed[ $key ] = $page['detail'];
 				continue;
+			}
+			if ( 'unknown' === $page['state'] ) {
+				$unknown = true;
 			}
 			$notes[ $key ] = 'could not be fetched before the change';
 		}
@@ -376,6 +386,11 @@ class BT_MCP_Site_Check {
 	/**
 	 * Why a page that was fine before now counts as broken, or empty.
 	 *
+	 * Only a hard failure (the page answered with a server error, the
+	 * critical-error page, or an empty home page) counts as broken. A page
+	 * that did not answer (timeout, busy worker) is reported as health
+	 * unknown by compare(), never as a broken site.
+	 *
 	 * @param string $key  Page key.
 	 * @param array  $was  Before page.
 	 * @param array  $page After page.
@@ -384,9 +399,6 @@ class BT_MCP_Site_Check {
 	private static function broke_reason( $key, $was, $page ) {
 		if ( 'failed' === $page['state'] ) {
 			return $page['detail'];
-		}
-		if ( 'unknown' === $page['state'] ) {
-			return ! empty( $page['detail'] ) ? (string) $page['detail'] : 'stopped responding (timeout, loop or dropped connection)';
 		}
 		if ( self::is_home( $key, $page ) && ! empty( $was['has_content'] ) && empty( $page['has_content'] ) ) {
 			return 'home page is empty';

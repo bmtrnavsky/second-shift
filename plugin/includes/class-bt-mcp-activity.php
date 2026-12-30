@@ -58,6 +58,7 @@ class BT_MCP_Activity {
 	public static function undoable_abilities() {
 		return array(
 			'wpcode/set-snippet-status',
+			'woocommerce/settings-update',
 		);
 	}
 
@@ -429,6 +430,12 @@ class BT_MCP_Activity {
 				$names = isset( $state['options'] ) && is_array( $state['options'] ) ? array_keys( $state['options'] ) : array();
 				return $names ? array( 'settings' => array_fill_keys( $names, null ) ) : array();
 			case 'wp_run_ability':
+				if ( isset( $state['ability'], $state['group'], $state['settings'] ) && 'woocommerce/settings-update' === (string) $state['ability'] && is_array( $state['settings'] ) ) {
+					return array(
+						'ability' => 'woocommerce/settings-update',
+						'input'   => array( 'group' => (string) $state['group'], 'settings' => $state['settings'] ),
+					);
+				}
 				return isset( $state['ability'], $state['id'] ) ? array(
 					'ability' => (string) $state['ability'],
 					'input'   => array( 'id' => (int) $state['id'] ),
@@ -480,6 +487,13 @@ class BT_MCP_Activity {
 			case 'wp_update_site_settings':
 				return self::options_recipe( $state, 'wp_update_permalink_structure' === $tool );
 			case 'wp_run_ability':
+				if ( isset( $state['ability'], $state['group'], $state['settings'] ) && 'woocommerce/settings-update' === (string) $state['ability'] && is_array( $state['settings'] ) && $state['settings'] ) {
+					return array(
+						'action'  => 'ability_run',
+						'ability' => 'woocommerce/settings-update',
+						'input'   => array( 'group' => (string) $state['group'], 'settings' => $state['settings'] ),
+					);
+				}
 				if ( isset( $state['ability'], $state['id'] ) && in_array( (string) $state['ability'], self::undoable_abilities(), true ) && (int) $state['id'] > 0 && isset( $state['active'] ) && is_bool( $state['active'] ) ) {
 					return array(
 						'action' => $state['active'] ? 'wpcode_on' : 'wpcode_off',

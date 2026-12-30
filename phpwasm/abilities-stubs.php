@@ -106,6 +106,19 @@ function number_format_i18n( $number, $decimals = 0 ) {
 	return number_format( (float) $number, (int) $decimals );
 }
 
+// WordPress core polyfills array_all() on PHP below 8.4 (wp-includes/compat.php);
+// core's rest_validate_value_from_schema() calls it for object schemas.
+if ( ! function_exists( 'array_all' ) ) {
+	function array_all( $array, $callback ) {
+		foreach ( (array) $array as $key => $value ) {
+			if ( ! $callback( $value, $key ) ) {
+				return false;
+			}
+		}
+		return true;
+	}
+}
+
 // WordPress ships compat shims for these (wp-includes/compat.php) when the
 // mbstring extension is missing; this php-wasm build has mbstring, so the
 // shims only guard against a build that does not.

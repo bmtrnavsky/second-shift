@@ -892,7 +892,7 @@ function bt_mcp_handle_wp_run_ability( $args ) {
 	$idempotent = $prep['annotations']['idempotent'];
 	$started    = false;
 	$guard      = null;
-	$category   = bt_mcp_ability_policy_category( $ability, is_array( $prep['input'] ) ? $prep['input'] : array() );
+	$category   = bt_mcp_ability_policy_category( $ability, array( 'ability' => $name, 'input' => $prep['input'] ) );
 	if ( in_array( $category, array( 'settings', 'code' ), true ) && class_exists( 'BT_MCP_Ability_Owner' ) ) {
 		$input = is_array( $prep['input'] ) ? $prep['input'] : array();
 		$undo  = BT_MCP_Ability_Owner::undo_for( $name, $input );

@@ -270,12 +270,15 @@ function test_plugin_activate_guard() {
 	c4b_eq( $r['health'], 'ok', 'good plugin reports healthy' );
 	c4b_ok( is_plugin_active( 'hello-dolly/hello.php' ), 'good plugin stays on' );
 
-	// Home page hangs after the change: retried, then undone.
+	// Home page times out after the change: retried, then kept with health
+	// unknown and an honest unverified note (a timeout is never "broke").
 	c4b_reset();
 	c4b_write_plugin( 'hello-dolly/hello.php', "<?php\n/* Plugin Name: Hello Dolly */\n// HANGS_FRONT\n" );
 	$r = bt_mcp_handle_wp_activate_plugin( array( 'plugin' => 'hello-dolly/hello.php' ) );
-	c4b_code( $r, 'bt_mcp_change_reverted', 'a home page that hangs after the change is undone' );
-	c4b_ok( ! is_plugin_active( 'hello-dolly/hello.php' ), 'hanging plugin is switched off' );
+	c4b_noerr( $r, 'a home page that times out after the change is kept' );
+	c4b_eq( is_array( $r ) && isset( $r['health'] ) ? $r['health'] : null, 'unknown', 'a timed-out home page reports health unknown' );
+	c4b_ok( is_plugin_active( 'hello-dolly/hello.php' ), 'timed-out plugin stays on' );
+	c4b_ok( is_array( $r ) && false === strpos( (string) wp_json_encode( $r ), 'broke the site' ), 'timeout reply never says broke the site' );
 
 	// Moving Second Shift first must not drop a successful activation.
 	c4b_reset();

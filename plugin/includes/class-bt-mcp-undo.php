@@ -253,8 +253,9 @@ class BT_MCP_Undo {
 	public static function capture( $tool, $args ) {
 		$catalog = bt_mcp_get_tool_catalog();
 		$fn      = isset( $catalog[ $tool ]['capture'] ) ? (string) $catalog[ $tool ]['capture'] : '';
-		if ( '' === $fn && 'wp_run_ability' === $tool && isset( $args['ability'] ) && 0 === strpos( (string) $args['ability'], 'wpcode/' ) ) {
-			// Only a WPCode snippet's status can be put back; other abilities keep no generic capture.
+		if ( '' === $fn && 'wp_run_ability' === $tool && isset( $args['ability'] ) && ( 0 === strpos( (string) $args['ability'], 'wpcode/' ) || 'woocommerce/settings-update' === $args['ability'] ) ) {
+			// Only a WPCode snippet's status or WooCommerce store settings can be
+			// put back; other abilities keep no generic capture.
 			$fn = 'bt_mcp_capture_ability';
 		}
 		$loaded  = self::load_tool_file( $tool );
@@ -1686,8 +1687,71 @@ function bt_mcp_capture_litespeed_config( $args, $tool = '' ) {
 }
 
 /**
+ * WooCommerce store settings before a change, read through WooCommerce's own
+ * settings-query ability, for the one-click undo of woocommerce/settings-update.
+ * Null when the current values cannot all be read, so no undo is offered.
+ *
+ * @param array $input settings-update input (group, settings).
+ * @return array|null
+ */
+function bt_mcp_wc_settings_before( $input ) {
+	$group = isset( $input['group'] ) && is_string( $input['group'] ) ? trim( $input['group'] ) : '';
+	$ids   = array();
+	foreach ( (array) ( isset( $input['settings'] ) ? $input['settings'] : array() ) as $item ) {
+		if ( is_array( $item ) && isset( $item['id'] ) && is_string( $item['id'] ) && '' !== trim( $item['id'] ) ) {
+			$ids[] = trim( $item['id'] );
+		}
+	}
+	if ( '' === $group || ! $ids || ! function_exists( 'wp_get_ability' ) ) {
+		return null;
+	}
+	$reader = wp_get_ability( 'woocommerce/settings-query' );
+	if ( ! $reader || ! method_exists( $reader, 'execute' ) ) {
+		return null;
+	}
+	try {
+		$got = $reader->execute( array( 'group' => $group, 'include' => array_values( array_unique( $ids ) ), 'per_page' => 100 ) );
+	} catch ( Throwable $e ) {
+		return null;
+	}
+	if ( ! is_array( $got ) || empty( $got['settings'] ) || ! is_array( $got['settings'] ) ) {
+		return null;
+	}
+	$current = array();
+	foreach ( $got['settings'] as $row ) {
+		if ( is_array( $row ) && isset( $row['id'], $row['value'] ) ) {
+			$current[ (string) $row['id'] ] = array(
+				'type'  => isset( $row['type'] ) ? (string) $row['type'] : '',
+				'value' => $row['value'],
+			);
+		}
+	}
+	$previous = array();
+	foreach ( $ids as $id ) {
+		if ( ! isset( $current[ $id ] ) ) {
+			return null; // Cannot rebuild the whole change, so offer no one-click undo.
+		}
+		$list       = in_array( $current[ $id ]['type'], array( 'multiselect', 'multi_select_countries' ), true );
+		$previous[] = $list
+			? array( 'id' => $id, 'values' => $current[ $id ]['value'] )
+			: array( 'id' => $id, 'value' => $current[ $id ]['value'] );
+	}
+	return array(
+		'state' => array(
+			'ability'  => 'woocommerce/settings-update',
+			'group'    => $group,
+			'settings' => $previous,
+		),
+		'hint'  => array(
+			'note' => 'Put the old store settings back under WooCommerce → Settings.',
+		),
+	);
+}
+
+/**
  * WPCode snippet status read through WPCode's own get-snippet ability, for
- * the one-click undo of wpcode/set-snippet-status. Null for every other
+ * the one-click undo of wpcode/set-snippet-status, and WooCommerce store
+ * settings through bt_mcp_wc_settings_before. Null for every other
  * ability: other plugins' code has no generic before-state.
  *
  * @param array $args Call arguments (ability, input).
@@ -1696,6 +1760,9 @@ function bt_mcp_capture_litespeed_config( $args, $tool = '' ) {
 function bt_mcp_capture_ability( $args ) {
 	$ability = isset( $args['ability'] ) && is_string( $args['ability'] ) ? $args['ability'] : '';
 	$input   = isset( $args['input'] ) && is_array( $args['input'] ) ? $args['input'] : array();
+	if ( 'woocommerce/settings-update' === $ability ) {
+		return bt_mcp_wc_settings_before( $input );
+	}
 	if ( 'wpcode/set-snippet-status' !== $ability || empty( $input['id'] ) || ! is_numeric( $input['id'] ) ) {
 		return null;
 	}

@@ -31,7 +31,9 @@ return array(
 	'woocommerce/order-send-email'            => array( 'category' => 'email', 'source' => 'woocommerce/src/Internal/Abilities/Domain/OrderSendEmail.php:146' ),
 	'woocommerce/order-add-note'              => array( 'callback' => 'bt_mcp_ability_category_order_add_note', 'source' => 'woocommerce/src/Internal/Abilities/Domain/OrderAddNote.php:93' ),
 	// WooCommerce — settings (email groups -> email, tax groups -> money, others -> settings).
-	'woocommerce/settings-update'             => array( 'callback' => 'bt_mcp_ability_category_wc_settings_update', 'source' => 'woocommerce/src/Internal/Abilities/Domain/SettingsUpdate.php:94' ),
+	// The screen row names the ability's own kind; risky keeps the Run confirm
+	// that the email/tax groups need.
+	'woocommerce/settings-update'             => array( 'callback' => 'bt_mcp_ability_category_wc_settings_update', 'screen' => 'settings', 'risky' => true, 'source' => 'woocommerce/src/Internal/Abilities/Domain/SettingsUpdate.php:94' ),
 	'woocommerce/shipping-zone-create'        => array( 'category' => 'settings', 'source' => 'woocommerce/src/Internal/Abilities/Domain/ShippingZoneCreate.php:150' ),
 	'woocommerce/shipping-zone-method-create' => array( 'category' => 'settings', 'source' => 'woocommerce/src/Internal/Abilities/Domain/ShippingZoneMethodCreate.php:92' ),
 	'woocommerce/shipping-zone-method-update' => array( 'category' => 'settings', 'source' => 'woocommerce/src/Internal/Abilities/Domain/ShippingZoneMethodUpdate.php:85' ),

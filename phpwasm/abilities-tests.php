@@ -2622,3 +2622,177 @@ function test_ability_policy() {
 	pa_unregister_all();
 	abilities_reset();
 }
+
+/* ================================================================== */
+/* Settings/code abilities go through the real change guard            */
+/* ================================================================== */
+
+function wc_guard_abilities() {
+	$query = zt_ability(
+		'woocommerce/settings-query',
+		array( 'readonly' => true, 'idempotent' => true, 'destructive' => false ),
+		array(
+			'label'        => 'Query settings',
+			'description'  => 'Read approved settings in a group.',
+			'input_schema' => array(
+				'type'                 => 'object',
+				'properties'           => array(
+					'group'    => array( 'type' => 'string', 'minLength' => 1 ),
+					'include'  => array( 'type' => 'array', 'items' => array( 'type' => 'string' ) ),
+					'per_page' => array( 'type' => 'integer', 'minimum' => 1, 'maximum' => 100 ),
+				),
+				'required'             => array( 'group' ),
+				'additionalProperties' => false,
+			),
+			'execute_callback' => function ( $input ) {
+				$group = (string) $input['group'];
+				$all   = isset( $GLOBALS['wc_settings'][ $group ] ) ? $GLOBALS['wc_settings'][ $group ] : array();
+				$items = array();
+				foreach ( $all as $id => $row ) {
+					if ( ! empty( $input['include'] ) && ! in_array( $id, $input['include'], true ) ) {
+						continue;
+					}
+					$items[] = array( 'id' => $id, 'label' => $id, 'type' => $row['type'], 'value' => $row['value'] );
+				}
+				return array( 'settings' => $items, 'omitted' => array(), 'total' => count( $items ) );
+			},
+		)
+	);
+	$update = zt_ability(
+		'woocommerce/settings-update',
+		array( 'readonly' => false, 'idempotent' => true, 'destructive' => true ),
+		array(
+			'label'        => 'Update settings',
+			'description'  => 'Change approved settings in one group.',
+			'input_schema' => array(
+				'type'                 => 'object',
+				'properties'           => array(
+					'group'    => array( 'type' => 'string', 'minLength' => 1 ),
+					'settings' => array(
+						'type'  => 'array',
+						'items' => array(
+							'type'                 => 'object',
+							'properties'           => array(
+								'id'     => array( 'type' => 'string', 'minLength' => 1 ),
+								'value'  => array( 'type' => 'string' ),
+								'values' => array( 'type' => 'array', 'items' => array( 'type' => 'string' ) ),
+							),
+							'required'             => array( 'id' ),
+							'additionalProperties' => false,
+						),
+					),
+				),
+				'required'             => array( 'group', 'settings' ),
+				'additionalProperties' => false,
+			),
+			'execute_callback' => function ( $input ) {
+				$GLOBALS['wc_updates'] = isset( $GLOBALS['wc_updates'] ) ? $GLOBALS['wc_updates'] + 1 : 1;
+				$group = (string) $input['group'];
+				$out   = array();
+				foreach ( $input['settings'] as $item ) {
+					$id  = (string) $item['id'];
+					$was = isset( $GLOBALS['wc_settings'][ $group ][ $id ] ) ? $GLOBALS['wc_settings'][ $group ][ $id ] : array( 'type' => 'text', 'value' => '' );
+					$new = array_key_exists( 'values', $item ) ? $item['values'] : $item['value'];
+					$GLOBALS['wc_settings'][ $group ][ $id ] = array( 'type' => $was['type'], 'value' => $new );
+					$out[] = array( 'id' => $id, 'previous' => $was['value'], 'value' => $new );
+				}
+				return array( 'settings' => $out );
+			},
+		)
+	);
+	$GLOBALS['stub_doing'][] = 'wp_abilities_api_init';
+	foreach ( array( 'woocommerce/settings-query' => $query, 'woocommerce/settings-update' => $update ) as $name => $args ) {
+		if ( wp_has_ability( $name ) ) {
+			wp_unregister_ability( $name );
+		}
+		wp_register_ability( $name, $args );
+	}
+	array_pop( $GLOBALS['stub_doing'] );
+}
+
+function wc_guard_unregister() {
+	$GLOBALS['stub_doing'][] = 'wp_abilities_api_init';
+	foreach ( array( 'woocommerce/settings-query', 'woocommerce/settings-update' ) as $name ) {
+		if ( wp_has_ability( $name ) ) {
+			wp_unregister_ability( $name );
+		}
+	}
+	array_pop( $GLOBALS['stub_doing'] );
+}
+
+function test_ability_change_guard() {
+	abilities_reset();
+	$GLOBALS['wc_settings'] = array(
+		'general' => array( 'woocommerce_store_address' => array( 'type' => 'text', 'value' => 'Old Street' ) ),
+		'email'   => array( 'woocommerce_email_from_name' => array( 'type' => 'text', 'value' => 'Old Name' ) ),
+		'tax'     => array( 'woocommerce_prices_include_tax' => array( 'type' => 'checkbox', 'value' => 'no' ) ),
+	);
+	$GLOBALS['wc_updates'] = 0;
+	wc_guard_abilities();
+	set_mode( 'yolo' );
+	$GLOBALS['remote_get_handler'] = static function () {
+		return array( 'response' => array( 'code' => 200 ), 'body' => '<html>ok</html>' );
+	};
+
+	$general = array( 'input' => array( 'group' => 'general', 'settings' => array( array( 'id' => 'woocommerce_store_address', 'value' => 'New Street' ) ) ), 'dry_run' => false );
+	$r = ab( 'woocommerce/settings-update', $general );
+	noerr( $r, 'settings ability (group general) runs with the change guard' );
+	eq( is_array( $r ) && isset( $r['health'] ) ? $r['health'] : null, 'ok', 'settings ability reports health ok' );
+	ok( is_array( $r ) && ! empty( $r['health_checks'] ) && is_array( $r['health_checks'] ), 'settings ability reports health checks' );
+	$undo_id = is_array( $r ) && isset( $r['undo_id'] ) ? (int) $r['undo_id'] : 0;
+	ok( $undo_id > 0, 'settings ability creates an undo row' );
+	$row   = $undo_id > 0 ? BT_MCP_Undo::row( $undo_id ) : null;
+	$state = is_array( $row ) ? json_decode( (string) $row['state'], true ) : null;
+	ok( is_array( $row ) && 'linked' === $row['status'], 'settings undo row is linked' );
+	ok( is_array( $state ) && isset( $state['group'], $state['settings'] ) && 'Old Street' === $state['settings'][0]['value'], 'undo row keeps the old setting value' );
+	eq( $GLOBALS['wc_settings']['general']['woocommerce_store_address']['value'], 'New Street', 'settings ability changed the setting' );
+
+	// The owner's one-click undo puts the old value back through the ability.
+	$undo = $undo_id > 0 ? BT_MCP_Activity::undo( $undo_id ) : null;
+	ok( is_array( $undo ) && isset( $undo['status'] ) && 'done' === $undo['status'], 'owner undo of the settings ability succeeds' );
+	eq( $GLOBALS['wc_settings']['general']['woocommerce_store_address']['value'], 'Old Street', 'undo put the old setting back' );
+
+	// A real break (home page 500) is detected and the change is reverted.
+	$GLOBALS['remote_get_handler'] = static function () {
+		if ( isset( $GLOBALS['wc_settings']['general']['woocommerce_store_address']['value'] ) && 'QA_BREAK' === $GLOBALS['wc_settings']['general']['woocommerce_store_address']['value'] ) {
+			return array( 'response' => array( 'code' => 500 ), 'body' => 'There has been a critical error on this website.' );
+		}
+		return array( 'response' => array( 'code' => 200 ), 'body' => '<html>ok</html>' );
+	};
+	$break = array( 'input' => array( 'group' => 'general', 'settings' => array( array( 'id' => 'woocommerce_store_address', 'value' => 'QA_BREAK' ) ) ), 'dry_run' => false );
+	$rb    = ab( 'woocommerce/settings-update', $break );
+	code( $rb, 'bt_mcp_change_reverted', 'a real break rolls the settings ability back' );
+	ok( is_array( edata( $rb, 'failed' ) ) && isset( edata( $rb, 'failed' )['home'] ), 'the broken home page is named' );
+
+	// A timeout after the change keeps the setting and reports health unknown.
+	$GLOBALS['wc_settings']['general']['woocommerce_store_address']['value'] = 'Old Street';
+	$GLOBALS['remote_get_handler'] = static function () {
+		if ( isset( $GLOBALS['wc_settings']['general']['woocommerce_store_address']['value'] ) && 'QA_TIMEOUT' === $GLOBALS['wc_settings']['general']['woocommerce_store_address']['value'] ) {
+			return new WP_Error( 'http_request_failed', 'cURL error 28: Operation timed out with 0 bytes received' );
+		}
+		return array( 'response' => array( 'code' => 200 ), 'body' => '<html>ok</html>' );
+	};
+	$timeout = array( 'input' => array( 'group' => 'general', 'settings' => array( array( 'id' => 'woocommerce_store_address', 'value' => 'QA_TIMEOUT' ) ) ), 'dry_run' => false );
+	$rt      = ab( 'woocommerce/settings-update', $timeout );
+	noerr( $rt, 'after-check timeout keeps the settings change' );
+	eq( is_array( $rt ) && isset( $rt['health'] ) ? $rt['health'] : null, 'unknown', 'after-check timeout reports health unknown' );
+	ok( is_array( $rt ) && false === strpos( (string) wp_json_encode( $rt ), 'broke the site' ), 'after-check timeout response never says broke the site' );
+	eq( $GLOBALS['wc_settings']['general']['woocommerce_store_address']['value'], 'QA_TIMEOUT', 'after-check timeout keeps the new setting' );
+
+	// Screen/listing classification shows the ability as settings.
+	$wc = wp_get_ability( 'woocommerce/settings-update' );
+	if ( $wc instanceof WP_Ability ) {
+		eq( bt_mcp_ability_policy_category( $wc, array() ), 'settings', 'screen category for settings-update is settings' );
+		eq( bt_mcp_ability_policy_category( $wc, array( 'ability' => 'woocommerce/settings-update', 'input' => array( 'group' => 'general', 'settings' => array() ) ) ), 'settings', 'call category with general group is settings' );
+		eq( bt_mcp_ability_policy_category( $wc, array( 'ability' => 'woocommerce/settings-update', 'input' => array( 'group' => 'email', 'settings' => array() ) ) ), 'email', 'call category with email group stays email' );
+		eq( bt_mcp_ability_policy_category( $wc, array( 'ability' => 'woocommerce/settings-update', 'input' => array( 'group' => 'tax', 'settings' => array() ) ) ), 'money', 'call category with tax group stays money' );
+		$cat = bt_mcp_ability_policy_catalog();
+		ok( isset( $cat['woocommerce/settings-update']['category'] ) && 'settings' === $cat['woocommerce/settings-update']['category'], 'catalog row shows settings' );
+		ok( ! empty( $cat['woocommerce/settings-update']['risky'] ), 'catalog keeps the ability flagged risky for a Run confirm' );
+	}
+	noerr( pa_policy( array( 'woocommerce/settings-update' => 'ask' ) ), 'policy save for settings-update works' );
+	code( pa_policy( array( 'woocommerce/settings-update' => 'run' ) ), 'bt_mcp_policy_confirm', 'Run for settings-update without confirm is refused' );
+
+	wc_guard_unregister();
+	abilities_reset();
+}

@@ -1710,6 +1710,8 @@ class BT_MCP_Change_Guard {
 				return self::undo_wpcode( $undo, false );
 			case 'wpcode_on':
 				return self::undo_wpcode( $undo, true );
+			case 'ability_run':
+				return self::undo_ability( $undo );
 			case 'snippet_off':
 				return self::undo_snippet( $undo, false );
 			case 'snippet_on':
@@ -1989,6 +1991,58 @@ class BT_MCP_Change_Guard {
 		} else {
 			$return['reason'] = 'the old global styles did not read back';
 		}
+		return $return;
+	}
+
+	/**
+	 * Undo action: put old values back through the ability, then read the
+	 * result back so a failed write is reported instead of claimed.
+	 *
+	 * @param array $undo Undo recipe with ability and input.
+	 * @return array Result.
+	 */
+	private static function undo_ability( $undo ) {
+		$name   = isset( $undo['ability'] ) ? (string) $undo['ability'] : '';
+		$input  = isset( $undo['input'] ) && is_array( $undo['input'] ) ? $undo['input'] : array();
+		$return = array( 'ok' => false, 'done' => array(), 'reason' => 'the action to put back is missing', 'reactivate' => '' );
+		if ( '' === $name || ! function_exists( 'wp_get_ability' ) ) {
+			return $return;
+		}
+		$ability = wp_get_ability( $name );
+		if ( ! $ability || ! method_exists( $ability, 'execute' ) ) {
+			$return['reason'] = $name . ' is not available to put the old values back';
+			return $return;
+		}
+		try {
+			$out = $ability->execute( $input );
+		} catch ( Throwable $e ) {
+			$return['reason'] = $name . ' could not run: ' . $e->getMessage();
+			return $return;
+		}
+		if ( is_wp_error( $out ) ) {
+			$return['reason'] = $out->get_error_message();
+			return $return;
+		}
+		$wanted = array();
+		foreach ( (array) ( isset( $input['settings'] ) ? $input['settings'] : array() ) as $item ) {
+			if ( is_array( $item ) && isset( $item['id'] ) ) {
+				$wanted[ (string) $item['id'] ] = array_key_exists( 'values', $item ) ? $item['values'] : ( isset( $item['value'] ) ? $item['value'] : null );
+			}
+		}
+		$got = array();
+		foreach ( (array) ( isset( $out['settings'] ) ? $out['settings'] : array() ) as $row ) {
+			if ( is_array( $row ) && isset( $row['id'] ) ) {
+				$got[ (string) $row['id'] ] = isset( $row['value'] ) ? $row['value'] : null;
+			}
+		}
+		foreach ( $wanted as $id => $want ) {
+			if ( ! array_key_exists( $id, $got ) || wp_json_encode( $got[ $id ] ) !== wp_json_encode( $want ) ) {
+				$return['reason'] = 'setting ' . $id . ' did not read back as the old value';
+				return $return;
+			}
+		}
+		$return['ok']     = true;
+		$return['done'][] = 'put the old settings back through ' . $name;
 		return $return;
 	}
 

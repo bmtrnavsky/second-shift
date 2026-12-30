@@ -781,14 +781,15 @@ function test_change_guard() {
 	$GLOBALS['lock_busy']  = false;
 	$GLOBALS['lock_owner'] = 0;
 
-	// Healthy baseline, then a page that stays dropped: retried, then rolled back.
+	// Healthy baseline, then pages that stay dropped: retried, then kept with
+	// health unknown (a timeout is not proof the snippet broke the site).
 	bt_mcp_snip_reset();
 	$GLOBALS['probe_sequence'] = array_merge( array( 'ok', 'ok', 'ok', 'ok' ), array_fill( 0, 10, 'unknown' ) );
 	$x = snip_apply( array( 'id' => 1, 'dry_run' => false ) );
-	code( $x, 'bt_mcp_snippet_health_failed', 'a dropped connection after a healthy baseline fails' );
-	eq( is_wp_error( $x ) ? $x->get_error_data()['rolled_back'] : null, true, 'dropped-connection activation is switched off again' );
-	eq( row( 1 )['active'], '0', 'snippet inactive after dropped connection' );
-	eq( count( $GLOBALS['probes'] ), 16, 'each dropped page was retried and the rollback was rechecked' );
+	ok( is_array( $x ) && isset( $x['health'] ) && 'unknown' === $x['health'], 'a dropped connection after a healthy baseline leaves health unknown' );
+	ok( is_array( $x ) && ! empty( $x['health_note'] ), 'dropped connection reports the change unverified' );
+	eq( row( 1 )['active'], '1', 'snippet stays active after dropped connection' );
+	ok( count( $GLOBALS['probes'] ) >= 14, 'each dropped page was retried (probes=' . count( $GLOBALS['probes'] ) . ')' );
 
 	// Empty home page after activation: rolled back.
 	bt_mcp_snip_reset();

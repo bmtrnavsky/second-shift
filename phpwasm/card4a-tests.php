@@ -219,7 +219,9 @@ function test_site_check() {
 	$before = BT_MCP_Site_Check::snapshot();
 	$after  = BT_MCP_Site_Check::after( $before );
 	$cmp    = BT_MCP_Site_Check::compare( $before, $after );
-	c4_eq( $cmp['state'], 'failed', 'a timeout that persists after one retry fails' );
+	c4_eq( $cmp['state'], 'unknown', 'a timeout that persists after one retry leaves health unknown, not broke the site' );
+	c4_eq( $cmp['failed'], array(), 'a timeout that persists after one retry records no hard failure' );
+	c4_ok( isset( $cmp['notes']['home'] ), 'the timed-out page is noted' );
 
 	// Another page already failing before the change is noted and left out.
 	$GLOBALS['remote_get_handler'] = static function ( $url ) {
@@ -303,6 +305,25 @@ function test_site_check() {
 		$hit_second = $hit_second || 0 === strpos( (string) $seen_path, '/second' );
 	}
 	c4_ok( $hit_first && ! $hit_second, 'the after check fetches the same post page as before (saw ' . json_encode( $paths ) . ')' );
+
+	// A healthy change whose after-check times out commits, reports health
+	// unknown and never says it broke the site or rolled the change back.
+	c4_reset();
+	update_option( 'date_format', 'F j, Y' );
+	$GLOBALS['remote_get_handler'] = static function ( $url ) {
+		if ( false !== strpos( (string) $url, 'bt_mcp_health' ) && 'Y-m-d' === (string) get_option( 'date_format' ) ) {
+			return new WP_Error( 'http_request_failed', 'cURL error 28: Operation timed out with 0 bytes received' );
+		}
+		return array( 'response' => array( 'code' => 200 ), 'body' => '<html>ok</html>' );
+	};
+	$r = bt_mcp_handle_wp_update_site_settings( array( 'date_format' => 'Y-m-d' ) );
+	c4_noerr( $r, 'after-check timeout keeps a healthy change' );
+	c4_eq( is_array( $r ) && isset( $r['health'] ) ? $r['health'] : null, 'unknown', 'after-check timeout reports health unknown' );
+	c4_ok( is_array( $r ) && ! empty( $r['health_note'] ) && false !== strpos( (string) $r['health_note'], 'unverified' ), 'after-check timeout says the change is unverified' );
+	c4_eq( (string) get_option( 'date_format' ), 'Y-m-d', 'after-check timeout keeps the new setting' );
+	c4_ok( is_array( $r ) && false === strpos( (string) wp_json_encode( $r ), 'broke the site' ), 'after-check timeout response never says broke the site' );
+	c4_eq( get_option( 'bt_mcp_open_change', false ), false, 'after-check timeout clears the marker' );
+	c4_eq( BT_MCP_Change_Lock::held(), false, 'after-check timeout releases the lock' );
 
 	$GLOBALS['remote_get_handler'] = 'c4_site_handler';
 }
