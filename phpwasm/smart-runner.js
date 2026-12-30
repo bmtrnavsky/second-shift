@@ -32,6 +32,7 @@ const TOOL_SOURCES = [
   'class-bt-mcp-handlers-site.php',
   'class-bt-mcp-handlers-rest.php',
   'class-bt-mcp-handlers-taxonomy.php',
+  'class-bt-mcp-handlers-taxonomy-read.php',
   'class-bt-mcp-handlers-taxonomy-write.php',
   'class-bt-mcp-handlers-taxonomy-meta.php',
   'class-bt-mcp-handlers-posts.php',
@@ -84,6 +85,7 @@ const GROUPS = [
   'test_no_self_approve',
   'test_overnight',
   'test_trash_rules',
+  'test_untrusted_map_gaps',
   'test_constant_override', // defines BT_MCP_MODE: keep last in the main pass
 ];
 

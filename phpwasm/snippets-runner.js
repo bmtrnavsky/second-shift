@@ -60,6 +60,7 @@ const GROUPS = [
   'test_no_execution',
   'test_comment_stripping',
   'test_change_guard',
+  'test_sentinel_snippet_lock',
 ];
 
 function walk(dir, out = []) {

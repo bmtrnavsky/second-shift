@@ -854,9 +854,7 @@ function bt_mcp_handle_wp_run_ability( $args ) {
 			return $token['error'];
 		}
 		// The taint gate only applies to a call that would actually run.
-		$ack            = isset( $args['untrusted_ack'] ) ? $args['untrusted_ack'] : null;
-		$ack_ok         = ! empty( $taint ) && class_exists( 'BT_MCP_Registry' ) && BT_MCP_Registry::untrusted_ack_ok( $ack, $taint );
-		$ack_required   = ! $needs_approval && ! $approved && ! empty( $taint ) && BT_MCP_Capabilities::needs_untrusted_ack( 'wp_run_ability', $args ) && ! $ack_ok;
+		$ack_required   = ! $needs_approval && ! $approved && ! empty( $taint ) && BT_MCP_Capabilities::needs_untrusted_ack( 'wp_run_ability', $args );
 		$out            = array(
 			'ability'             => $prep['name'],
 			'risk'                => $risk,

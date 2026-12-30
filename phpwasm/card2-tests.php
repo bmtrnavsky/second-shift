@@ -271,7 +271,7 @@ function test_yolo_snippets() {
 	eq( c2_verdict( $s2 )['verdict'], 'park', 'Smart: option-writing snippet waits' );
 	$s3 = $s2 + 1;
 	c2_snip( $s3, "add_filter( 'the_title', function ( \$t ) { return strtoupper( \$t ); } );" );
-	eq( c2_verdict( $s3 )['verdict'], 'run', 'Smart: page-title snippet runs without asking' );
+	eq( c2_verdict( $s3 )['verdict'], 'park', 'Smart: clean PHP snippet parks for owner approval' );
 	set_mode( 'yolo' );
 	$s4 = $s3 + 1;
 	c2_snip( $s4, "include '/tmp/evil/wp-includes/x.php';" );

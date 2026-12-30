@@ -936,35 +936,44 @@ function test_prompt_injection() {
 	eq( $again['untrusted']['generation'], 2, 'a second read bumps the generation' );
 	eq( (int) BT_MCP_Registry::untrusted_taint( 1 )['generation'], 2, 'the stored generation follows' );
 
-	// 4. A write after that read is refused, audited, and changes nothing.
+	// 4. A write after that read is held for the owner, audited, and changes nothing.
 	$before  = get_userdata( 2 )->display_name;
 	$blocked = pi_call( 'wp_update_user', array( 'id' => 2, 'display_name' => 'Injected Change' ) );
-	code( $blocked, 'bt_mcp_untrusted_ack_required', 'a write after an untrusted read is refused' );
-	eq( $blocked->get_error_data()['status'], 409, 'the refusal is a 409' );
-	eq( $blocked->get_error_data()['taint']['sources'], array( 'user_bio' ), 'the refusal names the taint' );
-	eq( get_userdata( 2 )->display_name, $before, 'the refused write changed nothing' );
+	code( $blocked, 'bt_mcp_approval_pending', 'a write after an untrusted read is held for the owner' );
+	eq( $blocked->get_error_data()['status'], 202, 'the hold is a 202 queued for the owner' );
+	eq( $blocked->get_error_data()['rule'], 'T1', 'the hold names rule T1' );
+	ok( false !== strpos( $blocked->get_error_message(), 'user_bio' ), 'the hold names the taint source' );
+	eq( get_userdata( 2 )->display_name, $before, 'the held write changed nothing' );
 	$row = last_audit();
-	eq( $row['result'], 'denied', 'the refusal is audited as denied' );
-	ok( false !== strpos( $row['detail'], 'bt_mcp_untrusted_ack_required' ), 'the audit detail names the gate' );
+	eq( $row['result'], 'parked', 'the hold is audited as parked' );
+	ok( false !== strpos( $row['detail'], 'rule=T1' ), 'the audit detail names rule T1' );
 	ok( false === strpos( $row['detail'], 'Injected Change' ), 'the audit detail carries no argument text' );
 
-	// 5. A hand-wave ack does not open the gate.
-	$bad_acks = array( '', 'nope', 'comment_content', array( 'user_bio' ), 0 );
+	// 5. Every generic ack value, including the old yes/true, is ignored and held.
+	$bad_acks = array( '', 'nope', 'comment_content', array( 'user_bio' ), 0, 'yes', 'ack', 'acknowledged', '1', true, 1 );
 	foreach ( $bad_acks as $bad ) {
 		code(
 			pi_call( 'wp_update_user', array( 'id' => 2, 'display_name' => 'Still Blocked', 'untrusted_ack' => $bad ) ),
-			'bt_mcp_untrusted_ack_required',
-			'a bad ack is refused (' . gettype( $bad ) . ' ' . wp_json_encode( $bad ) . ')'
+			'bt_mcp_approval_pending',
+			'a generic ack is held (' . gettype( $bad ) . ' ' . wp_json_encode( $bad ) . ')'
 		);
 	}
-	eq( get_userdata( 2 )->display_name, $before, 'no bad ack let a write through' );
+	eq( get_userdata( 2 )->display_name, $before, 'no ack value let a write through' );
+	ok( ! empty( BT_MCP_Registry::untrusted_taint() ), 'the taint survives every refused ack' );
 
-	// 6. A real ack opens the gate once, the marker never reaches the handler,
-	//    the call lands, and the taint is cleared.
-	$done = pi_call( 'wp_update_user', array( 'id' => 2, 'display_name' => 'Reviewed Change', 'untrusted_ack' => 'user_bio' ) );
-	ok( ! is_wp_error( $done ), 'a source-named ack lets the write run' );
-	eq( get_userdata( 2 )->display_name, 'Reviewed Change', 'the acknowledged write landed' );
-	eq( BT_MCP_Registry::untrusted_taint(), array(), 'the ack clears the taint' );
+	// 6. A source-named ack is not a bypass either; only the owner clears the hold.
+	code(
+		pi_call( 'wp_update_user', array( 'id' => 2, 'display_name' => 'Reviewed Change', 'untrusted_ack' => 'user_bio' ) ),
+		'bt_mcp_approval_pending',
+		'a source-named ack is held too'
+	);
+	eq( get_userdata( 2 )->display_name, $before, 'the source-named ack write did not land' );
+	ok( ! empty( BT_MCP_Registry::untrusted_taint() ), 'a source-named ack does not clear the taint' );
+	BT_MCP_Registry::clear_untrusted_taint();
+	$done = pi_call( 'wp_update_user', array( 'id' => 2, 'display_name' => 'Reviewed Change' ) );
+	ok( ! is_wp_error( $done ), 'after the owner clears the taint a write runs' );
+	eq( get_userdata( 2 )->display_name, 'Reviewed Change', 'the cleared write landed' );
+	eq( BT_MCP_Registry::untrusted_taint(), array(), 'the cleared taint is empty' );
 
 	// 7. The gate is per user: one seat's read never blocks another seat.
 	$reread = pi_call( 'wp_get_user', array( 'id' => 2 ) );

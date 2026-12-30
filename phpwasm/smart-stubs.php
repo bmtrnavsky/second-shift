@@ -76,6 +76,20 @@ function get_term_by( $field, $value, $taxonomy = '' ) {
 	return false;
 }
 
+function get_terms( $query = array() ) {
+	$query = is_array( $query ) ? $query : array();
+	$tax   = isset( $query['taxonomy'] ) ? (string) $query['taxonomy'] : '';
+	$ids   = isset( $query['fields'] ) && 'ids' === $query['fields'];
+	$out   = array();
+	foreach ( (array) $GLOBALS['terms'] as $t ) {
+		if ( '' !== $tax && $t->taxonomy !== $tax ) {
+			continue;
+		}
+		$out[] = $ids ? (int) $t->term_id : $t;
+	}
+	return $out;
+}
+
 function taxonomy_exists( $taxonomy ) {
 	return in_array( $taxonomy, array( 'category', 'post_tag', 'genre' ), true );
 }

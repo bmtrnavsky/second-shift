@@ -60,7 +60,7 @@ class BT_MCP_Risk {
 			'wp_update_site_settings' => array( array( 'B3', 'B', 'admin_email in the payload' ) ),
 			'wp_rest_write'           => array( array( 'B4', 'B', 'DELETE with force truthy' ) ),
 			'wp_run_cron_event'       => array( array( 'B5', 'B', 'hook not on the core allowlist' ) ),
-			'wp_activate_snippet'     => array( array( 'B6', 'B', 'PHP snippet scan finds a destructive pattern, or the scan fails' ) ),
+			'wp_activate_snippet'     => array( array( 'B6', 'B', 'PHP in Smart always waits for owner approval bound to the code; a scan hit or failed scan parks in every mode' ) ),
 			'wp_update_plugin'        => array( array( 'B7', 'B', 'no covering snapshot inside the effective window (core-only site: always)' ) ),
 			'wp_update_theme'         => array( array( 'B7', 'B', 'no covering snapshot inside the effective window (core-only site: always)' ) ),
 			'wp_delete_post'          => array( array( 'U1', 'U', 'force true' ) ),
@@ -1560,7 +1560,11 @@ class BT_MCP_Risk {
 		if ( $hits ) {
 			return self::park( 'B6', $label . ' snippet uses: ' . implode( ', ', $hits ) . '.', true );
 		}
-		return self::run( 'B6', 'Clean ' . $label . ' snippet.' );
+		$has_php = 'php' === $type || ( 'html' === $type && false !== strpos( (string) $snippet->code, '<?' ) );
+		if ( 'smart' === $mode && $has_php ) {
+			return self::park( 'B6', 'PHP snippet activation waits for the owner in Smart: approval is bound to this snippet\'s code, and a changed snippet waits again.' );
+		}
+		return self::run( 'B6', 'The ' . $label . ' snippet is clean.' );
 	}
 
 	/**

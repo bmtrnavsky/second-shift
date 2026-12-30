@@ -817,7 +817,7 @@ function test_permissions() {
 	$p = ab( 'zt/destroy', array( 'dry_run' => true ) );
 	ok( is_array( $p ) && false === $p['would_need_approval'] && true === $p['untrusted_ack_required'], 'preview: in YOLO a tainted destructive call reports the ack gate' );
 	$p = ab( 'zt/destroy', array( 'dry_run' => true, 'untrusted_ack' => true ) );
-	ok( is_array( $p ) && false === $p['untrusted_ack_required'], 'preview: untrusted_ack clears the reported ack gate' );
+	ok( is_array( $p ) && true === $p['untrusted_ack_required'], 'preview: untrusted_ack true does not clear the reported ack gate' );
 	set_mode( 'smart' );
 	BT_MCP_Registry::clear_untrusted_taint();
 	$r = ab( 'zt/contradict', array( 'dry_run' => false ) );
@@ -1456,14 +1456,24 @@ function test_lookups_not_writes() {
 	eq( zt_calls( 'zt/idem' ), $before + 1, 'tainted: read-only ability executed' );
 	ok( ! empty( BT_MCP_Registry::untrusted_taint() ), 'tainted: lookup did not clear the taint' );
 
-	// The next real write still needs the ack.
-	code( ab( 'zt/additive', array( 'dry_run' => false ) ), 'bt_mcp_untrusted_ack_required', 'tainted: acting ability still needs untrusted_ack' );
-	ok( ! empty( BT_MCP_Registry::untrusted_taint() ), 'tainted: refused write kept the taint' );
+	// The next real write is held for the owner, not run.
+	$z_before = zt_calls( 'zt/additive' );
+	$held = ab( 'zt/additive', array( 'dry_run' => false ) );
+	code( $held, 'bt_mcp_approval_pending', 'tainted: acting ability is held for the owner' );
+	eq( edata( $held, 'rule' ), 'T1', 'tainted: held under T1' );
+	eq( zt_calls( 'zt/additive' ), $z_before, 'tainted: held ability did not run' );
+	ok( ! empty( BT_MCP_Registry::untrusted_taint() ), 'tainted: held write kept the taint' );
 
-	// The ack opens once and clears the record.
-	$r = ab( 'zt/additive', array( 'dry_run' => false, 'untrusted_ack' => true ) );
-	noerr( $r, 'tainted: acked acting ability runs' );
-	ok( empty( BT_MCP_Registry::untrusted_taint() ), 'tainted: ack cleared the taint' );
+	// untrusted_ack true does not bypass the hold.
+	code( ab( 'zt/additive', array( 'dry_run' => false, 'untrusted_ack' => true ) ), 'bt_mcp_approval_pending', 'tainted: untrusted_ack true still held' );
+	eq( zt_calls( 'zt/additive' ), $z_before, 'tainted: acked ability still did not run' );
+
+	// Only an exact owner approval runs it, and that clears the taint.
+	$tok = bt_mcp_test_owner_token( $held );
+	$r = ab( 'zt/additive', array( 'dry_run' => false, 'approval_token' => $tok ) );
+	noerr( $r, 'tainted: owner-approved acting ability runs' );
+	eq( zt_calls( 'zt/additive' ), $z_before + 1, 'tainted: owner-approved ability executed' );
+	ok( empty( BT_MCP_Registry::untrusted_taint() ), 'tainted: owner approval cleared the taint' );
 }
 
 function test_read_scope_abilities() {
@@ -2152,7 +2162,9 @@ function test_ability_policy() {
 	$taint = array( 'generation' => 1, 'sources' => array( 'post_content' ), 'tools' => array( 'wp_get_post' ), 'since' => gmdate( 'c' ), 'at' => gmdate( 'c' ) );
 	update_user_meta( 1, BT_MCP_Registry::TAINT_META, $taint );
 	$c0 = zt_calls( 'woocommerce/order-send-email' );
-	code( ab( 'woocommerce/order-send-email', array( 'dry_run' => false ) ), 'bt_mcp_untrusted_ack_required', 'table-email override still needs untrusted_ack' );
+	$held_mail = ab( 'woocommerce/order-send-email', array( 'dry_run' => false ) );
+	code( $held_mail, 'bt_mcp_approval_pending', 'table-email override after a taint read is held' );
+	eq( edata( $held_mail, 'rule' ), 'T1', 'table-email override held under T1' );
 	eq( zt_calls( 'woocommerce/order-send-email' ), $c0, 'refused table-email override did not run' );
 
 	// An exact approved row runs even if a policy change changes its rule.
