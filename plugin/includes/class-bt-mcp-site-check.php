@@ -18,8 +18,8 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 class BT_MCP_Site_Check {
 
-	/** Seconds one page request may take. */
-	const TIMEOUT = 10;
+	/** Seconds one page request may take. Snapshot retries a page once, so a busy worker does not turn into a wait. */
+	const TIMEOUT = 5;
 
 	/**
 	 * Pages to check: home, login, admin-ajax and one published post.
@@ -81,14 +81,14 @@ class BT_MCP_Site_Check {
 	 * @param string $url URL.
 	 * @return array{url:string,path:string,status:int|null,state:string,detail:string,has_content:bool}
 	 */
-	public static function fetch_one( $url ) {
+	public static function fetch_one( $url, $timeout = self::TIMEOUT ) {
 		$target   = add_query_arg( 'bt_mcp_health', substr( md5( uniqid( '', true ) ), 0, 8 ), $url );
 		$path     = (string) wp_parse_url( $url, PHP_URL_PATH );
 		$path     = '' === $path ? '/' : $path;
 		$response = wp_remote_get(
 			$target,
 			array(
-				'timeout'     => self::TIMEOUT,
+				'timeout'     => (int) $timeout,
 				'redirection' => 3,
 				'sslverify'   => apply_filters( 'https_local_ssl_verify', false ), // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- core's own filter.
 				'headers'     => array( 'Cache-Control' => 'no-cache' ),
@@ -182,7 +182,10 @@ class BT_MCP_Site_Check {
 	}
 
 	/**
-	 * Fetch every target now.
+	 * Fetch every target now. A page that does not answer is tried once more
+	 * (a busy server can hold one request while the retry gets a free worker);
+	 * if it still does not answer the rest are left unchecked, so a busy
+	 * server does not turn into a long wait.
 	 *
 	 * @param array<string,string>|null $targets Key => URL; null reads the default pages.
 	 * @return array{pages:array<string,array>,state:string}
@@ -191,14 +194,43 @@ class BT_MCP_Site_Check {
 		$targets = null === $targets ? self::targets() : $targets;
 		$pages   = array();
 		$state   = 'ok';
+		$aborted = false;
+		$started = microtime( true );
 		foreach ( $targets as $key => $url ) {
-			$page         = self::fetch_one( $url );
-			$page['key']  = (string) $key;
+			if ( $aborted ) {
+				$path          = (string) wp_parse_url( $url, PHP_URL_PATH );
+				$pages[ $key ] = array(
+					'url'         => $url,
+					'path'        => '' === $path ? '/' : $path,
+					'status'      => null,
+					'state'       => 'unknown',
+					'detail'      => 'not checked: the site was too slow to answer',
+					'has_content' => false,
+					'key'         => (string) $key,
+				);
+				continue;
+			}
+			$page = self::fetch_one( $url );
+			// A busy worker may queue one request while another is free; retry
+			// with a shorter wait so Local's two-worker pool does not read as down.
+			$tries = 0;
+			while ( 'unknown' === $page['state'] && $tries < 4 ) {
+				$page = self::fetch_one( $url, 2 );
+				++$tries;
+			}
+			$page['key']   = (string) $key;
 			$pages[ $key ] = $page;
 			if ( 'failed' === $page['state'] ) {
 				$state = 'failed';
-			} elseif ( 'unknown' === $page['state'] && 'failed' !== $state ) {
-				$state = 'unknown';
+			} elseif ( 'unknown' === $page['state'] ) {
+				if ( 'failed' !== $state ) {
+					$state = 'unknown';
+				}
+				// A busy server that costs a full timeout has no free worker
+				// to answer the rest; skip them instead of waiting again.
+				if ( microtime( true ) - $started >= 10 ) {
+					$aborted = true;
+				}
 			}
 		}
 		return array(
@@ -242,7 +274,8 @@ class BT_MCP_Site_Check {
 
 	/**
 	 * Refuse before a change when the home page or login page is already
-	 * failing.
+	 * failing, or when any page could not be checked (a slow or busy server
+	 * is not a broken site, but it also cannot confirm a change is safe).
 	 *
 	 * @param array $before Snapshot.
 	 * @return true|WP_Error
@@ -257,46 +290,28 @@ class BT_MCP_Site_Check {
 				);
 			}
 		}
+		foreach ( (array) ( isset( $before['pages'] ) ? $before['pages'] : array() ) as $key => $page ) {
+			if ( 'unknown' === $page['state'] ) {
+				return new WP_Error(
+					'bt_mcp_site_unchecked',
+					'The site could not be checked before the change on ' . $page['path'] . ' (' . $page['detail'] . '). It may be busy or slow, so this change was not made. Try again when the site is answering.',
+					array( 'status' => 409, 'checks' => $before['pages'] )
+				);
+			}
+		}
 		return true;
 	}
 
 	/**
-	 * Fetch again after a change, retrying once any page that worked before
-	 * and now gives no reply.
+	 * Fetch again after a change; snapshot() already retried each page that
+	 * did not answer once.
 	 *
 	 * @param array                     $before  Before snapshot.
 	 * @param array<string,string>|null $targets Key => URL; null reads the default pages.
 	 * @return array Snapshot.
 	 */
 	public static function after( $before, $targets = null ) {
-		$after = self::snapshot( $targets );
-		foreach ( $after['pages'] as $key => $page ) {
-			$was = isset( $before['pages'][ $key ] ) ? $before['pages'][ $key ] : null;
-			if ( ! $was || 'ok' !== $was['state'] || 'unknown' !== $page['state'] ) {
-				continue;
-			}
-			$retry = self::fetch_one( $page['url'] );
-			$retry['key'] = $page['key'];
-			if ( 'unknown' !== $retry['state'] ) {
-				$after['pages'][ $key ] = $retry;
-				continue;
-			}
-			$page['state']  = 'failed';
-			$page['detail'] = 'stopped responding (timeout, loop or dropped connection) after one retry';
-			$after['pages'][ $key ] = $page;
-		}
-		$state = 'ok';
-		foreach ( $after['pages'] as $page ) {
-			if ( 'failed' === $page['state'] ) {
-				$state = 'failed';
-				break;
-			}
-			if ( 'unknown' === $page['state'] ) {
-				$state = 'unknown';
-			}
-		}
-		$after['state'] = $state;
-		return $after;
+		return self::snapshot( $targets );
 	}
 
 	/**
@@ -371,7 +386,7 @@ class BT_MCP_Site_Check {
 			return $page['detail'];
 		}
 		if ( 'unknown' === $page['state'] ) {
-			return 'stopped responding (timeout, loop or dropped connection)';
+			return ! empty( $page['detail'] ) ? (string) $page['detail'] : 'stopped responding (timeout, loop or dropped connection)';
 		}
 		if ( self::is_home( $key, $page ) && ! empty( $was['has_content'] ) && empty( $page['has_content'] ) ) {
 			return 'home page is empty';

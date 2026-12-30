@@ -1226,11 +1226,11 @@ function bt_mcp_handle_wp_activate_snippet( $args ) {
 				array( 'status' => 409, 'checks' => $pre_checks )
 			);
 		}
-		if ( 'unknown' === $pre_state && 'smart' === BT_MCP_Capabilities::mode() ) {
+		if ( 'unknown' === $pre_state ) {
 			BT_MCP_Change_Guard::cancel_change( $guard );
 			return new WP_Error(
 				'bt_mcp_snippet_site_unknown',
-				'The site check could not run before this snippet was switched on, so nothing was changed.',
+				'The site could not be checked before this snippet was switched on (it may be busy or slow), so nothing was changed. Try again when the site is answering.',
 				array( 'status' => 409, 'checks' => $pre_checks )
 			);
 		}

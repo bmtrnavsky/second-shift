@@ -124,21 +124,30 @@ class BT_MCP_Admin_Screen {
 	}
 
 	/**
-	 * Screen notices from save results and site conditions.
+	 * Screen notices from save results and site conditions, rendered once
+	 * inside the visible notice area (outside the header).
 	 *
 	 * @return string
 	 */
 	private static function notices() {
-		ob_start();
-		settings_errors( 'bt_mcp' );
-		$out = (string) ob_get_clean();
+		$errors = BT_MCP_Admin::screen_notices();
+		if ( ! $errors && function_exists( 'get_settings_errors' ) ) {
+			// Direct renders in tests bypass admin_init capture.
+			$errors = get_settings_errors( 'bt_mcp' );
+		}
+		$out = '';
+		foreach ( $errors as $error ) {
+			$type = isset( $error['type'] ) && in_array( $error['type'], array( 'error', 'success', 'warning', 'info' ), true ) ? $error['type'] : 'error';
+			$out .= '<div class="notice notice-' . esc_attr( $type ) . ' is-dismissible"><p><strong>' . esc_html( isset( $error['message'] ) ? (string) $error['message'] : '' ) . '</strong></p></div>';
+		}
 		if ( class_exists( 'BT_MCP_Mail_Hold' ) && BT_MCP_Mail_Hold::wp_mail_replaced() ) {
 			$out .= '<div class="notice notice-warning"><p>' . esc_html__( "A plugin has replaced WordPress's wp_mail() function. Second Shift's email hold cannot hold or review email on this site.", 'bt-mcp' ) . '</p></div>';
 		}
 		if ( ! BT_MCP_Admin::yolo_backup_provider_active() ) {
 			$out .= '<div class="notice notice-warning"><p>' . esc_html__( 'No backup plugin is active. Install UpdraftPlus so nightly YOLO changes have a backup to roll back to.', 'bt-mcp' ) . '</p></div>';
 		}
-		return '<div class="ss-notices">' . $out . '</div>';
+		// Core common.js moves .notice after .wp-header-end when present; keep it inside this area.
+		return '<div class="ss-notices"><span class="wp-header-end" hidden></span>' . $out . '</div>';
 	}
 
 	/**
@@ -289,7 +298,15 @@ class BT_MCP_Admin_Screen {
 		if ( $newest <= 0 ) {
 			return array( 'state' => 'unknown', 'label' => __( 'No backup yet', 'bt-mcp' ) );
 		}
-		$when = function_exists( 'wp_date' ) ? wp_date( 'g:i A', $newest ) : date_i18n( 'g:i A', $newest );
+		$today = function_exists( 'wp_date' ) ? wp_date( 'Y-m-d' ) : date_i18n( 'Y-m-d' );
+		$day   = function_exists( 'wp_date' ) ? wp_date( 'Y-m-d', $newest ) : date_i18n( 'Y-m-d', $newest );
+		if ( $day === $today ) {
+			$when = function_exists( 'wp_date' ) ? wp_date( 'g:i A', $newest ) : date_i18n( 'g:i A', $newest );
+			return array( 'state' => 'ok', 'label' => sprintf( __( 'Backed up %s', 'bt-mcp' ), $when ) );
+		}
+		$backup_year = function_exists( 'wp_date' ) ? wp_date( 'Y', $newest ) : date_i18n( 'Y', $newest );
+		$fmt         = $backup_year === substr( $today, 0, 4 ) ? 'M j, g:i A' : 'M j, Y, g:i A';
+		$when        = function_exists( 'wp_date' ) ? wp_date( $fmt, $newest ) : date_i18n( $fmt, $newest );
 		return array( 'state' => 'ok', 'label' => sprintf( __( 'Backed up %s', 'bt-mcp' ), $when ) );
 	}
 
@@ -682,6 +699,7 @@ class BT_MCP_Admin_Screen {
 				'ok'      => __( 'An account is allowed to connect', 'bt-mcp' ),
 				'fail'    => __( 'No account is allowed to connect', 'bt-mcp' ),
 				'fix'     => __( 'Add at least one account under Advanced.', 'bt-mcp' ),
+				'note_ok' => true,
 			),
 			array(
 				'key'     => 'abilities',
@@ -693,7 +711,7 @@ class BT_MCP_Admin_Screen {
 				'key'     => 'well_known',
 				'ok'      => __( 'Nothing else claims the connection address', 'bt-mcp' ),
 				'fail'    => __( 'Another plugin claims the connection address', 'bt-mcp' ),
-				'fix'     => __( 'Deactivate the plugin that claims /.well-known.', 'bt-mcp' ),
+				'fix'     => __( 'Turn off the plugin or server that claims /wp-json/bt-mcp/mcp; Second Shift and the MCP Adapter must stay on.', 'bt-mcp' ),
 			),
 		);
 		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- the recheck button is a plain link.
@@ -711,7 +729,7 @@ class BT_MCP_Admin_Screen {
 					<li>
 						<?php if ( $ok ) : ?>
 							<svg width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="var(--leadtx)" stroke-width="2" role="img" aria-label="<?php esc_attr_e( 'OK', 'bt-mcp' ); ?>"><path d="M3 8.5l3.2 3.2L13 5"/></svg>
-							<span><?php echo esc_html( $row['ok'] ); ?></span>
+							<span><?php echo esc_html( $row['ok'] ); ?><?php if ( ! empty( $row['note_ok'] ) && ! empty( $check['note'] ) ) : ?> <span class="ss-muted">— <?php echo esc_html( (string) $check['note'] ); ?></span><?php endif; ?></span>
 						<?php elseif ( $unknown ) : ?>
 							<svg width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="var(--mut)" stroke-width="2" role="img" aria-label="<?php esc_attr_e( 'Not checked', 'bt-mcp' ); ?>"><path d="M3 8h10"/></svg>
 							<span><strong><?php echo esc_html( isset( $row['unk'] ) ? $row['unk'] : $row['fail'] ); ?></strong><br><?php echo esc_html( isset( $row['unk_fix'] ) ? $row['unk_fix'] : __( 'Test a connection to confirm.', 'bt-mcp' ) ); ?></span>

@@ -19,7 +19,8 @@ class BT_MCP_Admin_Approvals {
 	const ACTION = 'bt_mcp_queue_decide';
 
 	public static function init() {
-		add_action( 'admin_init', array( __CLASS__, 'redirect_old' ) );
+		// `init` runs before admin.php builds the menu and rejects an unknown page slug.
+		add_action( 'init', array( __CLASS__, 'redirect_old' ) );
 		add_action( 'admin_post_' . self::ACTION, array( __CLASS__, 'handle_post' ) );
 	}
 
@@ -28,6 +29,9 @@ class BT_MCP_Admin_Approvals {
 	 * in emails already sent.
 	 */
 	public static function redirect_old() {
+		if ( ! is_admin() ) {
+			return;
+		}
 		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- reading the page address only.
 		$page = isset( $_GET['page'] ) ? sanitize_key( wp_unslash( $_GET['page'] ) ) : '';
 		if ( self::SLUG !== $page ) {

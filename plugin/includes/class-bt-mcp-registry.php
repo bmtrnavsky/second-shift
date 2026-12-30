@@ -1346,7 +1346,24 @@ public static function search_tools( $args ) {
 			}
 			self::release( $approval, $open_row );
 			self::close( $attempt_id, $name, $tool_args, 'error', 'exception:' . get_class( $e ) );
-			return self::with_mode( new WP_Error( 'bt_mcp_handler_exception', 'The tool failed unexpectedly; see the audit log.', array( 'status' => 500 ) ) );
+			$message = 'The tool failed unexpectedly inside another plugin (' . get_class( $e ) . ').';
+			if ( class_exists( 'BT_MCP_Change_Guard' ) ) {
+				// A half-made guarded change must not wait for shutdown to be put back.
+				BT_MCP_Change_Guard::shutdown_recovery();
+				$open   = get_option( BT_MCP_Change_Guard::MARKER, false );
+				$status = BT_MCP_Change_Guard::last_recovery_status();
+				if ( is_array( $open ) ) {
+					$message .= ' Second Shift could not finish putting the change back; check the site in a browser.';
+				} elseif ( 'needs_look' === $status ) {
+					$message .= ' Second Shift put the change back where it could, but the site needs a look.';
+				} elseif ( 'rolled_back' === $status ) {
+					$message .= ' Second Shift put the change back and the site checked healthy.';
+				} else {
+					$message .= ' Nothing was left half-done.';
+				}
+			}
+			$message .= ' See the Activity tab.';
+			return self::with_mode( new WP_Error( 'bt_mcp_handler_exception', $message, array( 'status' => 500 ) ) );
 		}
 		self::$approved_call = false;
 		$held_emails = $hold_started ? BT_MCP_Mail_Hold::finish() : 0;
@@ -1434,6 +1451,9 @@ public static function search_tools( $args ) {
 			$error_data = $result->get_error_data();
 			if ( is_array( $error_data ) && ! empty( $error_data['still_broken'] ) ) {
 				$still_tail = ' still_broken=1';
+			}
+			if ( is_array( $error_data ) && ! empty( $error_data['recheck_unverified'] ) ) {
+				$still_tail .= ' recheck_unverified=1';
 			}
 			if ( is_array( $error_data ) && array_key_exists( 'rolled_back', $error_data ) && empty( $error_data['rolled_back'] ) ) {
 				$still_tail .= ' rolled_back=0';

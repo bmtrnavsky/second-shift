@@ -247,12 +247,13 @@ function test_site_check() {
 	$pre    = BT_MCP_Site_Check::precheck( $before );
 	c4_code( $pre, 'bt_mcp_site_unhealthy', 'already-broken home page is refused before a change' );
 
-	// Site that cannot fetch itself before the change is unknown, not failed.
+	// Site that cannot fetch itself before the change is unknown, not failed;
+	// the change is refused because it cannot be checked beforehand.
 	$GLOBALS['remote_get_handler'] = static function () {
 		return new WP_Error( 'http_request_failed', 'cURL error 7: Failed to connect' );
 	};
 	$before = BT_MCP_Site_Check::snapshot();
-	c4_noerr( BT_MCP_Site_Check::precheck( $before ), 'unknown pre-state is not refused' );
+	c4_code( BT_MCP_Site_Check::precheck( $before ), 'bt_mcp_site_unchecked', 'unknown pre-state is refused before a change' );
 	$after = BT_MCP_Site_Check::after( $before );
 	$cmp   = BT_MCP_Site_Check::compare( $before, $after );
 	c4_eq( $cmp['state'], 'unknown', 'a site that could not fetch itself before is unknown' );
@@ -401,7 +402,7 @@ function test_update_plugin_health() {
 	c4_ok( false !== strpos( (string) file_get_contents( c4_plugin_file( 'hello-dolly/hello.php' ) ), 'OLD_VERSION' ), 'partial swap is restored to old files' );
 	c4_eq( c4_backups(), array(), 'partial swap rollback removes the copy' );
 
-	// Site cannot fetch itself: update stays, health unknown.
+	// Site cannot fetch itself: the update is refused before anything changes.
 	c4_reset();
 	$GLOBALS['active_plugins']     = array( 'hello-dolly/hello.php' );
 	$GLOBALS['remote_get_handler'] = static function () {
@@ -414,12 +415,10 @@ function test_update_plugin_health() {
 	};
 	c4_offer_plugin( 'hello-dolly/hello.php', '1.8' );
 	$r = bt_mcp_handle_wp_update_plugin( array( 'plugin' => 'hello-dolly/hello.php' ) );
-	c4_noerr( $r, 'update on an unreachable site succeeds' );
-	c4_eq( $r['health'], 'unknown', 'unreachable site reports health unknown' );
-	c4_ok( isset( $r['health_note'] ), 'unknown health carries a note' );
-	c4_ok( false !== strpos( (string) file_get_contents( c4_plugin_file( 'hello-dolly/hello.php' ) ), 'NEW_VERSION' ), 'update stays when the site cannot fetch itself' );
-	c4_eq( get_option( 'bt_mcp_open_change', false ), false, 'unknown health clears the marker' );
-	c4_eq( BT_MCP_Change_Lock::held(), false, 'unknown health releases the lock' );
+	c4_code( $r, 'bt_mcp_site_unchecked', 'update on an unreachable site is refused before changing' );
+	c4_ok( false !== strpos( (string) file_get_contents( c4_plugin_file( 'hello-dolly/hello.php' ) ), 'OLD_VERSION' ), 'update does not run when the site cannot be checked beforehand' );
+	c4_eq( get_option( 'bt_mcp_open_change', false ), false, 'refused update leaves no marker' );
+	c4_eq( BT_MCP_Change_Lock::held(), false, 'refused update releases the lock' );
 	c4_reset();
 }
 
@@ -794,7 +793,7 @@ function test_change_guard_hardening() {
 	BT_MCP_Change_Guard::early_recovery();
 	c4_eq( get_option( 'bt_mcp_open_change', false ), false, 'next request still recovers after that shutdown' );
 
-	// Upgrader error on an unreachable site rolls the old files back.
+	// Unreachable site refuses before the upgrader runs, so nothing is touched.
 	c4_reset();
 	$GLOBALS['active_plugins']     = array( 'hello-dolly/hello.php' );
 	$GLOBALS['remote_get_handler'] = static function () {
@@ -809,9 +808,9 @@ function test_change_guard_hardening() {
 	c4_offer_plugin( 'hello-dolly/hello.php', '1.8' );
 	$r = bt_mcp_handle_wp_update_plugin( array( 'plugin' => 'hello-dolly/hello.php' ) );
 	unset( $GLOBALS['upgrade_fails'] );
-	c4_code( $r, 'bt_mcp_update_failed', 'upgrader error on an unreachable site returns the update error' );
-	c4_ok( false !== strpos( (string) file_get_contents( c4_plugin_file( 'hello-dolly/hello.php' ) ), 'OLD_VERSION' ), 'partial files are put back after an unreachable upgrader error' );
-	c4_eq( c4_backups(), array(), 'the copy is removed after that rollback' );
+	c4_code( $r, 'bt_mcp_site_unchecked', 'upgrader is not started on an unreachable site' );
+	c4_ok( false !== strpos( (string) file_get_contents( c4_plugin_file( 'hello-dolly/hello.php' ) ), 'OLD_VERSION' ), 'files are untouched when the site cannot be checked beforehand' );
+	c4_eq( c4_backups(), array(), 'no copy is made for a refused update' );
 
 	// Another request saving the plugin list during an open change keeps
 	// Second Shift first.

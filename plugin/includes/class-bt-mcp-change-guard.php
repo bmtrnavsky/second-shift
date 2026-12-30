@@ -40,6 +40,18 @@ class BT_MCP_Change_Guard {
 	/** Pending one-click undo row to fingerprint while the lock is held. */
 	private static $undo_after = null;
 
+	/** Outcome of the last recovery in this request: '', 'rolled_back' or 'needs_look'. */
+	private static $last_recovery = '';
+
+	/**
+	 * Outcome of the last recovery this request ran.
+	 *
+	 * @return string '', 'rolled_back' or 'needs_look'.
+	 */
+	public static function last_recovery_status() {
+		return self::$last_recovery;
+	}
+
 	/**
 	 * Remember the undo ledger row this call fingerprints once the guarded
 	 * change succeeds, so the capture runs before the lock is released and
@@ -80,14 +92,19 @@ class BT_MCP_Change_Guard {
 	}
 
 	/**
-	 * Close a checked change that succeeded: record the after-change
-	 * fingerprint under the lock, then release it.
+	 * Close a checked change that succeeded: put normal plugin order back
+	 * first so the after-change fingerprint is taken on the state the owner
+	 * sees, then record it under the lock and release the lock.
 	 *
 	 * @param array $ctx Change context.
 	 */
 	public static function complete_change( $ctx ) {
+		$before = isset( $ctx['marker']['before_active_plugins'] ) && is_array( $ctx['marker']['before_active_plugins'] ) ? $ctx['marker']['before_active_plugins'] : null;
+		self::stop_open_change( $before );
 		self::flush_after();
-		self::clear_context( $ctx );
+		self::$current_id = '';
+		delete_option( self::MARKER );
+		BT_MCP_Change_Lock::release();
 	}
 
 	/**
@@ -976,9 +993,21 @@ class BT_MCP_Change_Guard {
 
 	/**
 	 * Shutdown handler: finish the rollback when this request dies mid-change.
-	 * Only a request that still holds the lock may change files or options.
+	 * Never throws, so a plugin error during recovery cannot fatal the site.
 	 */
 	public static function shutdown_recovery() {
+		try {
+			self::run_shutdown_recovery();
+		} catch ( Throwable $e ) {
+			self::recover_after_exception( get_option( self::MARKER, false ), $e );
+		}
+	}
+
+	/**
+	 * Shutdown rollback body. Only a request that still holds the lock may
+	 * change files or options.
+	 */
+	private static function run_shutdown_recovery() {
 		$marker = get_option( self::MARKER, false );
 		if ( ! is_array( $marker ) || empty( $marker['id'] ) || $marker['id'] !== self::$current_id ) {
 			return;
@@ -993,6 +1022,7 @@ class BT_MCP_Change_Guard {
 				self::abandon_context();
 				return;
 			}
+			self::finish_recovery_outcome( $marker );
 			$before = isset( $marker['before_active_plugins'] ) && is_array( $marker['before_active_plugins'] ) ? $marker['before_active_plugins'] : null;
 			self::stop_open_change( $before );
 			delete_option( self::MARKER );
@@ -1023,12 +1053,27 @@ class BT_MCP_Change_Guard {
 
 	/**
 	 * First part of crash recovery: runs at the top of the main plugin file,
-	 * before other plugins load. Restores files, the active plugin list and
-	 * the active theme, and keeps snippets off for this visit when needed.
+	 * before other plugins load. Never throws: a broken option hook must not
+	 * fatal every request.
 	 *
 	 * @return bool Whether a recovery ran.
 	 */
 	public static function early_recovery() {
+		try {
+			return self::run_early_recovery();
+		} catch ( Throwable $e ) {
+			self::recover_after_exception( get_option( self::MARKER, false ), $e );
+			return false;
+		}
+	}
+
+	/**
+	 * Early recovery body. Restores files, the active plugin list and the
+	 * active theme, and keeps snippets off for this visit when needed.
+	 *
+	 * @return bool Whether a recovery ran.
+	 */
+	private static function run_early_recovery() {
 		if ( false === get_option( self::MARKER, false ) ) {
 			self::sweep_orphans_if_due();
 			return false;
@@ -1105,6 +1150,9 @@ class BT_MCP_Change_Guard {
 		}
 		if ( 'change' === ( isset( $marker['type'] ) ? $marker['type'] : '' ) ) {
 			self::finish_recovery_outcome( $marker );
+		} elseif ( empty( $marker['needs_second'] ) ) {
+			// File update or other one-part change: the old files/state are back.
+			self::log_recovery( $marker, false );
 		}
 		$before = isset( $marker['before_active_plugins'] ) && is_array( $marker['before_active_plugins'] ) ? $marker['before_active_plugins'] : null;
 		self::stop_open_change( $before );
@@ -1116,9 +1164,20 @@ class BT_MCP_Change_Guard {
 
 	/**
 	 * Second part of crash recovery: runs once WordPress and other plugins
-	 * have loaded, for changes that need them to undo.
+	 * have loaded, for changes that need them to undo. Never throws.
 	 */
 	public static function after_load_recovery() {
+		try {
+			self::run_after_load_recovery();
+		} catch ( Throwable $e ) {
+			self::recover_after_exception( self::read_marker(), $e );
+		}
+	}
+
+	/**
+	 * Second-part recovery body.
+	 */
+	private static function run_after_load_recovery() {
 		$marker = self::read_marker();
 		if ( ! is_array( $marker ) || empty( $marker['id'] ) ) {
 			return;
@@ -1188,16 +1247,104 @@ class BT_MCP_Change_Guard {
 		if ( $still && ! empty( $undo['reactivate_if_still'] ) && ! empty( $undo['plugin'] ) ) {
 			self::undo_plugin_on( array( 'plugin' => (string) $undo['plugin'] ) );
 		}
+		self::log_recovery( $marker, $still );
+	}
+
+	/**
+	 * Record one recovery outcome in the audit log. Safe before pluggable.php.
+	 *
+	 * @param array  $marker        Marker.
+	 * @param bool   $still         Whether the site still fails.
+	 * @param string $exception     Exception class name, or ''.
+	 * @param bool   $restore_failed Whether the undo could not be confirmed.
+	 */
+	private static function log_recovery( $marker, $still, $exception = '', $restore_failed = false ) {
 		$tool = isset( $marker['tool'] ) ? (string) $marker['tool'] : '';
+		if ( '' === $tool ) {
+			$type = isset( $marker['type'] ) ? (string) $marker['type'] : '';
+			$map  = array(
+				'plugin_update' => 'wp_update_plugin',
+				'theme_update'  => 'wp_update_theme',
+				'snippet'       => 'wp_activate_snippet',
+			);
+			$tool = isset( $map[ $type ] ) ? $map[ $type ] : '';
+		}
 		if ( '' === $tool ) {
 			return;
 		}
+		self::$last_recovery = ( $still || $restore_failed ) ? 'needs_look' : 'rolled_back';
 		if ( ! class_exists( 'BT_MCP_Audit' ) && defined( 'BT_MCP_DIR' ) && file_exists( BT_MCP_DIR . 'includes/class-bt-mcp-audit.php' ) ) {
 			require_once BT_MCP_DIR . 'includes/class-bt-mcp-audit.php';
 		}
 		if ( class_exists( 'BT_MCP_Audit' ) ) {
 			$target = isset( $marker['target'] ) ? (string) $marker['target'] : '';
-			BT_MCP_Audit::log( $tool, array( 'id' => $target ), 'error', 'bt_mcp_change_reverted recovery' . ( $still ? ' still_broken=1' : '' ) );
+			$detail = 'bt_mcp_change_reverted recovery'
+				. ( $still ? ' still_broken=1' : '' )
+				. ( $restore_failed ? ' restore_failed=1' : '' )
+				. ( '' !== $exception ? ' exception=' . $exception : '' );
+			BT_MCP_Audit::log( $tool, array( 'id' => $target ), 'error', $detail );
+		}
+	}
+
+	/**
+	 * Clean up after a recovery attempt threw. Tries the undo once more (an
+	 * option hook that throws after writing has already put the value back,
+	 * so the second write is a no-op), then always clears the marker and the
+	 * lock so the site keeps serving.
+	 *
+	 * @param mixed     $marker Marker option, if readable.
+	 * @param Throwable $e      Caught error.
+	 */
+	private static function recover_after_exception( $marker, $e ) {
+		if ( ! is_array( $marker ) || empty( $marker['id'] ) ) {
+			try {
+				BT_MCP_Change_Lock::release();
+			} catch ( Throwable $ignored ) {
+				// Lock already gone.
+			}
+			return;
+		}
+		$restored = false;
+		try {
+			if ( 'change' === ( isset( $marker['type'] ) ? (string) $marker['type'] : '' ) ) {
+				$result   = self::apply_undo( $marker );
+				$restored = ! empty( $result['ok'] );
+			} else {
+				$restored = true;
+			}
+			if ( ! self::restore_state( $marker ) ) {
+				$restored = false;
+			}
+		} catch ( Throwable $ignored ) {
+			$restored = false;
+		}
+		$before = isset( $marker['before_active_plugins'] ) && is_array( $marker['before_active_plugins'] ) ? $marker['before_active_plugins'] : null;
+		try {
+			self::stop_open_change( $before );
+		} catch ( Throwable $ignored ) {
+			// Order restore is best effort here.
+		}
+		self::$current_id = '';
+		// Clear the marker and lock before any site check, or the loopback
+		// request would run this recovery again and collide with the lock.
+		delete_option( self::MARKER );
+		try {
+			BT_MCP_Change_Lock::release();
+		} catch ( Throwable $ignored ) {
+			// Lock already gone.
+		}
+		$still = true;
+		if ( $restored ) {
+			try {
+				$still = self::recovery_outcome();
+			} catch ( Throwable $ignored ) {
+				$still = true;
+			}
+		}
+		try {
+			self::log_recovery( $marker, $still, get_class( $e ), ! $restored );
+		} catch ( Throwable $ignored ) {
+			// Audit failure must not break recovery.
 		}
 	}
 
@@ -1440,6 +1587,23 @@ class BT_MCP_Change_Guard {
 		$undo = self::apply_undo( isset( $ctx['marker'] ) ? $ctx['marker'] : array() );
 		$recheck = self::check_now( $ctx );
 		$still   = 'failed' === $recheck[0]['state'];
+		$unverified = false;
+		if ( $still ) {
+			// A page that never answered the recheck is "busy or slow", not proven
+			// broken: a hung request from the failed check may still hold a worker.
+			$hard = false;
+			foreach ( (array) $recheck[0]['failed'] as $key => $reason ) {
+				$page = isset( $recheck[1]['pages'][ $key ] ) ? $recheck[1]['pages'][ $key ] : null;
+				if ( ! $page || 'unknown' !== $page['state'] ) {
+					$hard = true;
+					break;
+				}
+			}
+			$still      = $hard;
+			$unverified = ! $hard;
+		} elseif ( 'unknown' === $recheck[0]['state'] ) {
+			$unverified = true;
+		}
 		$undo    = self::reactivate_if_still( $undo, $still );
 		$lock    = self::ensure_context_lock( $ctx );
 		if ( is_wp_error( $lock ) ) {
@@ -1451,7 +1615,7 @@ class BT_MCP_Change_Guard {
 		} else {
 			self::abandon_context();
 		}
-		return self::reverted_error( $ctx, $cmp['failed'], $undo, $still, $recheck[1] );
+		return self::reverted_error( $ctx, $cmp['failed'], $undo, $still, $recheck[1], $unverified );
 	}
 
 	/**
@@ -1886,7 +2050,7 @@ class BT_MCP_Change_Guard {
 	 * @param array $after  After snapshot.
 	 * @return WP_Error
 	 */
-	private static function reverted_error( $ctx, $failed, $undo, $still, $after ) {
+	private static function reverted_error( $ctx, $failed, $undo, $still, $after, $unverified = false ) {
 		$tool = isset( $ctx['marker']['tool'] ) ? (string) $ctx['marker']['tool'] : 'The change';
 		$what = isset( $ctx['target'] ) && '' !== (string) $ctx['target'] ? ' on ' . $ctx['target'] : '';
 		$done = isset( $undo['done'] ) && is_array( $undo['done'] ) ? $undo['done'] : array();
@@ -1897,6 +2061,8 @@ class BT_MCP_Change_Guard {
 			$message = $tool . $what . ' broke the site, but ' . $reason . '. Fix the site by hand; do not try the same change again.';
 		} elseif ( $still ) {
 			$message = $tool . $what . ' broke the site. It was undone (' . implode( '; ', $done ) . '), and the site still fails. Fix the site by hand; do not try the same change again.';
+		} elseif ( $unverified ) {
+			$message = $tool . $what . ' broke the site, so it was undone (' . implode( '; ', $done ) . '). The site was busy or slow, so it could not be checked again; check it in a browser.';
 		} else {
 			$message = $tool . $what . ' broke the site, so it was undone (' . implode( '; ', $done ) . '). The site loads again. Do not try the same change again.';
 		}
@@ -1909,6 +2075,7 @@ class BT_MCP_Change_Guard {
 				'done'        => $done,
 				'failed'      => $failed,
 				'still_broken' => (bool) $still,
+				'recheck_unverified' => (bool) $unverified,
 				'checks'      => isset( $after['pages'] ) ? $after['pages'] : array(),
 			)
 		);

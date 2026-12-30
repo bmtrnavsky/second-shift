@@ -147,9 +147,11 @@ class BT_MCP_Audit {
 	 * @return array
 	 */
 	private static function row( $tool_name, $args, $result, $detail ) {
+		// Crash recovery logs before pluggable.php loads, where these two do not exist yet.
+		$logged_in = function_exists( 'is_user_logged_in' ) && is_user_logged_in();
 		return array(
 			'logged_at' => current_time( 'mysql' ),
-			'user_id'   => is_user_logged_in() ? (int) get_current_user_id() : 0,
+			'user_id'   => $logged_in && function_exists( 'get_current_user_id' ) ? (int) get_current_user_id() : 0,
 			'tool_name' => substr( (string) $tool_name, 0, 120 ),
 			'args_hash' => self::hash_args( $args ),
 			'result'    => substr( (string) $result, 0, 20 ),

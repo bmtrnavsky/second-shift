@@ -436,7 +436,8 @@ class BT_MCP_Mail_Hold {
 					continue;
 				}
 				// One whole token: an address alone or a display name plus <address>.
-				if ( preg_match( '/^[^<>@]*<\s*([^\s<>@]+@[^\s<>@]+\.[A-Z]{2,})\s*>$/i', $segment, $m )
+				// Ninja Forms writes "addr <addr>", so a display name may hold an @.
+				if ( preg_match( '/^[^<>]*<\s*([^\s<>@]+@[^\s<>@]+\.[A-Z]{2,})\s*>$/i', $segment, $m )
 					|| preg_match( '/^([^\s<>@,;]+@[^\s<>@,;]+\.[A-Z]{2,})$/i', $segment, $m ) ) {
 					$out[] = strtolower( trim( $m[1] ) );
 					continue;

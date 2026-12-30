@@ -13,9 +13,46 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 class BT_MCP_Admin {
 
+	/**
+	 * Save notices held for this request's screen, so core's automatic
+	 * settings_errors() print in options-head.php does not show a second copy.
+	 *
+	 * @var array
+	 */
+	private static $screen_notices = array();
+
 	public static function init() {
 		add_action( 'admin_menu', array( __CLASS__, 'menu' ) );
 		add_action( 'admin_init', array( __CLASS__, 'save' ) );
+		// Runs after save(): take the bt_mcp notices out of the Settings API
+		// global so options-head.php prints nothing; the screen renders them.
+		add_action( 'admin_init', array( __CLASS__, 'capture_notices' ), 99 );
+	}
+
+	/**
+	 * Move bt_mcp settings errors out of the core global for this request.
+	 */
+	public static function capture_notices() {
+		global $wp_settings_errors;
+		if ( ! is_array( $wp_settings_errors ) ) {
+			return;
+		}
+		foreach ( $wp_settings_errors as $i => $error ) {
+			if ( isset( $error['setting'] ) && 'bt_mcp' === $error['setting'] ) {
+				self::$screen_notices[] = $error;
+				unset( $wp_settings_errors[ $i ] );
+			}
+		}
+		$wp_settings_errors = array_values( $wp_settings_errors );
+	}
+
+	/**
+	 * Save notices captured for this request's screen.
+	 *
+	 * @return array
+	 */
+	public static function screen_notices() {
+		return self::$screen_notices;
 	}
 
 	public static function menu() {
@@ -904,25 +941,50 @@ class BT_MCP_Admin {
 			'note' => function_exists( 'wp_register_ability' ) ? 'Abilities API present.' : 'wp_register_ability() missing — upgrade WordPress.',
 		);
 
+		// Real conflict only: another rewrite rule or another MCP server claims
+		// our own /wp-json/bt-mcp/mcp address. MCP Adapter's .well-known OAuth
+		// discovery routes are expected and are not a conflict.
+		$conflict = false;
 		global $wp_rewrite;
-		$well_known = false;
 		if ( $wp_rewrite instanceof WP_Rewrite ) {
 			foreach ( (array) $wp_rewrite->extra_rules_top as $rule => $target ) {
-				if ( false !== strpos( (string) $rule, '.well-known' ) ) {
-					$well_known = true;
+				if ( false !== strpos( (string) $rule, 'bt-mcp/mcp' ) || false !== strpos( (string) $rule, 'bt-mcp\\/mcp' ) ) {
+					$conflict = true;
 					break;
 				}
 			}
 		}
+		if ( ! $conflict && class_exists( 'WP\\MCP\\Core\\McpAdapter' ) && method_exists( 'WP\\MCP\\Core\\McpAdapter', 'instance' ) ) {
+			$adapter = WP\MCP\Core\McpAdapter::instance();
+			if ( is_object( $adapter ) && method_exists( $adapter, 'get_servers' ) ) {
+				foreach ( (array) $adapter->get_servers() as $server_id => $server ) {
+					if ( BT_MCP_Server::SERVER_ID === $server_id || ! is_object( $server ) ) {
+						continue;
+					}
+					if ( method_exists( $server, 'get_server_route_namespace' ) && method_exists( $server, 'get_server_route' )
+						&& BT_MCP_Server::ROUTE_NAMESPACE === (string) $server->get_server_route_namespace()
+						&& BT_MCP_Server::ROUTE === (string) $server->get_server_route() ) {
+						$conflict = true;
+						break;
+					}
+				}
+			}
+		}
 		$checks['well_known'] = array(
-			'ok'   => ! $well_known,
-			'note' => $well_known ? 'Something claims /.well-known rewrite rules (likely Royal/Easy OAuth) — deactivate vendors on this site.' : 'No /.well-known rewrite claims detected. Second Shift MCP registers none.',
+			'ok'   => ! $conflict,
+			'note' => $conflict ? 'Another plugin or MCP server claims /wp-json/bt-mcp/mcp. Second Shift and the MCP Adapter must stay on; turn off whatever else claims that address.' : 'Nothing else claims /wp-json/bt-mcp/mcp.',
 		);
 
 		$accounts = class_exists( 'BT_MCP_Accounts' ) ? BT_MCP_Accounts::all() : array();
+		$names    = array();
+		foreach ( $accounts as $entry ) {
+			$names[] = class_exists( 'BT_MCP_Accounts' ) && method_exists( 'BT_MCP_Accounts', 'user_label' )
+				? BT_MCP_Accounts::user_label( isset( $entry['user_id'] ) ? (int) $entry['user_id'] : 0 )
+				: 'user #' . ( isset( $entry['user_id'] ) ? (int) $entry['user_id'] : 0 );
+		}
 		$checks['connecting_user'] = array(
 			'ok'   => ! empty( $accounts ),
-			'note' => ! empty( $accounts ) ? 'Allowed accounts: ' . count( $accounts ) . '.' : 'No account is allowed to connect — add one below.',
+			'note' => ! empty( $accounts ) ? 'Allowed account(s): ' . implode( ', ', $names ) . '.' : 'No account is allowed to connect — add one below.',
 		);
 		$checks['app_password_pin'] = array(
 			'ok'   => true,

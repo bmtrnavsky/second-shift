@@ -175,7 +175,24 @@ class BT_MCP_Activity {
 		}
 		$detail  = (string) $row['detail'];
 		$snippet = false !== strpos( $detail, 'bt_mcp_snippet_health_failed' );
-		$flipped = false !== strpos( $detail, 'still_broken=1' ) || false !== strpos( $detail, 'rolled_back=0' );
+		$flipped = false !== strpos( $detail, 'still_broken=1' ) || false !== strpos( $detail, 'rolled_back=0' ) || false !== strpos( $detail, 'restore_failed=1' );
+		$unverified = false !== strpos( $detail, 'recheck_unverified=1' ) || false !== strpos( $detail, 'could not be checked again' );
+		$skipped = 'error' === (string) $row['result'] && ( false !== strpos( $detail, 'bt_mcp_site_unchecked' ) || false !== strpos( $detail, 'bt_mcp_site_unhealthy' ) || false !== strpos( $detail, 'bt_mcp_snippet_site_unknown' ) );
+		if ( $skipped ) {
+			return array(
+				'state'     => __( 'Not run', 'bt-mcp' ),
+				'state_key' => 'failed',
+				'time'      => self::site_time( (string) $row['logged_at'], false ),
+				'sort'      => self::stored_local_ts( (string) $row['logged_at'] ),
+				'what'      => self::what( $tool ),
+				'more'      => (string) $row['target'],
+				'account'   => self::account_label( isset( $row['user_id'] ) ? (int) $row['user_id'] : 0 ),
+				'undo'      => __( 'Nothing was changed', 'bt-mcp' ),
+				'undo_id'   => 0,
+				'tool'      => $tool,
+				'noop'      => true,
+			);
+		}
 		$rolled  = 'error' === (string) $row['result'] && ! $flipped && (
 			false !== strpos( $detail, 'bt_mcp_change_reverted' )
 			|| false !== strpos( $detail, 'bt_mcp_update_rolled_back' )
@@ -195,7 +212,7 @@ class BT_MCP_Activity {
 			'what'      => self::what( $tool ),
 			'more'      => (string) $row['target'],
 			'account'   => self::account_label( isset( $row['user_id'] ) ? (int) $row['user_id'] : 0 ),
-			'undo'      => $rolled ? __( 'Already fixed', 'bt-mcp' ) : ( $failed ? __( 'Fix it by hand', 'bt-mcp' ) : self::undo_note( $tool ) ),
+			'undo'      => $rolled ? ( $unverified ? __( 'Check the site in a browser', 'bt-mcp' ) : __( 'Already fixed', 'bt-mcp' ) ) : ( $failed ? __( 'Fix it by hand', 'bt-mcp' ) : self::undo_note( $tool ) ),
 			'undo_id'   => 0,
 			'tool'      => $tool,
 			'noop'      => false !== strpos( $detail, 'no_change=1' ),

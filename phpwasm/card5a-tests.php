@@ -774,7 +774,7 @@ function test_health_unknown_backup_chip_and_look_readback() {
 	ob_start();
 	BT_MCP_Admin_Screen::render();
 	$out = ob_get_clean();
-	c5_ok( false !== strpos( $out, 'Backed up ' . wp_date( 'g:i A', 1700000000 ) ), 'the backup chip shows the site-local clock time' );
+	c5_ok( false !== strpos( $out, 'Backed up ' . wp_date( 'M j, Y, g:i A', 1700000000 ) ), 'an old backup chip shows the date and site-local clock time' );
 	smart_full_provider( false );
 	$_GET = array();
 
@@ -861,7 +861,13 @@ function test_screen_truth_fixes() {
 	ob_start();
 	BT_MCP_Admin_Screen::render();
 	$wk_out = ob_get_clean();
+	c5_ok( false !== strpos( $wk_out, 'Nothing else claims the connection address' ), 'MCP Adapter well-known rules do not count as a conflict' );
+	$GLOBALS['wp_rewrite']->extra_rules_top = array( '^wp-json/bt-mcp/mcp/?$' => 'index.php?someone_else=1' );
+	ob_start();
+	BT_MCP_Admin_Screen::render();
+	$wk_out = ob_get_clean();
 	c5_ok( false !== strpos( $wk_out, 'Another plugin claims the connection address' ), 'failing well_known heading matches failure' );
+	c5_ok( false !== strpos( $wk_out, 'Second Shift and the MCP Adapter must stay on' ), 'conflict advice never says to disable MCP Adapter' );
 	c5_ok( false === strpos( $wk_out, 'Nothing else claims the connection address' ), 'failing well_known does not show passing heading' );
 	$GLOBALS['wp_rewrite']->extra_rules_top = array();
 
