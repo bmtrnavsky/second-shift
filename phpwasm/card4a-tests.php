@@ -103,6 +103,9 @@ function c4_site_handler( $url, $args = array() ) {
 	if ( false !== strpos( $all, 'BREAKS_FRONT' ) && '/' === $path ) {
 		return array( 'response' => array( 'code' => 500 ), 'body' => 'boom' );
 	}
+	if ( false !== strpos( $all, 'HANGS_FRONT' ) && '/' === $path ) {
+		return new WP_Error( 'http_request_failed', 'cURL error 28: Operation timed out' );
+	}
 	return array( 'response' => array( 'code' => 200 ), 'body' => '<html>ok</html>' );
 }
 
@@ -383,6 +386,51 @@ function test_update_plugin_health() {
 	c4_code( $r, 'bt_mcp_update_rolled_back', 'fatal only on the front page is rolled back' );
 	c4_ok( isset( c4_edata( $r, 'failed' )['home'] ), 'front-page failure is named' );
 
+	// Plugin update whose new code hangs the front page: rolled back, pages come back -> says hung the site.
+	c4_reset();
+	$GLOBALS['remote_get_handler'] = 'c4_site_handler';
+	$GLOBALS['active_plugins']     = array( 'hello-dolly/hello.php' );
+	$GLOBALS['upgrade_writer']     = static function ( $kind, $plugin ) {
+		if ( 'plugin' === $kind ) {
+			file_put_contents( c4_plugin_file( $plugin ), "<?php\n/* Plugin Name: Hello Dolly */\n// Version: 1.8\n// HANGS_FRONT\n" );
+		}
+	};
+	c4_offer_plugin( 'hello-dolly/hello.php', '1.8' );
+	$r = bt_mcp_handle_wp_update_plugin( array( 'plugin' => 'hello-dolly/hello.php' ) );
+	c4_code( $r, 'bt_mcp_update_rolled_back', 'plugin update that hangs the front page is rolled back' );
+	c4_eq( c4_edata( $r, 'recheck_unverified' ), false, 'hung plugin update recheck confirms pages came back' );
+	c4_eq( c4_edata( $r, 'still_broken' ), false, 'hung plugin update is not still broken after rollback' );
+	c4_eq( c4_edata( $r, 'plugin_deactivated' ), false, 'hung plugin update restores old files without switching plugin off' );
+	c4_ok( is_wp_error( $r ) && false !== stripos( $r->get_error_message(), 'hung the site' ), 'hung plugin update says the update hung the site (got ' . ( is_wp_error( $r ) ? $r->get_error_message() : '' ) . ')' );
+	c4_ok( false !== strpos( (string) file_get_contents( c4_plugin_file( 'hello-dolly/hello.php' ) ), 'OLD_VERSION' ), 'old plugin files are back after hang rollback' );
+
+	// Plugin update on a slow server (times out after update AND on recheck): keep undone, say server could not be checked, never claim broke/hung.
+	c4_reset();
+	$GLOBALS['active_plugins'] = array( 'hello-dolly/hello.php' );
+	$GLOBALS['slow_after']     = false;
+	$GLOBALS['remote_get_handler'] = static function ( $url ) {
+		if ( ! empty( $GLOBALS['slow_after'] ) ) {
+			return new WP_Error( 'http_request_failed', 'cURL error 28: Operation timed out' );
+		}
+		return c4_site_handler( $url );
+	};
+	$GLOBALS['upgrade_writer'] = static function ( $kind, $plugin ) {
+		if ( 'plugin' === $kind ) {
+			file_put_contents( c4_plugin_file( $plugin ), "<?php\n/* Plugin Name: Hello Dolly */\n// Version: 1.8\n// NEW_VERSION\n" );
+			$GLOBALS['slow_after'] = true;
+		}
+	};
+	c4_offer_plugin( 'hello-dolly/hello.php', '1.8' );
+	$r = bt_mcp_handle_wp_update_plugin( array( 'plugin' => 'hello-dolly/hello.php' ) );
+	$GLOBALS['slow_after'] = false;
+	c4_code( $r, 'bt_mcp_update_rolled_back', 'plugin update on a slow server is undone as a precaution' );
+	c4_eq( c4_edata( $r, 'recheck_unverified' ), true, 'slow-server plugin update marks recheck unverified' );
+	c4_eq( c4_edata( $r, 'still_broken' ), false, 'slow-server plugin update is not still_broken' );
+	c4_eq( c4_edata( $r, 'plugin_deactivated' ), false, 'slow-server plugin update does not deactivate the plugin' );
+	c4_ok( is_wp_error( $r ) && false !== stripos( $r->get_error_message(), 'server could not be checked' ), 'slow-server plugin update says server could not be checked (got ' . ( is_wp_error( $r ) ? $r->get_error_message() : '' ) . ')' );
+	c4_ok( is_wp_error( $r ) && false === stripos( $r->get_error_message(), 'broke the site' ) && false === stripos( $r->get_error_message(), 'hung the site' ), 'slow-server plugin update does not claim it broke or hung the site' );
+	c4_ok( false !== strpos( (string) file_get_contents( c4_plugin_file( 'hello-dolly/hello.php' ) ), 'OLD_VERSION' ), 'slow-server plugin update keeps old version restored' );
+
 	// A different page that was already failing before must not make the
 	// rollback recheck deactivate a healthy plugin.
 	c4_reset();
@@ -569,6 +617,24 @@ function test_update_theme_rollback() {
 	c4_eq( c4_backups(), array(), 'theme rollback removes the temporary copy' );
 	c4_eq( get_option( 'bt_mcp_open_change', false ), false, 'theme rollback clears the marker' );
 	c4_eq( BT_MCP_Change_Lock::held(), false, 'theme rollback releases the lock' );
+
+	// Theme update that hangs the front page is rolled back and says hung the site.
+	c4_reset();
+	$GLOBALS['remote_get_handler'] = 'c4_site_handler';
+	$GLOBALS['active']             = 'blocksy';
+	$GLOBALS['themes']['blocksy']  = array( 'exists' => true, 'name' => 'Blocksy', 'version' => '2.0.9', 'author' => 'CreativeThemes', 'template' => 'blocksy', 'block' => false, 'description' => 'Blocksy' );
+	$stored                        = new stdClass();
+	$stored->response              = array( 'blocksy' => array( 'new_version' => '2.1.0' ) );
+	set_site_transient( 'update_themes', $stored );
+	$GLOBALS['upgrade_writer'] = static function ( $kind, $slug ) {
+		if ( 'theme' === $kind ) {
+			c4_write_theme( $slug, "/* Theme Name: Blocksy */\n/* Version: 2.1.0 */\n/* HANGS_FRONT */\n" );
+		}
+	};
+	$r = bt_mcp_handle_wp_update_theme( array( 'stylesheet' => 'blocksy' ) );
+	c4_code( $r, 'bt_mcp_update_rolled_back', 'theme update that hangs the front page is rolled back' );
+	c4_ok( is_wp_error( $r ) && false !== stripos( $r->get_error_message(), 'hung the site' ), 'hung theme update says it hung the site (got ' . ( is_wp_error( $r ) ? $r->get_error_message() : '' ) . ')' );
+	c4_ok( false !== strpos( (string) file_get_contents( get_theme_root( 'blocksy' ) . '/blocksy/style.css' ), 'OLD_THEME' ), 'old theme files are back after hang rollback' );
 	c4_reset();
 }
 

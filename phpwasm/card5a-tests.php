@@ -994,4 +994,74 @@ function test_screen_truth_fixes() {
 	c5_ok( false === strpos( $undo_corrupt, 'Can be undone after it runs' ), 'Approvals card with unreadable args does not claim one-click undo' );
 	$GLOBALS['tables']['wp_bt_mcp_pending'] = array();
 	$_GET = array();
+
+	// Card 1: Activity never shows plain "Done" for a change with health=unknown;
+	// it shows Unverified with a "Site could not be checked" note and still offers Undo.
+	c5_reset();
+	$GLOBALS['tables']['wp_bt_mcp_undo'][95] = array(
+		'id'           => 95,
+		'tool_name'    => 'wp_update_site_settings',
+		'state'        => wp_json_encode( array( 'options' => array( 'date_format' => 'F j, Y' ) ) ),
+		'after_sha'    => str_repeat( 'b', 64 ),
+		'status'       => 'linked',
+		'state_sha'    => str_repeat( 'a', 64 ),
+		'restore_hint' => '{}',
+	);
+	BT_MCP_Audit::log( 'wp_update_site_settings', array( 'target' => 'site_settings' ), 'ok', 'undo=95 health=unknown' );
+	$all_rows = BT_MCP_Activity::rows( 'all' );
+	$unk_row  = null;
+	foreach ( $all_rows as $r ) {
+		if ( 'wp_update_site_settings' === $r['tool'] ) {
+			$unk_row = $r;
+			break;
+		}
+	}
+	c5_ok( null !== $unk_row && 'Done' !== $unk_row['state'], 'Activity does not show plain Done when health is unknown (got ' . ( $unk_row ? $unk_row['state'] : 'none' ) . ')' );
+	c5_ok( null !== $unk_row && 'Unverified' === $unk_row['state'] && 'unverified' === $unk_row['state_key'], 'Activity marks health=unknown row as Unverified' );
+	c5_ok( null !== $unk_row && false !== stripos( $unk_row['more'], 'Site could not be checked' ), 'Activity health=unknown row explains site could not be checked' );
+	c5_ok( null !== $unk_row && 95 === (int) $unk_row['undo_id'], 'Activity health=unknown row still offers one-click Undo' );
+
+	// Recheck-unverified rollback (e.g. slow server) shows Rolled back — Check the site in a browser.
+	BT_MCP_Audit::log( 'wp_activate_snippet', array( 'id' => 7 ), 'error', 'bt_mcp_snippet_health_failed recheck_unverified=1' );
+	$rb_rows = BT_MCP_Activity::rows( 'rolled_back' );
+	c5_ok( count( $rb_rows ) >= 1 && 'Rolled back' === $rb_rows[0]['state'] && 'Check the site in a browser' === $rb_rows[0]['undo'], 'recheck_unverified snippet rollback says Check the site in a browser' );
+
+	// Card 1 blocker 2: in YOLO mode, a risky ability with no stored choice
+	// (woocommerce/settings-update) shows Ask on the Other plugins screen until
+	// the owner confirms Run; once confirmed as stored_choice=run it shows Run + checked confirm.
+	$pl_row = new ReflectionMethod( 'BT_MCP_Admin_Screen', 'pl_row' );
+	$pl_row->setAccessible( true );
+	ob_start();
+	$pl_row->invoke( null, array(
+		'name'           => 'woocommerce/settings-update',
+		'label'          => 'Update settings',
+		'category'       => 'settings',
+		'risky'          => true,
+		'stored_choice'  => '',
+		'choice'         => '',
+		'changed'        => false,
+		'default_action' => 'run',
+	) );
+	$pl_yolo_default = ob_get_clean();
+	c5_ok(
+		false !== strpos( $pl_yolo_default, 'name="bt_mcp_ability_policy_shown[woocommerce/settings-update]" value="ask"' ),
+		'YOLO Other plugins row for unconfirmed risky ability shows Ask until owner confirms Run'
+	);
+	ob_start();
+	$pl_row->invoke( null, array(
+		'name'           => 'woocommerce/settings-update',
+		'label'          => 'Update settings',
+		'category'       => 'settings',
+		'risky'          => true,
+		'stored_choice'  => 'run',
+		'choice'         => 'run',
+		'changed'        => false,
+		'default_action' => 'run',
+	) );
+	$pl_yolo_confirmed = ob_get_clean();
+	c5_ok(
+		false !== strpos( $pl_yolo_confirmed, 'name="bt_mcp_ability_policy_shown[woocommerce/settings-update]" value="run"' )
+		&& false !== strpos( $pl_yolo_confirmed, 'checked' ),
+		'YOLO Other plugins row shows Run with confirm checked once owner saved Run'
+	);
 }

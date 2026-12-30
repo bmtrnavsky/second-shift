@@ -1432,14 +1432,15 @@ function bt_mcp_ability_policy_rows( $choices, $confirms, $shown, $was_changed, 
 			BT_MCP_Audit::log( 'bt-mcp/admin-ability-policy', array( 'ability' => $name ), 'denied', 'bt_mcp_unknown_ability' );
 			return new WP_Error( 'bt_mcp_unknown_ability', 'That action is not available through the bridge.' );
 		}
+		$row = $catalog[ $name ];
 		if ( isset( $shown[ $name ] ) && ! isset( $forced[ $name ] ) ) {
 			$shown_choice = is_string( $shown[ $name ] ) ? strtolower( trim( $shown[ $name ] ) ) : '';
 			$accept_ask   = ( 'ask' === $choice && $choice === $shown_choice && ! empty( $was_changed[ $name ] ) );
-			if ( $choice === $shown_choice && ! $accept_ask ) {
+			$confirm_run  = ( 'run' === $choice && ! empty( $row['risky'] ) && ! empty( $confirms[ $name ] ) && ( 'run' !== (string) $row['stored_choice'] || ! empty( $row['changed'] ) ) );
+			if ( $choice === $shown_choice && ! $accept_ask && ! $confirm_run ) {
 				continue;
 			}
 		}
-		$row = $catalog[ $name ];
 		if ( '' === $choice ) {
 			unset( $next[ $name ] );
 			continue;

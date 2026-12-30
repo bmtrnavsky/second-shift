@@ -5029,7 +5029,7 @@ function bt_mcp_handle_wp_activate_plugin( $args ) {
 			'action' => 'plugin_off',
 			'plugin' => $plugin,
 		),
-		array( 'target' => $plugin )
+		array( 'target' => $plugin, 'revert_on_timeout' => true )
 	);
 	if ( is_wp_error( $guard ) ) {
 		return $guard;
@@ -11703,11 +11703,12 @@ class BT_MCP_Site_Check {
 	 *
 	 * @param array $before Before snapshot.
 	 * @param array $after  After snapshot.
-	 * @return array{state:string,failed:array<string,string>,notes:array<string,string>,checks:array}
+	 * @return array{state:string,failed:array<string,string>,timed_out:array<string,string>,notes:array<string,string>,checks:array}
 	 */
 	public static function compare( $before, $after ) {
-		$failed  = array();
-		$notes   = array();
+		$failed    = array();
+		$timed_out = array();
+		$notes     = array();
 		// The site could fetch itself before the change when at least one
 		// baseline page answered at all. Only a site with no answer from any
 		// page is unknown.
@@ -11725,6 +11726,15 @@ class BT_MCP_Site_Check {
 				continue;
 			}
 			if ( 'ok' === $was['state'] ) {
+				if ( 'unknown' === $page['state'] ) {
+					// A page that answered before and stopped answering after
+					// retries is recorded as timed_out so code changes can undo
+					// and recheck while settings/content changes stay unverified.
+					$unknown           = true;
+					$timed_out[ $key ] = '' !== (string) $page['detail'] ? (string) $page['detail'] : 'could not be checked after the change';
+					$notes[ $key ]     = 'could not be checked after the change';
+					continue;
+				}
 				$reason = self::broke_reason( $key, $was, $page );
 				if ( '' !== $reason ) {
 					$failed[ $key ] = $reason;
@@ -11739,26 +11749,36 @@ class BT_MCP_Site_Check {
 				$failed[ $key ] = $page['detail'];
 				continue;
 			}
+			if ( 'unknown' === $page['state'] ) {
+				$unknown = true;
+			}
 			$notes[ $key ] = 'could not be fetched before the change';
 		}
 		if ( $failed ) {
 			return array(
-				'state'  => 'failed',
-				'failed' => $failed,
-				'notes'  => $notes,
-				'checks' => $after['pages'],
+				'state'     => 'failed',
+				'failed'    => $failed,
+				'timed_out' => $timed_out,
+				'notes'     => $notes,
+				'checks'    => $after['pages'],
 			);
 		}
 		return array(
-			'state'  => $unknown ? 'unknown' : 'ok',
-			'failed' => array(),
-			'notes'  => $notes,
-			'checks' => $after['pages'],
+			'state'     => $unknown ? 'unknown' : 'ok',
+			'failed'    => array(),
+			'timed_out' => $timed_out,
+			'notes'     => $notes,
+			'checks'    => $after['pages'],
 		);
 	}
 
 	/**
 	 * Why a page that was fine before now counts as broken, or empty.
+	 *
+	 * Only a hard failure (the page answered with a server error, the
+	 * critical-error page, or an empty home page) counts as broken. A page
+	 * that did not answer (timeout, busy worker) is reported as health
+	 * unknown by compare(), never as a broken site.
 	 *
 	 * @param string $key  Page key.
 	 * @param array  $was  Before page.
@@ -11768,9 +11788,6 @@ class BT_MCP_Site_Check {
 	private static function broke_reason( $key, $was, $page ) {
 		if ( 'failed' === $page['state'] ) {
 			return $page['detail'];
-		}
-		if ( 'unknown' === $page['state'] ) {
-			return ! empty( $page['detail'] ) ? (string) $page['detail'] : 'stopped responding (timeout, loop or dropped connection)';
 		}
 		if ( self::is_home( $key, $page ) && ! empty( $was['has_content'] ) && empty( $page['has_content'] ) ) {
 			return 'home page is empty';
@@ -12381,7 +12398,10 @@ class BT_MCP_Change_Guard {
 			return self::lost_lock_error();
 		}
 		if ( 'failed' === $cmp['state'] ) {
-			return self::roll_back_update( $ctx, $cmp );
+			return self::roll_back_update( $ctx, $cmp, false );
+		}
+		if ( 'unknown' === $cmp['state'] && ! empty( $cmp['timed_out'] ) && ! $keep_unknown && $finalize ) {
+			return self::roll_back_update( $ctx, $cmp, true );
 		}
 		$out = array(
 			'health'        => $cmp['state'],
@@ -12449,25 +12469,29 @@ class BT_MCP_Change_Guard {
 	}
 
 	/**
-	 * Put the old files back after a failed check, then try one repair.
+	 * Put the old files back after a failed or timed-out check, then try one repair.
 	 *
-	 * @param array $ctx Update context.
-	 * @param array $cmp Comparison result.
+	 * @param array $ctx       Update context.
+	 * @param array $cmp       Comparison result.
+	 * @param bool  $timed_out True when pages that answered before kept timing out.
 	 * @return WP_Error
 	 */
-	private static function roll_back_update( $ctx, $cmp ) {
+	private static function roll_back_update( $ctx, $cmp, $timed_out = false ) {
 		$lock = self::ensure_context_lock( $ctx );
 		if ( is_wp_error( $lock ) ) {
 			self::abandon_context();
 			return self::lost_lock_error();
 		}
-		$restored = self::restore_recorded( $ctx['marker'] );
-		$still    = false;
-		$off      = false;
+		$reasons    = $timed_out ? ( isset( $cmp['timed_out'] ) ? (array) $cmp['timed_out'] : array() ) : ( isset( $cmp['failed'] ) ? (array) $cmp['failed'] : array() );
+		$restored   = self::restore_recorded( $ctx['marker'] );
+		$still      = false;
+		$unverified = false;
+		$off        = false;
 		if ( ! is_wp_error( $restored ) ) {
-			$recheck = BT_MCP_Site_Check::after( $ctx['before'], $ctx['targets'] );
-			$rc      = BT_MCP_Site_Check::compare( $ctx['before'], $recheck );
-			$still   = 'failed' === $rc['state'];
+			$recheck    = BT_MCP_Site_Check::after( $ctx['before'], $ctx['targets'] );
+			$rc         = BT_MCP_Site_Check::compare( $ctx['before'], $recheck );
+			$still      = 'failed' === $rc['state'];
+			$unverified = 'unknown' === $rc['state'];
 			if ( $still && 'plugin' === $ctx['kind'] && current_user_can( 'activate_plugin', $ctx['target'] ) ) {
 				$lock = self::ensure_context_lock( $ctx );
 				if ( is_wp_error( $lock ) ) {
@@ -12487,13 +12511,14 @@ class BT_MCP_Change_Guard {
 					}
 					$ctx['marker']['before_active_plugins'] = $active;
 				}
-				$recheck = BT_MCP_Site_Check::after( $ctx['before'], $ctx['targets'] );
-				$rc      = BT_MCP_Site_Check::compare( $ctx['before'], $recheck );
-				$still   = 'failed' === $rc['state'];
+				$recheck    = BT_MCP_Site_Check::after( $ctx['before'], $ctx['targets'] );
+				$rc         = BT_MCP_Site_Check::compare( $ctx['before'], $recheck );
+				$still      = 'failed' === $rc['state'];
+				$unverified = 'unknown' === $rc['state'];
 			}
 		} else {
 			self::abandon_context();
-			return self::rolled_back_error( $ctx, $cmp['failed'], $restored, $off, false );
+			return self::rolled_back_error( $ctx, $reasons, $restored, $off, false, false, $timed_out );
 		}
 		$lock = self::ensure_context_lock( $ctx );
 		if ( is_wp_error( $lock ) ) {
@@ -12501,28 +12526,42 @@ class BT_MCP_Change_Guard {
 			return self::lost_lock_error();
 		}
 		self::clear_context( $ctx );
-		return self::rolled_back_error( $ctx, $cmp['failed'], $restored, $off, $still );
+		return self::rolled_back_error( $ctx, $reasons, $restored, $off, $still, $unverified, $timed_out );
 	}
 
 	/**
 	 * The refusal returned when an update was rolled back.
 	 *
-	 * @param array $ctx      Update context.
-	 * @param array $failed   Failed pages and reasons.
-	 * @param mixed $restored true or WP_Error.
-	 * @param bool  $off      Whether the plugin was also switched off.
-	 * @param bool  $still    Whether the site still fails after repair.
+	 * @param array $ctx        Update context.
+	 * @param array $failed     Failed or timed-out pages and reasons.
+	 * @param mixed $restored   true or WP_Error.
+	 * @param bool  $off        Whether the plugin was also switched off.
+	 * @param bool  $still      Whether the site still fails after repair.
+	 * @param bool  $unverified Whether the recheck after rollback could not verify the server.
+	 * @param bool  $timed_out  Whether the rollback was triggered by repeated timeouts.
 	 * @return WP_Error
 	 */
-	private static function rolled_back_error( $ctx, $failed, $restored, $off, $still = false ) {
+	private static function rolled_back_error( $ctx, $failed, $restored, $off, $still = false, $unverified = false, $timed_out = false ) {
 		$kind = isset( $ctx['kind'] ) ? (string) $ctx['kind'] : 'plugin';
 		$what = ( 'theme' === $kind ? 'theme' : 'plugin' ) . ' "' . $ctx['target'] . '"';
-		if ( is_wp_error( $restored ) ) {
+		if ( $timed_out ) {
+			if ( is_wp_error( $restored ) ) {
+				$message = 'The update of ' . $what . ' could not be verified because pages stopped answering, and the old version could not be restored: ' . $restored->get_error_message();
+			} elseif ( $still ) {
+				$message = 'The update of ' . $what . ' was undone (the old version is back) after pages stopped answering, and the site still fails' . ( $off ? ' even after the plugin was switched off' : '' ) . '. Fix the site by hand; do not try the same update again.';
+			} elseif ( $unverified ) {
+				$message = 'The update of ' . $what . ' was undone (the old version is back) because the server could not be checked after the update (pages kept timing out). The server still could not be checked afterwards, so the old version was kept as a precaution; check the site in a browser.';
+			} else {
+				$message = 'The update of ' . $what . ' hung the site (pages stopped answering), so the old version was put back. The site loads again. Do not try the same update again.';
+			}
+		} elseif ( is_wp_error( $restored ) ) {
 			$message = 'The update of ' . $what . ' broke the site and the old version could not be restored: ' . $restored->get_error_message();
 		} elseif ( $still ) {
 			$message = 'The update of ' . $what . ' broke the site. The old version is back, and the site still fails' . ( $off ? ' even after the plugin was switched off' : '' ) . '. Fix the site by hand; do not try the same change again.';
 		} elseif ( 'plugin' === $kind && $off ) {
 			$message = 'The update of ' . $what . ' broke the site. The old version is back and the plugin is now switched off. Do not try the same update again.';
+		} elseif ( $unverified ) {
+			$message = 'The update of ' . $what . ' broke the site, so the old version was put back. The site was busy or slow, so it could not be checked again; check it in a browser.';
 		} else {
 			$message = 'The update of ' . $what . ' broke the site, so the old version was put back. The site loads again. Do not try the same update again.';
 		}
@@ -12535,6 +12574,8 @@ class BT_MCP_Change_Guard {
 				'failed'             => $failed,
 				'plugin_deactivated' => (bool) $off,
 				'still_broken'       => (bool) $still,
+				'recheck_unverified' => (bool) $unverified,
+				'timed_out'          => (bool) $timed_out,
 				'kind'               => $kind,
 				'target'             => $ctx['target'],
 			)
@@ -13368,7 +13409,10 @@ class BT_MCP_Change_Guard {
 			return self::lost_lock_error();
 		}
 		if ( 'failed' === $cmp['state'] ) {
-			return self::revert_change( $ctx, $cmp );
+			return self::revert_change( $ctx, $cmp, false );
+		}
+		if ( 'unknown' === $cmp['state'] && ! empty( $cmp['timed_out'] ) && ! empty( $ctx['opts']['revert_on_timeout'] ) ) {
+			return self::revert_change( $ctx, $cmp, true );
 		}
 		$out = array(
 			'health'        => $cmp['state'],
@@ -13418,13 +13462,14 @@ class BT_MCP_Change_Guard {
 	}
 
 	/**
-	 * Undo a change that broke the site, check again and report what happened.
+	 * Undo a change that broke or hung the site, check again and report what happened.
 	 *
-	 * @param array $ctx Change context.
-	 * @param array $cmp Comparison that failed.
+	 * @param array $ctx       Change context.
+	 * @param array $cmp       Comparison that failed or timed out.
+	 * @param bool  $timed_out True when pages that answered before kept timing out.
 	 * @return WP_Error
 	 */
-	private static function revert_change( $ctx, $cmp ) {
+	private static function revert_change( $ctx, $cmp, $timed_out = false ) {
 		$lock = self::ensure_context_lock( $ctx );
 		if ( is_wp_error( $lock ) ) {
 			self::abandon_context();
@@ -13433,7 +13478,23 @@ class BT_MCP_Change_Guard {
 		$undo = self::apply_undo( isset( $ctx['marker'] ) ? $ctx['marker'] : array() );
 		$recheck = self::check_now( $ctx );
 		$still   = 'failed' === $recheck[0]['state'];
-		$unverified = ! $still && 'unknown' === $recheck[0]['state'];
+		$unverified = false;
+		if ( $still ) {
+			// A page that never answered the recheck is "busy or slow", not proven
+			// broken: a hung request from the failed check may still hold a worker.
+			$hard = false;
+			foreach ( (array) $recheck[0]['failed'] as $key => $reason ) {
+				$page = isset( $recheck[1]['pages'][ $key ] ) ? $recheck[1]['pages'][ $key ] : null;
+				if ( ! $page || 'unknown' !== $page['state'] ) {
+					$hard = true;
+					break;
+				}
+			}
+			$still      = $hard;
+			$unverified = ! $hard;
+		} elseif ( 'unknown' === $recheck[0]['state'] ) {
+			$unverified = true;
+		}
 		$undo    = self::reactivate_if_still( $undo, $still );
 		$lock    = self::ensure_context_lock( $ctx );
 		if ( is_wp_error( $lock ) ) {
@@ -13445,7 +13506,8 @@ class BT_MCP_Change_Guard {
 		} else {
 			self::abandon_context();
 		}
-		return self::reverted_error( $ctx, $cmp['failed'], $undo, $still, $recheck[1], $unverified );
+		$reasons = $timed_out ? ( isset( $cmp['timed_out'] ) ? (array) $cmp['timed_out'] : array() ) : ( isset( $cmp['failed'] ) ? (array) $cmp['failed'] : array() );
+		return self::reverted_error( $ctx, $reasons, $undo, $still, $recheck[1], $unverified, $timed_out );
 	}
 
 	/**
@@ -13540,6 +13602,8 @@ class BT_MCP_Change_Guard {
 				return self::undo_wpcode( $undo, false );
 			case 'wpcode_on':
 				return self::undo_wpcode( $undo, true );
+			case 'ability_run':
+				return self::undo_ability( $undo );
 			case 'snippet_off':
 				return self::undo_snippet( $undo, false );
 			case 'snippet_on':
@@ -13823,6 +13887,58 @@ class BT_MCP_Change_Guard {
 	}
 
 	/**
+	 * Undo action: put old values back through the ability, then read the
+	 * result back so a failed write is reported instead of claimed.
+	 *
+	 * @param array $undo Undo recipe with ability and input.
+	 * @return array Result.
+	 */
+	private static function undo_ability( $undo ) {
+		$name   = isset( $undo['ability'] ) ? (string) $undo['ability'] : '';
+		$input  = isset( $undo['input'] ) && is_array( $undo['input'] ) ? $undo['input'] : array();
+		$return = array( 'ok' => false, 'done' => array(), 'reason' => 'the action to put back is missing', 'reactivate' => '' );
+		if ( '' === $name || ! function_exists( 'wp_get_ability' ) ) {
+			return $return;
+		}
+		$ability = wp_get_ability( $name );
+		if ( ! $ability || ! method_exists( $ability, 'execute' ) ) {
+			$return['reason'] = $name . ' is not available to put the old values back';
+			return $return;
+		}
+		try {
+			$out = $ability->execute( $input );
+		} catch ( Throwable $e ) {
+			$return['reason'] = $name . ' could not run: ' . $e->getMessage();
+			return $return;
+		}
+		if ( is_wp_error( $out ) ) {
+			$return['reason'] = $out->get_error_message();
+			return $return;
+		}
+		$wanted = array();
+		foreach ( (array) ( isset( $input['settings'] ) ? $input['settings'] : array() ) as $item ) {
+			if ( is_array( $item ) && isset( $item['id'] ) ) {
+				$wanted[ (string) $item['id'] ] = array_key_exists( 'values', $item ) ? $item['values'] : ( isset( $item['value'] ) ? $item['value'] : null );
+			}
+		}
+		$got = array();
+		foreach ( (array) ( isset( $out['settings'] ) ? $out['settings'] : array() ) as $row ) {
+			if ( is_array( $row ) && isset( $row['id'] ) ) {
+				$got[ (string) $row['id'] ] = isset( $row['value'] ) ? $row['value'] : null;
+			}
+		}
+		foreach ( $wanted as $id => $want ) {
+			if ( ! array_key_exists( $id, $got ) || wp_json_encode( $got[ $id ] ) !== wp_json_encode( $want ) ) {
+				$return['reason'] = 'setting ' . $id . ' did not read back as the old value';
+				return $return;
+			}
+		}
+		$return['ok']     = true;
+		$return['done'][] = 'put the old settings back through ' . $name;
+		return $return;
+	}
+
+	/**
 	 * Undo action: switch a WPCode snippet on or off through WPCode's own
 	 * status ability.
 	 *
@@ -13871,20 +13987,35 @@ class BT_MCP_Change_Guard {
 	}
 
 	/**
-	 * The refusal returned when a change broke the site and was undone.
+	 * The refusal returned when a change broke or hung the site and was undone.
 	 *
-	 * @param array $ctx    Change context.
-	 * @param array $failed Failed pages and reasons.
-	 * @param array $undo   Undo result.
-	 * @param bool  $still  Whether the site still fails.
-	 * @param array $after  After snapshot.
+	 * @param array $ctx        Change context.
+	 * @param array $failed     Failed or timed-out pages and reasons.
+	 * @param array $undo       Undo result.
+	 * @param bool  $still      Whether the site still fails.
+	 * @param array $after      After snapshot.
+	 * @param bool  $unverified Whether the recheck could not verify the server.
+	 * @param bool  $timed_out  Whether the rollback was triggered by repeated timeouts.
 	 * @return WP_Error
 	 */
-	private static function reverted_error( $ctx, $failed, $undo, $still, $after, $unverified = false ) {
+	private static function reverted_error( $ctx, $failed, $undo, $still, $after, $unverified = false, $timed_out = false ) {
 		$tool = isset( $ctx['marker']['tool'] ) ? (string) $ctx['marker']['tool'] : 'The change';
 		$what = isset( $ctx['target'] ) && '' !== (string) $ctx['target'] ? ' on ' . $ctx['target'] : '';
 		$done = isset( $undo['done'] ) && is_array( $undo['done'] ) ? $undo['done'] : array();
-		if ( ! $undo['ok'] ) {
+		if ( $timed_out ) {
+			if ( ! $undo['ok'] ) {
+				$message = $tool . $what . ' could not be verified because pages stopped answering and could not be undone: ' . ( isset( $undo['reason'] ) ? $undo['reason'] : 'unknown error' ) . '. Check the site in a browser.';
+			} elseif ( ! $done ) {
+				$reason = isset( $undo['reason'] ) && '' !== $undo['reason'] ? $undo['reason'] : 'nothing was undone';
+				$message = $tool . $what . ' could not be verified because pages stopped answering, and ' . $reason . '. Check the site in a browser.';
+			} elseif ( $still ) {
+				$message = $tool . $what . ' was undone (' . implode( '; ', $done ) . ') after pages stopped answering, and the site still fails. Fix the site by hand; do not try the same change again.';
+			} elseif ( $unverified ) {
+				$message = $tool . $what . ' was undone (' . implode( '; ', $done ) . ') because the server could not be checked after the change (pages kept timing out). The server still could not be checked afterwards, so the change was left undone as a precaution; check the site in a browser.';
+			} else {
+				$message = $tool . $what . ' hung the site (pages stopped answering), so it was undone (' . implode( '; ', $done ) . '). The site loads again. Do not try the same change again.';
+			}
+		} elseif ( ! $undo['ok'] ) {
 			$message = $tool . $what . ' broke the site and could not be undone: ' . ( isset( $undo['reason'] ) ? $undo['reason'] : 'unknown error' ) . '. Fix the site by hand; do not try the same change again.';
 		} elseif ( ! $done ) {
 			$reason = isset( $undo['reason'] ) && '' !== $undo['reason'] ? $undo['reason'] : 'nothing was undone';
@@ -13900,13 +14031,14 @@ class BT_MCP_Change_Guard {
 			'bt_mcp_change_reverted',
 			$message,
 			array(
-				'status'      => 409,
-				'reverted'    => (bool) $undo['ok'] && ! empty( $done ),
-				'done'        => $done,
-				'failed'      => $failed,
-				'still_broken' => (bool) $still,
+				'status'             => 409,
+				'reverted'           => (bool) $undo['ok'] && ! empty( $done ),
+				'done'               => $done,
+				'failed'             => $failed,
+				'still_broken'       => (bool) $still,
 				'recheck_unverified' => (bool) $unverified,
-				'checks'      => isset( $after['pages'] ) ? $after['pages'] : array(),
+				'timed_out'          => (bool) $timed_out,
+				'checks'             => isset( $after['pages'] ) ? $after['pages'] : array(),
 			)
 		);
 	}
@@ -17287,8 +17419,9 @@ class BT_MCP_Undo {
 	public static function capture( $tool, $args ) {
 		$catalog = bt_mcp_get_tool_catalog();
 		$fn      = isset( $catalog[ $tool ]['capture'] ) ? (string) $catalog[ $tool ]['capture'] : '';
-		if ( '' === $fn && 'wp_run_ability' === $tool && isset( $args['ability'] ) && 0 === strpos( (string) $args['ability'], 'wpcode/' ) ) {
-			// Only a WPCode snippet's status can be put back; other abilities keep no generic capture.
+		if ( '' === $fn && 'wp_run_ability' === $tool && isset( $args['ability'] ) && ( 0 === strpos( (string) $args['ability'], 'wpcode/' ) || 'woocommerce/settings-update' === $args['ability'] ) ) {
+			// Only a WPCode snippet's status or WooCommerce store settings can be
+			// put back; other abilities keep no generic capture.
 			$fn = 'bt_mcp_capture_ability';
 		}
 		$loaded  = self::load_tool_file( $tool );
@@ -18720,8 +18853,71 @@ function bt_mcp_capture_litespeed_config( $args, $tool = '' ) {
 }
 
 /**
+ * WooCommerce store settings before a change, read through WooCommerce's own
+ * settings-query ability, for the one-click undo of woocommerce/settings-update.
+ * Null when the current values cannot all be read, so no undo is offered.
+ *
+ * @param array $input settings-update input (group, settings).
+ * @return array|null
+ */
+function bt_mcp_wc_settings_before( $input ) {
+	$group = isset( $input['group'] ) && is_string( $input['group'] ) ? trim( $input['group'] ) : '';
+	$ids   = array();
+	foreach ( (array) ( isset( $input['settings'] ) ? $input['settings'] : array() ) as $item ) {
+		if ( is_array( $item ) && isset( $item['id'] ) && is_string( $item['id'] ) && '' !== trim( $item['id'] ) ) {
+			$ids[] = trim( $item['id'] );
+		}
+	}
+	if ( '' === $group || ! $ids || ! function_exists( 'wp_get_ability' ) ) {
+		return null;
+	}
+	$reader = wp_get_ability( 'woocommerce/settings-query' );
+	if ( ! $reader || ! method_exists( $reader, 'execute' ) ) {
+		return null;
+	}
+	try {
+		$got = $reader->execute( array( 'group' => $group, 'include' => array_values( array_unique( $ids ) ), 'per_page' => 100 ) );
+	} catch ( Throwable $e ) {
+		return null;
+	}
+	if ( ! is_array( $got ) || empty( $got['settings'] ) || ! is_array( $got['settings'] ) ) {
+		return null;
+	}
+	$current = array();
+	foreach ( $got['settings'] as $row ) {
+		if ( is_array( $row ) && isset( $row['id'], $row['value'] ) ) {
+			$current[ (string) $row['id'] ] = array(
+				'type'  => isset( $row['type'] ) ? (string) $row['type'] : '',
+				'value' => $row['value'],
+			);
+		}
+	}
+	$previous = array();
+	foreach ( $ids as $id ) {
+		if ( ! isset( $current[ $id ] ) ) {
+			return null; // Cannot rebuild the whole change, so offer no one-click undo.
+		}
+		$list       = in_array( $current[ $id ]['type'], array( 'multiselect', 'multi_select_countries' ), true );
+		$previous[] = $list
+			? array( 'id' => $id, 'values' => $current[ $id ]['value'] )
+			: array( 'id' => $id, 'value' => $current[ $id ]['value'] );
+	}
+	return array(
+		'state' => array(
+			'ability'  => 'woocommerce/settings-update',
+			'group'    => $group,
+			'settings' => $previous,
+		),
+		'hint'  => array(
+			'note' => 'Put the old store settings back under WooCommerce → Settings.',
+		),
+	);
+}
+
+/**
  * WPCode snippet status read through WPCode's own get-snippet ability, for
- * the one-click undo of wpcode/set-snippet-status. Null for every other
+ * the one-click undo of wpcode/set-snippet-status, and WooCommerce store
+ * settings through bt_mcp_wc_settings_before. Null for every other
  * ability: other plugins' code has no generic before-state.
  *
  * @param array $args Call arguments (ability, input).
@@ -18730,6 +18926,9 @@ function bt_mcp_capture_litespeed_config( $args, $tool = '' ) {
 function bt_mcp_capture_ability( $args ) {
 	$ability = isset( $args['ability'] ) && is_string( $args['ability'] ) ? $args['ability'] : '';
 	$input   = isset( $args['input'] ) && is_array( $args['input'] ) ? $args['input'] : array();
+	if ( 'woocommerce/settings-update' === $ability ) {
+		return bt_mcp_wc_settings_before( $input );
+	}
 	if ( 'wpcode/set-snippet-status' !== $ability || empty( $input['id'] ) || ! is_numeric( $input['id'] ) ) {
 		return null;
 	}
@@ -21621,6 +21820,9 @@ public static function search_tools( $args ) {
 			$error_data = $result->get_error_data();
 			if ( is_array( $error_data ) && ! empty( $error_data['still_broken'] ) ) {
 				$still_tail = ' still_broken=1';
+			}
+			if ( is_array( $error_data ) && ! empty( $error_data['recheck_unverified'] ) ) {
+				$still_tail .= ' recheck_unverified=1';
 			}
 			if ( is_array( $error_data ) && array_key_exists( 'rolled_back', $error_data ) && empty( $error_data['rolled_back'] ) ) {
 				$still_tail .= ' rolled_back=0';

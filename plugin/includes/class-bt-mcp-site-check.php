@@ -319,11 +319,12 @@ class BT_MCP_Site_Check {
 	 *
 	 * @param array $before Before snapshot.
 	 * @param array $after  After snapshot.
-	 * @return array{state:string,failed:array<string,string>,notes:array<string,string>,checks:array}
+	 * @return array{state:string,failed:array<string,string>,timed_out:array<string,string>,notes:array<string,string>,checks:array}
 	 */
 	public static function compare( $before, $after ) {
-		$failed  = array();
-		$notes   = array();
+		$failed    = array();
+		$timed_out = array();
+		$notes     = array();
 		// The site could fetch itself before the change when at least one
 		// baseline page answered at all. Only a site with no answer from any
 		// page is unknown.
@@ -342,10 +343,12 @@ class BT_MCP_Site_Check {
 			}
 			if ( 'ok' === $was['state'] ) {
 				if ( 'unknown' === $page['state'] ) {
-					// A page that did not answer is not proof the change broke
-					// the site: keep the change and report health unknown.
-					$unknown            = true;
-					$notes[ $key ]      = 'could not be checked after the change';
+					// A page that answered before and stopped answering after
+					// retries is recorded as timed_out so code changes can undo
+					// and recheck while settings/content changes stay unverified.
+					$unknown           = true;
+					$timed_out[ $key ] = '' !== (string) $page['detail'] ? (string) $page['detail'] : 'could not be checked after the change';
+					$notes[ $key ]     = 'could not be checked after the change';
 					continue;
 				}
 				$reason = self::broke_reason( $key, $was, $page );
@@ -369,17 +372,19 @@ class BT_MCP_Site_Check {
 		}
 		if ( $failed ) {
 			return array(
-				'state'  => 'failed',
-				'failed' => $failed,
-				'notes'  => $notes,
-				'checks' => $after['pages'],
+				'state'     => 'failed',
+				'failed'    => $failed,
+				'timed_out' => $timed_out,
+				'notes'     => $notes,
+				'checks'    => $after['pages'],
 			);
 		}
 		return array(
-			'state'  => $unknown ? 'unknown' : 'ok',
-			'failed' => array(),
-			'notes'  => $notes,
-			'checks' => $after['pages'],
+			'state'     => $unknown ? 'unknown' : 'ok',
+			'failed'    => array(),
+			'timed_out' => $timed_out,
+			'notes'     => $notes,
+			'checks'    => $after['pages'],
 		);
 	}
 

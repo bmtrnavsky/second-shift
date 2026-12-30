@@ -781,15 +781,34 @@ function test_change_guard() {
 	$GLOBALS['lock_busy']  = false;
 	$GLOBALS['lock_owner'] = 0;
 
-	// Healthy baseline, then pages that stay dropped: retried, then kept with
-	// health unknown (a timeout is not proof the snippet broke the site).
+	// Snippet that hangs the front page (baseline ok, after-check keeps timing
+	// out, pages come back after deactivation): switched off and says hung the site.
 	bt_mcp_snip_reset();
-	$GLOBALS['probe_sequence'] = array_merge( array( 'ok', 'ok', 'ok', 'ok' ), array_fill( 0, 10, 'unknown' ) );
+	$GLOBALS['probe_sequence'] = array_merge( array( 'ok', 'ok', 'ok', 'ok' ), array_fill( 0, 10, 'unknown' ), array( 'ok', 'ok' ) );
 	$x = snip_apply( array( 'id' => 1, 'dry_run' => false ) );
-	ok( is_array( $x ) && isset( $x['health'] ) && 'unknown' === $x['health'], 'a dropped connection after a healthy baseline leaves health unknown' );
-	ok( is_array( $x ) && ! empty( $x['health_note'] ), 'dropped connection reports the change unverified' );
-	eq( row( 1 )['active'], '1', 'snippet stays active after dropped connection' );
-	ok( count( $GLOBALS['probes'] ) >= 14, 'each dropped page was retried (probes=' . count( $GLOBALS['probes'] ) . ')' );
+	code( $x, 'bt_mcp_snippet_health_failed', 'a snippet that hangs pages after activation is switched off' );
+	eq( row( 1 )['active'], '0', 'hanging snippet ends up inactive' );
+	eq( is_wp_error( $x ) ? $x->get_error_data()['rolled_back'] : null, true, 'hanging snippet reports rolled_back true' );
+	eq( is_wp_error( $x ) ? $x->get_error_data()['still_broken'] : null, false, 'hanging snippet is not still_broken once pages return' );
+	eq( is_wp_error( $x ) ? $x->get_error_data()['recheck_unverified'] : null, false, 'hanging snippet recheck verified pages came back' );
+	eq( is_wp_error( $x ) ? $x->get_error_data()['timed_out'] : null, true, 'hanging snippet marks timed_out' );
+	ok( is_wp_error( $x ) && false !== stripos( $x->get_error_message(), 'hung the site' ), 'hanging snippet says it hung the site (got ' . ( is_wp_error( $x ) ? $x->get_error_message() : '' ) . ')' );
+	ok( count( $GLOBALS['probes'] ) >= 14, 'each dropped page was retried before undoing (probes=' . count( $GLOBALS['probes'] ) . ')' );
+
+	// Slow server with a harmless snippet (after-check AND recheck keep timing
+	// out): kept off, says server could not be checked, never claims broke/hung.
+	bt_mcp_snip_reset();
+	$GLOBALS['probe_sequence'] = array_merge( array( 'ok', 'ok', 'ok', 'ok' ), array_fill( 0, 20, 'unknown' ) );
+	$x2 = snip_apply( array( 'id' => 1, 'dry_run' => false ) );
+	code( $x2, 'bt_mcp_snippet_health_failed', 'snippet on a slow server is switched off as a precaution' );
+	eq( row( 1 )['active'], '0', 'slow-server snippet stays inactive' );
+	eq( is_wp_error( $x2 ) ? $x2->get_error_data()['rolled_back'] : null, true, 'slow-server snippet reports rolled_back true' );
+	eq( is_wp_error( $x2 ) ? $x2->get_error_data()['still_broken'] : null, false, 'slow-server snippet is not still_broken' );
+	eq( is_wp_error( $x2 ) ? $x2->get_error_data()['recheck_unverified'] : null, true, 'slow-server snippet marks recheck_unverified' );
+	eq( is_wp_error( $x2 ) ? $x2->get_error_data()['timed_out'] : null, true, 'slow-server snippet marks timed_out' );
+	ok( is_wp_error( $x2 ) && false !== stripos( $x2->get_error_message(), 'server could not be checked' ), 'slow-server snippet says server could not be checked (got ' . ( is_wp_error( $x2 ) ? $x2->get_error_message() : '' ) . ')' );
+	ok( is_wp_error( $x2 ) && false === stripos( $x2->get_error_message(), 'broke the site' ) && false === stripos( $x2->get_error_message(), 'hung the site' ), 'slow-server snippet never claims it broke or hung the site' );
+	ok( false !== strpos( last_audit()['detail'], 'recheck_unverified=1' ), 'slow-server snippet audit carries recheck_unverified=1' );
 
 	// Empty home page after activation: rolled back.
 	bt_mcp_snip_reset();

@@ -238,7 +238,7 @@ function bt_mcp_handle_wp_switch_theme( $args ) {
 				'stylesheet' => $before,
 				'template'   => (string) get_option( 'template', '' ),
 			),
-			array( 'target' => $stylesheet, 'repair' => true )
+			array( 'target' => $stylesheet, 'repair' => true, 'revert_on_timeout' => true )
 		);
 		if ( is_wp_error( $guard ) ) {
 			return $guard;

@@ -131,7 +131,7 @@ function bt_mcp_handle_wp_activate_plugin( $args ) {
 			'action' => 'plugin_off',
 			'plugin' => $plugin,
 		),
-		array( 'target' => $plugin )
+		array( 'target' => $plugin, 'revert_on_timeout' => true )
 	);
 	if ( is_wp_error( $guard ) ) {
 		return $guard;

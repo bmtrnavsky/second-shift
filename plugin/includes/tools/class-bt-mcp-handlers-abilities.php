@@ -900,6 +900,8 @@ function bt_mcp_handle_wp_run_ability( $args ) {
 		if ( 'wpcode/set-snippet-status' === $name && array_key_exists( 'active', $input ) && ! $input['active'] ) {
 			// Switching a snippet off is a repair, not a change to guard.
 			$opts['repair'] = true;
+		} elseif ( 'code' === $category ) {
+			$opts['revert_on_timeout'] = true;
 		}
 		$guard = BT_MCP_Change_Guard::begin_change( 'wp_run_ability', $undo, $opts );
 		if ( is_wp_error( $guard ) ) {

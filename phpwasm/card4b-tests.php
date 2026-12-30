@@ -208,6 +208,9 @@ function c4b_site_handler( $url, $args = array() ) {
 		if ( false !== strpos( $tsrc, 'BREAKS_SITE' ) || ( false !== strpos( $tsrc, 'BREAKS_FRONT' ) && '/' === $path ) ) {
 			return array( 'response' => array( 'code' => 500 ), 'body' => 'boom' );
 		}
+		if ( false !== strpos( $tsrc, 'HANGS_FRONT' ) && '/' === $path ) {
+			return new WP_Error( 'http_request_failed', 'cURL error 28: timed out' );
+		}
 	}
 	if ( '' !== (string) $GLOBALS['c4b_theme_requires'] && ! in_array( $GLOBALS['c4b_theme_requires'], $active, true ) ) {
 		return array( 'response' => array( 'code' => 500 ), 'body' => 'theme dependency missing' );
@@ -270,15 +273,65 @@ function test_plugin_activate_guard() {
 	c4b_eq( $r['health'], 'ok', 'good plugin reports healthy' );
 	c4b_ok( is_plugin_active( 'hello-dolly/hello.php' ), 'good plugin stays on' );
 
-	// Home page times out after the change: retried, then kept with health
-	// unknown and an honest unverified note (a timeout is never "broke").
+	// Plugin that hangs the front page: retried, undone, recheck sees pages
+	// come back -> says the change hung the site and was undone.
 	c4b_reset();
 	c4b_write_plugin( 'hello-dolly/hello.php', "<?php\n/* Plugin Name: Hello Dolly */\n// HANGS_FRONT\n" );
 	$r = bt_mcp_handle_wp_activate_plugin( array( 'plugin' => 'hello-dolly/hello.php' ) );
-	c4b_noerr( $r, 'a home page that times out after the change is kept' );
-	c4b_eq( is_array( $r ) && isset( $r['health'] ) ? $r['health'] : null, 'unknown', 'a timed-out home page reports health unknown' );
-	c4b_ok( is_plugin_active( 'hello-dolly/hello.php' ), 'timed-out plugin stays on' );
-	c4b_ok( is_array( $r ) && false === strpos( (string) wp_json_encode( $r ), 'broke the site' ), 'timeout reply never says broke the site' );
+	c4b_code( $r, 'bt_mcp_change_reverted', 'a plugin that hangs the front page is undone' );
+	c4b_ok( ! is_plugin_active( 'hello-dolly/hello.php' ), 'hanging plugin ends up inactive' );
+	c4b_eq( c4b_data( $r, 'recheck_unverified' ), false, 'hanging plugin recheck sees pages come back' );
+	c4b_eq( c4b_data( $r, 'still_broken' ), false, 'hanging plugin is not still broken after undo' );
+	c4b_eq( c4b_data( $r, 'timed_out' ), true, 'hanging plugin marks timed_out' );
+	c4b_ok( is_wp_error( $r ) && false !== stripos( $r->get_error_message(), 'hung the site' ) && false !== stripos( $r->get_error_message(), 'undone' ), 'hanging plugin says it hung the site and was undone (got ' . ( is_wp_error( $r ) ? $r->get_error_message() : '' ) . ')' );
+	c4b_eq( get_option( 'bt_mcp_open_change', false ), false, 'hanging plugin rollback clears the marker' );
+	c4b_eq( BT_MCP_Change_Lock::held(), false, 'hanging plugin rollback releases the lock' );
+
+	// Slow server with a harmless plugin: after-check AND recheck keep timing
+	// out -> keep it undone, say the server could not be checked, never claim
+	// the plugin broke or hung the site.
+	c4b_reset();
+	$GLOBALS['c4b_slow_count'] = 0;
+	$GLOBALS['remote_get_handler'] = static function ( $url ) {
+		++$GLOBALS['c4b_slow_count'];
+		// First 3 baseline calls (home, login, ajax) answer ok; after activation, server stays slow.
+		if ( $GLOBALS['c4b_slow_count'] > 3 ) {
+			return new WP_Error( 'http_request_failed', 'cURL error 28: timed out' );
+		}
+		return array( 'response' => array( 'code' => 200 ), 'body' => '<html>home with content</html>' );
+	};
+	$r = bt_mcp_handle_wp_activate_plugin( array( 'plugin' => 'hello-dolly/hello.php' ) );
+	c4b_code( $r, 'bt_mcp_change_reverted', 'harmless plugin on a slow server is undone as a precaution' );
+	c4b_ok( ! is_plugin_active( 'hello-dolly/hello.php' ), 'harmless plugin stays undone when server cannot be checked' );
+	c4b_eq( c4b_data( $r, 'recheck_unverified' ), true, 'slow-server rollback flags recheck_unverified' );
+	c4b_eq( c4b_data( $r, 'still_broken' ), false, 'slow-server rollback is not still_broken' );
+	c4b_eq( c4b_data( $r, 'timed_out' ), true, 'slow-server rollback marks timed_out' );
+	c4b_ok( is_wp_error( $r ) && false !== stripos( $r->get_error_message(), 'server could not be checked' ), 'slow-server rollback says server could not be checked (got ' . ( is_wp_error( $r ) ? $r->get_error_message() : '' ) . ')' );
+	c4b_ok( is_wp_error( $r ) && false === stripos( $r->get_error_message(), 'broke the site' ) && false === stripos( $r->get_error_message(), 'hung the site' ), 'slow-server rollback never claims the plugin broke or hung the site' );
+
+	// Theme switch that hangs the front page is undone and says hung the site.
+	c4b_reset();
+	c4b_write_theme( 'hangy', "/* Theme Name: Hangy */\n/* Version: 1.0 */\n/* HANGS_FRONT */\n" );
+	$GLOBALS['themes']['hangy'] = array( 'exists' => true, 'name' => 'Hangy', 'version' => '1.0', 'block' => false );
+	$r = bt_mcp_handle_wp_switch_theme( array( 'stylesheet' => 'hangy' ) );
+	c4b_code( $r, 'bt_mcp_change_reverted', 'a theme switch that hangs the front page is undone' );
+	c4b_eq( get_stylesheet(), 'blocksy', 'previous theme is restored after hang' );
+	c4b_ok( is_wp_error( $r ) && false !== stripos( $r->get_error_message(), 'hung the site' ), 'hanging theme says it hung the site (got ' . ( is_wp_error( $r ) ? $r->get_error_message() : '' ) . ')' );
+
+	// Settings change whose after-check times out keeps the change and says unverified.
+	c4b_reset();
+	$GLOBALS['c4b_slow_settings'] = 0;
+	$GLOBALS['remote_get_handler'] = static function ( $url ) {
+		++$GLOBALS['c4b_slow_settings'];
+		if ( $GLOBALS['c4b_slow_settings'] > 3 ) {
+			return new WP_Error( 'http_request_failed', 'cURL error 28: timed out' );
+		}
+		return array( 'response' => array( 'code' => 200 ), 'body' => '<html>home with content</html>' );
+	};
+	$r = bt_mcp_handle_wp_update_site_settings( array( 'blogname' => 'Slow Settings Name' ) );
+	c4b_noerr( $r, 'settings change keeps today behavior on after-check timeout' );
+	c4b_eq( is_array( $r ) && isset( $r['health'] ) ? $r['health'] : null, 'unknown', 'settings timeout reports health unknown' );
+	c4b_eq( get_option( 'blogname' ), 'Slow Settings Name', 'settings timeout keeps the new setting' );
 
 	// Moving Second Shift first must not drop a successful activation.
 	c4b_reset();

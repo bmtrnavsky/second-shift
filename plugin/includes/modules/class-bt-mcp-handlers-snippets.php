@@ -1278,24 +1278,40 @@ function bt_mcp_handle_wp_activate_snippet( $args ) {
 		BT_MCP_Change_Guard::abandon_change();
 		return $lock_ok;
 	}
-	if ( 'failed' === $cmp['state'] ) {
+	$timed_out = ( 'unknown' === $cmp['state'] && ! empty( $cmp['timed_out'] ) );
+	if ( 'failed' === $cmp['state'] || $timed_out ) {
 		BT_MCP_Snippets_Adapter::deactivate( $id );
-		$back  = BT_MCP_Snippets_Adapter::fresh( $id );
-		$off   = $back && empty( $back->active );
-		$still = true;
+		$back       = BT_MCP_Snippets_Adapter::fresh( $id );
+		$off        = $back && empty( $back->active );
+		$still      = false;
+		$unverified = false;
 		if ( $off ) {
-			$recheck = BT_MCP_Site_Check::after( $guard['before'], $guard['targets'] );
-			$rc      = BT_MCP_Site_Check::compare( $guard['before'], $recheck );
-			$still   = 'failed' === $rc['state'];
+			$recheck    = BT_MCP_Site_Check::after( $guard['before'], $guard['targets'] );
+			$rc         = BT_MCP_Site_Check::compare( $guard['before'], $recheck );
+			$still      = 'failed' === $rc['state'];
+			$unverified = 'unknown' === $rc['state'];
 			BT_MCP_Change_Guard::cancel_change( $guard );
 		} else {
+			$still = true;
 			// Leave the marker open so the next request tries to switch it off.
 			BT_MCP_Change_Guard::abandon_change();
 		}
-		if ( ! $off ) {
+		if ( $timed_out ) {
+			if ( ! $off ) {
+				$message = sprintf( 'Snippet %d could not be verified because pages stopped answering and could NOT be switched off. Deactivate it in the Snippets screen or with ?snippets-safe-mode=1 now.', $id );
+			} elseif ( $still ) {
+				$message = sprintf( 'Snippet %d was switched off again (verified) after pages stopped answering, and the site still fails. Fix the site by hand; do not activate the same snippet again.', $id );
+			} elseif ( $unverified ) {
+				$message = sprintf( 'Snippet %d was switched off again (verified) because the server could not be checked after activation (pages kept timing out). The server still could not be checked afterwards, so the snippet was left off as a precaution; check the site in a browser.', $id );
+			} else {
+				$message = sprintf( 'Snippet %d hung the site after activation (pages stopped answering), so it was switched off again (verified). The site loads again. Fix the code, then activate again.', $id );
+			}
+		} elseif ( ! $off ) {
 			$message = sprintf( 'Snippet %d broke the site after activation and could NOT be switched off. Deactivate it in the Snippets screen or with ?snippets-safe-mode=1 now.', $id );
 		} elseif ( $still ) {
 			$message = sprintf( 'Snippet %d broke the site after activation. It was switched off again (verified), but the site still fails. Fix the site by hand; do not activate the same snippet again.', $id );
+		} elseif ( $unverified ) {
+			$message = sprintf( 'Snippet %d broke the site after activation, so it was switched off again (verified). The site was busy or slow, so it could not be checked again; check it in a browser.', $id );
 		} else {
 			$message = sprintf( 'Snippet %d broke the site after activation, so it was switched off again (verified). Fix the code, then activate again.', $id );
 		}
@@ -1303,11 +1319,13 @@ function bt_mcp_handle_wp_activate_snippet( $args ) {
 			'bt_mcp_snippet_health_failed',
 			$message,
 			array(
-				'status'       => 500,
-				'id'           => $id,
-				'rolled_back'  => $off,
-				'still_broken' => $still,
-				'checks'       => BT_MCP_Site_Check::checks_from_snapshot( $after ),
+				'status'             => 500,
+				'id'                 => $id,
+				'rolled_back'        => $off,
+				'still_broken'       => $still,
+				'recheck_unverified' => $unverified,
+				'timed_out'          => $timed_out,
+				'checks'             => BT_MCP_Site_Check::checks_from_snapshot( $after ),
 			)
 		);
 	}

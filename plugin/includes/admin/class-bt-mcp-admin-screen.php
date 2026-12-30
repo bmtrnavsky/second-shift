@@ -1136,7 +1136,7 @@ class BT_MCP_Admin_Screen {
 		$name      = (string) $row['name'];
 		$risky     = ! empty( $row['risky'] );
 		$confirm   = $risky && 'run' === (string) $row['stored_choice'] && empty( $row['changed'] );
-		$effective = '' !== (string) $row['choice'] ? (string) $row['choice'] : ( 'run' === (string) $row['default_action'] ? 'run' : 'ask' );
+		$effective = '' !== (string) $row['choice'] ? (string) $row['choice'] : ( ! $risky && 'run' === (string) $row['default_action'] ? 'run' : 'ask' );
 		?>
 		<div class="ss-policy-row">
 			<div class="ss-policy-line">

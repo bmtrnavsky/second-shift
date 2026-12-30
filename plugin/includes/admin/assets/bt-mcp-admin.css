@@ -342,7 +342,7 @@ body.bt-mcp-screen #wpbody-content > .notice { margin: 0 20px 12px; }
 .ss-log-what { flex: 1 1 280px; min-width: 0; }
 .ss-log-what strong { display: block; font-weight: 600; font-size: 14px; }
 .ss-log-state { flex: 0 0 104px; font-size: 14px; font-weight: 600; text-align: center; border-radius: 2px; padding: 4px 0; background: var(--okbg); color: var(--okt); }
-.ss-log-state.is-rolled_back, .ss-log-state.is-failed { background: var(--warnbg); color: var(--warntx); }
+.ss-log-state.is-rolled_back, .ss-log-state.is-failed, .ss-log-state.is-unverified { background: var(--warnbg); color: var(--warntx); }
 .ss-log-state.is-waiting { background: var(--askbg); color: var(--ink); }
 .ss-log-state.is-undone { background: var(--grey); color: var(--ink); }
 .ss-log-undo { flex: 0 0 124px; }

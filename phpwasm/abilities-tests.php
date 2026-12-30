@@ -2793,6 +2793,53 @@ function test_ability_change_guard() {
 	noerr( pa_policy( array( 'woocommerce/settings-update' => 'ask' ) ), 'policy save for settings-update works' );
 	code( pa_policy( array( 'woocommerce/settings-update' => 'run' ) ), 'bt_mcp_policy_confirm', 'Run for settings-update without confirm is refused' );
 
+	// Blocker 2: YOLO mode — saving Run + confirm when shown=run must store the
+	// choice (not skip it) so email-group calls run under rule C; without confirm,
+	// shown=run skips cleanly so editing another row in the same form does not fail.
+	update_option( BT_MCP_ABILITY_POLICY_OPTION, array() );
+	set_mode( 'yolo' );
+	$skip_no_confirm = bt_mcp_ability_policy_apply(
+		array( 'woocommerce/settings-update' => 'run' ),
+		array(),
+		array( 'woocommerce/settings-update' => 'run' )
+	);
+	noerr( $skip_no_confirm, 'YOLO shown=run without confirm skips cleanly when saving other rows' );
+	ok( ! isset( bt_mcp_ability_policy_stored()['woocommerce/settings-update'] ), 'YOLO shown=run without confirm does not store Run' );
+	$save_yolo_run = bt_mcp_ability_policy_apply(
+		array( 'woocommerce/settings-update' => 'run' ),
+		array( 'woocommerce/settings-update' => true ),
+		array( 'woocommerce/settings-update' => 'run' )
+	);
+	noerr( $save_yolo_run, 'YOLO shown=run with confirm box ticked saves Run' );
+	$stored_yolo = bt_mcp_ability_policy_stored();
+	eq( isset( $stored_yolo['woocommerce/settings-update']['choice'] ) ? $stored_yolo['woocommerce/settings-update']['choice'] : null, 'run', 'YOLO Run+confirm stores run in bt_mcp_ability_policy' );
+	$d_email_yolo = bt_mcp_ability_decision( $wc, array( 'ability' => 'woocommerce/settings-update', 'input' => array( 'group' => 'email', 'settings' => array() ) ), 'yolo' );
+	eq( $d_email_yolo['verdict'], 'run', 'YOLO owner-approved settings-update email group now runs' );
+	eq( $d_email_yolo['rule'], 'C', 'YOLO owner-approved settings-update email group runs under rule C' );
+
+	// Smart mode still works identically: Run without confirm refused, Run with confirm stores and runs email.
+	update_option( BT_MCP_ABILITY_POLICY_OPTION, array() );
+	set_mode( 'smart' );
+	code(
+		bt_mcp_ability_policy_apply(
+			array( 'woocommerce/settings-update' => 'run' ),
+			array(),
+			array( 'woocommerce/settings-update' => 'ask' )
+		),
+		'bt_mcp_policy_confirm',
+		'Smart Run without confirm is refused'
+	);
+	noerr(
+		bt_mcp_ability_policy_apply(
+			array( 'woocommerce/settings-update' => 'run' ),
+			array( 'woocommerce/settings-update' => true ),
+			array( 'woocommerce/settings-update' => 'ask' )
+		),
+		'Smart Run with confirm saves cleanly'
+	);
+	$d_email_smart = bt_mcp_ability_decision( $wc, array( 'ability' => 'woocommerce/settings-update', 'input' => array( 'group' => 'email', 'settings' => array() ) ), 'smart' );
+	eq( $d_email_smart['verdict'], 'run', 'Smart owner-approved settings-update email group runs' );
+
 	wc_guard_unregister();
 	abilities_reset();
 }

@@ -203,15 +203,23 @@ class BT_MCP_Activity {
 		if ( 'ok' !== (string) $row['result'] && ! $rolled && ! $failed ) {
 			return null;
 		}
-		$state      = $rolled ? __( 'Rolled back', 'bt-mcp' ) : ( $failed ? __( 'Needs a look', 'bt-mcp' ) : __( 'Done', 'bt-mcp' ) );
-		$state_key  = $rolled ? 'rolled_back' : ( $failed ? 'failed' : 'done' );
+		$state          = $rolled ? __( 'Rolled back', 'bt-mcp' ) : ( $failed ? __( 'Needs a look', 'bt-mcp' ) : __( 'Done', 'bt-mcp' ) );
+		$state_key      = $rolled ? 'rolled_back' : ( $failed ? 'failed' : 'done' );
+		$more           = (string) $row['target'];
+		$health_unknown = 'ok' === (string) $row['result'] && false !== strpos( $detail, 'health=unknown' );
+		if ( $health_unknown ) {
+			$state     = __( 'Unverified', 'bt-mcp' );
+			$state_key = 'unverified';
+			$note      = __( 'Site could not be checked', 'bt-mcp' );
+			$more      = '' !== trim( $more ) ? $more . ' · ' . $note : $note;
+		}
 		$item = array(
 			'state'     => $state,
 			'state_key' => $state_key,
 			'time'      => self::site_time( (string) $row['logged_at'], false ),
 			'sort'      => self::stored_local_ts( (string) $row['logged_at'] ),
 			'what'      => self::what( $tool ),
-			'more'      => (string) $row['target'],
+			'more'      => $more,
 			'account'   => self::account_label( isset( $row['user_id'] ) ? (int) $row['user_id'] : 0 ),
 			'undo'      => $rolled ? ( $unverified ? __( 'Check the site in a browser', 'bt-mcp' ) : __( 'Already fixed', 'bt-mcp' ) ) : ( $failed ? __( 'Fix it by hand', 'bt-mcp' ) : self::undo_note( $tool ) ),
 			'undo_id'   => 0,
