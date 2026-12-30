@@ -62,6 +62,7 @@ const GROUPS = [
   'test_change_guard',
   'test_sentinel_snippet_lock',
   'test_code_rules_and_switch',
+  'test_snippet_tools_off',
 ];
 
 function walk(dir, out = []) {

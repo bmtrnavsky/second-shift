@@ -552,9 +552,9 @@ class BT_MCP_Admin {
 	}
 
 	/**
-	 * Write the four extra switches (customer email, snippet email,
-	 * snippet files, run clean PHP/JS snippets), with a read-back and an
-	 * audit row.
+	 * Write the five extra switches (customer email, snippet email,
+	 * snippet files, run clean PHP/JS snippets, snippet tools off), with a
+	 * read-back and an audit row.
 	 *
 	 * @param array $values        Submitted key => truthy.
 	 * @param bool  $keep_snippets Keep the stored snippet switches (they were not shown on the form).

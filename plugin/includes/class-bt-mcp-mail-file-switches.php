@@ -20,12 +20,13 @@ class BT_MCP_Mail_File_Switches {
 	/**
 	 * Every switch key. run_php_js ("Run PHP and JavaScript without asking")
 	 * skips only the Smart wait for clean PHP/JS snippets; it never applies
-	 * after outside content.
+	 * after outside content. snippet_tools_off turns the agent's snippet
+	 * tools off in every mode; snippets already running keep working.
 	 *
 	 * @return string[]
 	 */
 	public static function keys() {
-		return array( 'customer_email', 'snippet_email', 'snippet_files', 'run_php_js' );
+		return array( 'customer_email', 'snippet_email', 'snippet_files', 'run_php_js', 'snippet_tools_off' );
 	}
 
 	/**

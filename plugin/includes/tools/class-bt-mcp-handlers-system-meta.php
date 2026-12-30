@@ -236,11 +236,24 @@ function bt_mcp_handle_wp_list_disabled_tools( $args ) {
 		return $unknown;
 	}
 
+	$off   = class_exists( 'BT_MCP_Mail_File_Switches' ) && BT_MCP_Mail_File_Switches::is_on( 'snippet_tools_off' );
+	$offed = array();
+	if ( $off ) {
+		$catalog = bt_mcp_get_tool_catalog();
+		foreach ( $catalog as $name => $def ) {
+			if ( isset( $def['domain'] ) && 'snippets' === $def['domain'] ) {
+				$offed[] = $name;
+			}
+		}
+		sort( $offed );
+	}
 	$reply = array(
-		'mechanism' => 'admin-user-pin',
-		'count'     => 0,
-		'tools'     => array(),
-		'note'      => 'Second Shift MCP has no on/off switch and this tool cannot switch anything on. Catalog-dangerous tools are not disabled; they are pinned to the single admin user (option bt_mcp_admin_user), so every other user is refused with 403 bt_mcp_admin_only.',
+		'mechanism' => $off ? 'owner-switch' : 'admin-user-pin',
+		'count'     => count( $offed ),
+		'tools'     => $offed,
+		'note'      => $off
+			? 'The owner turned the code snippet tools off in Second Shift settings; snippets already running keep working. Other tools are not disabled: catalog-dangerous tools are pinned to the single admin user (option bt_mcp_admin_user), so every other user is refused with 403 bt_mcp_admin_only.'
+			: 'Second Shift MCP has no general on/off switch and this tool cannot switch anything on. Catalog-dangerous tools are not disabled; they are pinned to the single admin user (option bt_mcp_admin_user), so every other user is refused with 403 bt_mcp_admin_only. The owner can turn the code snippet tools off in Second Shift settings.',
 	);
 
 	if ( current_user_can( 'manage_options' ) && bt_mcp_system_flag( $args, 'include_gated', true ) ) {

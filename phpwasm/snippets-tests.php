@@ -1008,6 +1008,16 @@ function test_code_rules_and_switch() {
 	noerr( $ph, 'Smart: clean plain HTML activation runs' );
 	eq( row( (int) $plain['id'] )['active'], '1', 'clean plain HTML is active' );
 
+	// HTML that WordPress's safe-HTML filter would change waits, even when
+	// the scan has nothing to say about it (no pattern denylist for this).
+	$marq = run( 'wp_save_snippet', array( 'name' => 'QA marquee', 'scope' => 'head-content', 'code' => '<marquee>Hello</marquee>', 'dry_run' => false ) );
+	noerr( $marq, 'save marquee HTML snippet' );
+	$mp = run( 'wp_activate_snippet', array( 'id' => (int) $marq['id'], 'dry_run' => false ) );
+	code( $mp, 'bt_mcp_approval_pending', 'Smart: HTML WordPress would rewrite waits' );
+	eq( is_wp_error( $mp ) ? $mp->get_error_data()['rule'] : '', 'B6', 'marquee HTML parked under B6' );
+	eq( row( (int) $marq['id'] )['active'], '0', 'marquee HTML stays inactive' );
+	eq( BT_MCP_Risk::scan_snippet( '<marquee>Hello</marquee>', 'html' ), array(), 'marquee HTML scan itself is clean' );
+
 	// HTML with script always waits; the proven evasive forms are caught.
 	$ev = run( 'wp_save_snippet', array( 'name' => 'QA evasive', 'scope' => 'head-content', 'code' => '<img/src="/qa-missing.png"/onerror="document.title=1">', 'dry_run' => false ) );
 	noerr( $ev, 'save evasive HTML snippet' );
@@ -1046,6 +1056,11 @@ function test_code_rules_and_switch() {
 	$ja = run( 'wp_activate_snippet', array( 'id' => (int) $js2['id'], 'dry_run' => false ) );
 	noerr( $ja, 'switch on: clean JS runs without approval' );
 	eq( row( (int) $js2['id'] )['active'], '1', 'clean JS active with switch on' );
+	// The PHP/JS switch never opens HTML that fails the safe-HTML test.
+	$marq2 = run( 'wp_save_snippet', array( 'name' => 'QA marquee 2', 'scope' => 'head-content', 'code' => '<marquee>Again</marquee>', 'dry_run' => false ) );
+	$mp2   = run( 'wp_activate_snippet', array( 'id' => (int) $marq2['id'], 'dry_run' => false ) );
+	code( $mp2, 'bt_mcp_approval_pending', 'switch on: HTML WordPress would rewrite still waits' );
+	eq( row( (int) $marq2['id'] )['active'], '0', 'unsafe HTML stays inactive with PHP/JS switch on' );
 
 	// The switch never applies after outside content.
 	bt_mcp_snip_reset();
@@ -1058,4 +1073,45 @@ function test_code_rules_and_switch() {
 	eq( is_wp_error( $held ) ? $held->get_error_data()['rule'] : '', 'T1', 'held under T1 after outside content' );
 	eq( row( 1 )['active'], '0', 'snippet stays inactive after the T1 hold' );
 	BT_MCP_Registry::clear_untrusted_taint();
+}
+
+/**
+ * The "Turn off code snippet tools" switch refuses every snippet tool in
+ * every mode, hides them from search, and leaves snippets already running
+ * active.
+ */
+function test_snippet_tools_off() {
+	bt_mcp_snip_reset();
+	eq( BT_MCP_Mail_File_Switches::is_on( 'snippet_tools_off' ), false, 'snippet tools switch starts off' );
+
+	$css = run( 'wp_save_snippet', array( 'name' => 'QA stays on', 'scope' => 'site-css', 'code' => 'body { color: #111; }', 'dry_run' => false ) );
+	noerr( $css, 'save snippet before tools are turned off' );
+	$on = run( 'wp_activate_snippet', array( 'id' => (int) $css['id'], 'dry_run' => false ) );
+	noerr( $on, 'activate snippet before tools are turned off' );
+	eq( row( (int) $css['id'] )['active'], '1', 'snippet active before the switch' );
+
+	update_option( 'bt_mcp_extra_switches', array( 'snippet_tools_off' => '1' ) );
+	eq( BT_MCP_Mail_File_Switches::is_on( 'snippet_tools_off' ), true, 'snippet tools switch reads back on' );
+	foreach ( snippet_tools() as $t ) {
+		code( run( $t, array( 'id' => (int) $css['id'], 'dry_run' => false ) ), 'bt_mcp_snippet_tools_off', $t . ' refused when snippet tools are off' );
+	}
+	eq( row( (int) $css['id'] )['active'], '1', 'already-running snippet stays active' );
+	eq( BT_MCP_Risk::scan_snippet( 'body { color: #111; }', 'css' ), array(), 'no code runs inside the tool call' );
+	$s = BT_MCP_Registry::search_tools( array( 'domain' => 'snippets', 'include_dangerous' => true ) );
+	eq( $s['count'], 0, 'snippet tools disappear from tool search when off' );
+	$info = BT_MCP_Registry::get_tool_info( array( 'name' => 'wp_list_snippets', 'arguments' => array() ) );
+	eq( $info['gating']['refused'] ?? '', 'bt_mcp_snippet_tools_off', 'tool info reports the snippet tools refusal' );
+	foreach ( array( 'smart', 'yolo', 'safe' ) as $mode ) {
+		update_option( 'bt_mcp_mode', $mode );
+		if ( 'yolo' === $mode ) {
+			update_option( 'bt_mcp_yolo_ack', array( 'user_id' => 1, 'time' => time() ) );
+		}
+		code( run( 'wp_list_snippets', array() ), 'bt_mcp_snippet_tools_off', 'refused in ' . $mode . ' mode' );
+	}
+	update_option( 'bt_mcp_mode', 'smart' );
+	delete_option( 'bt_mcp_yolo_ack' );
+
+	update_option( 'bt_mcp_extra_switches', array() );
+	noerr( run( 'wp_list_snippets', array() ), 'snippet tools work again after the switch is turned off' );
+	eq( row( (int) $css['id'] )['active'], '1', 'snippet still active after switch turned off' );
 }

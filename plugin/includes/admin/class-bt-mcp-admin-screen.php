@@ -320,16 +320,21 @@ class BT_MCP_Admin_Screen {
 			<?php if ( ! $has_backup ) : ?>
 				<input type="hidden" form="bt-mcp-mode-form" name="bt_mcp_yolo_owner_confirm" value="1" />
 			<?php endif; ?>
-			<label id="ss-savebar-yolo" hidden>
-				<input type="checkbox" id="ss-savebar-yolo-box" form="bt-mcp-mode-form" name="bt_mcp_yolo_confirm" value="1" />
-				<span>
-					<?php
-					echo esc_html( $has_backup
-						? __( "Turn on YOLO. I have a backup, and I know some changes can't be undone.", 'bt-mcp' )
-						: __( "Turn on YOLO. I made a full backup of my site's files and database from my web host (WordPress's export is not a full backup), and I know some changes can't be undone.", 'bt-mcp' ) );
-					?>
-				</span>
-			</label>
+			<div id="ss-savebar-yolo" hidden>
+				<label>
+					<input type="checkbox" id="ss-savebar-yolo-box" form="bt-mcp-mode-form" name="bt_mcp_yolo_confirm" value="1" />
+					<span>
+						<?php
+						echo esc_html( $has_backup
+							? __( "Turn on YOLO. I have a backup, and I know some changes can't be undone.", 'bt-mcp' )
+							: __( "Turn on YOLO. I made a full backup of my site's files and database from my web host (WordPress's export is not a full backup), and I know some changes can't be undone.", 'bt-mcp' ) );
+						?>
+					</span>
+				</label>
+				<?php if ( ! BT_MCP_Mail_File_Switches::is_on( 'snippet_tools_off' ) ) : ?>
+					<p class="ss-warn"><span><?php self::snippet_warning(); ?></span></p>
+				<?php endif; ?>
+			</div>
 			<span class="ss-savebar-text" id="ss-savebar-text"><?php esc_html_e( 'You have unsaved changes', 'bt-mcp' ); ?></span>
 			<span class="ss-savebar-err" id="ss-savebar-err" aria-live="polite"></span>
 			<button type="button" class="button button-primary" id="ss-save-btn"><?php esc_html_e( 'Save changes', 'bt-mcp' ); ?></button>
@@ -468,6 +473,11 @@ class BT_MCP_Admin_Screen {
 		}
 		echo '<div class="ss-yolo-confirm nojs-yolo-confirm">';
 		BT_MCP_Admin::yolo_backup_fields( BT_MCP_Admin::yolo_backup_provider_active(), false );
+		if ( ! BT_MCP_Mail_File_Switches::is_on( 'snippet_tools_off' ) ) {
+			echo '<p class="ss-warn"><span>';
+			self::snippet_warning();
+			echo '</span></p>';
+		}
 		echo '</div>';
 	}
 
@@ -503,6 +513,9 @@ class BT_MCP_Admin_Screen {
 						<span class="ss-switch-state<?php echo $on ? ' is-on' : ''; ?>"><?php echo esc_html( $on ? __( 'On', 'bt-mcp' ) : __( 'Asks', 'bt-mcp' ) ); ?></span>
 						<input class="sw ss-sw" type="checkbox" role="switch" name="bt_mcp_yolo_switches[<?php echo esc_attr( $key ); ?>]" value="1" <?php checked( $on ); ?> />
 					</label>
+					<?php if ( 'snippets' === $key ) : ?>
+						<p class="ss-warn"><span><?php self::snippet_warning(); ?></span></p>
+					<?php endif; ?>
 				<?php endforeach; ?>
 				<?php self::save_button( 'bt_mcp_save_yolo_switches', __( 'Save switches', 'bt-mcp' ) ); ?>
 			</form>
@@ -527,7 +540,7 @@ class BT_MCP_Admin_Screen {
 					<li><?php esc_html_e( 'Installing or deleting a plugin, or installing a theme', 'bt-mcp' ); ?></li>
 					<li><?php esc_html_e( "Updating a plugin or theme when there's no recent backup", 'bt-mcp' ); ?></li>
 					<li><?php esc_html_e( 'Deleting content for good, skipping the trash, deleting a menu with more than 200 items, or deleting a large set of terms or meta', 'bt-mcp' ); ?></li>
-					<li><?php esc_html_e( 'PHP and JavaScript snippets (unless the switch below is on), HTML that carries script, and any snippet the scan stops or cannot read', 'bt-mcp' ); ?></li>
+					<li><?php esc_html_e( 'PHP and JavaScript snippets (unless the switch below is on), HTML that WordPress\'s safe-HTML check would change, and any snippet the scan stops or cannot read', 'bt-mcp' ); ?></li>
 					<li><?php esc_html_e( 'HTML from outside the site team, such as visitor comments, low-role users or off-site pages', 'bt-mcp' ); ?></li>
 					<li><?php esc_html_e( 'Passwords, emails and role changes, admin accounts and the site admin email', 'bt-mcp' ); ?></li>
 					<li><?php esc_html_e( 'Site-wide SEO and cache settings, and an author\'s social profiles', 'bt-mcp' ); ?></li>
@@ -566,10 +579,11 @@ class BT_MCP_Admin_Screen {
 			$rows['snippet_email'] = array( __( 'Let snippets send email', 'bt-mcp' ), __( 'A snippet can keep sending for as long as it is on', 'bt-mcp' ) );
 			$rows['snippet_files'] = array( __( 'Let snippets write files', 'bt-mcp' ), __( 'A file can hold code that Second Shift never checks', 'bt-mcp' ) );
 		}
+		$rows['snippet_tools_off'] = array( __( 'Turn off code snippet tools', 'bt-mcp' ), __( 'Your agent cannot use the snippet tools. Snippets already running keep working.', 'bt-mcp' ) );
 		?>
 		<section class="card ss-card" aria-labelledby="more-h">
 			<h2 class="ss-h2" id="more-h" style="margin-bottom:0"><?php esc_html_e( 'Skip the extra checks', 'bt-mcp' ); ?></h2>
-			<p class="ss-note"><?php esc_html_e( 'These start off. Turn one on if you want your agent to need less from you.', 'bt-mcp' ); ?></p>
+			<p class="ss-note"><?php esc_html_e( 'These start off. Turn one on to change what your agent can do without you.', 'bt-mcp' ); ?></p>
 			<form method="post" id="bt-mcp-extras-form" class="ss-track" data-submit-name="bt_mcp_save_extra_switches">
 				<?php wp_nonce_field( 'bt_mcp_save_extra_switches' ); ?>
 				<?php if ( 'yolo' === $mode ) : ?>
@@ -577,19 +591,31 @@ class BT_MCP_Admin_Screen {
 				<?php endif; ?>
 				<?php foreach ( $rows as $key => $info ) : ?>
 					<?php $on = ! empty( $all[ $key ] ); ?>
-					<label class="ss-switch-row">
+					<?php $off_state = 'snippet_tools_off' === $key ? __( 'Off', 'bt-mcp' ) : __( 'Asks', 'bt-mcp' ); ?>
+					<label class="ss-switch-row" data-off-state="<?php echo esc_attr( $off_state ); ?>">
 						<span class="ss-switch-text">
 							<span class="ss-switch-name"><?php echo esc_html( $info[0] ); ?></span>
 							<span class="ss-switch-note"><?php echo esc_html( $info[1] ); ?></span>
 						</span>
-						<span class="ss-switch-state<?php echo $on ? ' is-on' : ''; ?>"><?php echo esc_html( $on ? __( 'On', 'bt-mcp' ) : __( 'Asks', 'bt-mcp' ) ); ?></span>
+						<span class="ss-switch-state<?php echo $on ? ' is-on' : ''; ?>"><?php echo esc_html( $on ? __( 'On', 'bt-mcp' ) : $off_state ); ?></span>
 						<input class="sw ss-sw" type="checkbox" role="switch" name="bt_mcp_extra_switches[<?php echo esc_attr( $key ); ?>]" value="1" <?php checked( $on ); ?> />
 					</label>
+					<?php if ( 'snippet_tools_off' === $key ) : ?>
+						<p class="ss-warn"><span><?php self::snippet_warning(); ?></span></p>
+					<?php endif; ?>
 				<?php endforeach; ?>
 				<?php self::save_button( 'bt_mcp_save_extra_switches', __( 'Save switches', 'bt-mcp' ) ); ?>
 			</form>
 		</section>
 		<?php
+	}
+
+	/**
+	 * The owner-facing warning shown by the snippet switches and the YOLO
+	 * confirm: turn the agent's snippet tools off unless a build needs them.
+	 */
+	private static function snippet_warning() {
+		esc_html_e( 'For better security, turn off snippet tools unless you are actively building something that needs them. Snippets you are already running will keep working.', 'bt-mcp' );
 	}
 
 	/**
@@ -895,6 +921,7 @@ class BT_MCP_Admin_Screen {
 				<dd><?php echo esc_html( self::approval_undo( (string) $row['tool_name'], $args ) ); ?></dd>
 			</dl>
 			<div class="ss-detail-box"><?php echo esc_html( $detail ); ?></div>
+			<?php BT_MCP_Admin_Approvals::render_snippet_code( $row, $args ); ?>
 			<?php if ( ! is_wp_error( $can ) ) : ?>
 				<?php self::ap_decide_form( $row, 'approve', __( 'Approve', 'bt-mcp' ), 'button-primary' ); ?>
 				<?php if ( 'stale' === (string) $row['status'] ) : ?>

@@ -712,6 +712,10 @@ public static function search_tools( $args ) {
 				++$hidden;
 				continue;
 			}
+			if ( is_wp_error( self::snippet_tools_off_error( $name ) ) ) {
+				++$hidden;
+				continue;
+			}
 			if ( true !== BT_MCP_Capabilities::check_call( $name ) ) {
 				++$hidden;
 				continue;
@@ -853,6 +857,10 @@ public static function search_tools( $args ) {
 			// The real call is refused before the decision, never parked.
 			return self::refused_report( $gate );
 		}
+		$snippet_off = self::snippet_tools_off_error( $name );
+		if ( is_wp_error( $snippet_off ) ) {
+			return self::refused_report( $snippet_off );
+		}
 		$has_token   = isset( $call_args['approval_token'] ) && '' !== $call_args['approval_token'];
 		// The acknowledgement flag is not part of the bound call, so adding it
 		// to a repeat call must not invalidate the owner's token.
@@ -899,6 +907,23 @@ public static function search_tools( $args ) {
 			$report['would_need_approval'] = $permitted && ! $approved && bt_mcp_abilities_preview_needs_approval( $call_args );
 		}
 		return $report;
+	}
+
+	/**
+	 * Refuse every snippet tool when the owner turned snippet tools off.
+	 *
+	 * @param string $name Tool.
+	 * @return true|WP_Error
+	 */
+	private static function snippet_tools_off_error( $name ) {
+		$catalog = bt_mcp_get_tool_catalog();
+		if ( ! isset( $catalog[ $name ]['domain'] ) || 'snippets' !== $catalog[ $name ]['domain'] ) {
+			return true;
+		}
+		if ( ! class_exists( 'BT_MCP_Mail_File_Switches' ) || ! BT_MCP_Mail_File_Switches::is_on( 'snippet_tools_off' ) ) {
+			return true;
+		}
+		return new WP_Error( 'bt_mcp_snippet_tools_off', 'Code snippet tools are turned off in Second Shift settings. Snippets already running keep working. Nothing was changed.', array( 'status' => 409 ) );
 	}
 
 	/**
@@ -1225,6 +1250,11 @@ public static function search_tools( $args ) {
 		if ( is_wp_error( $allowed ) ) {
 			BT_MCP_Audit::log( $name, $tool_args, 'denied', $allowed->get_error_code() );
 			return self::with_mode( $allowed );
+		}
+		$snippet_off = self::snippet_tools_off_error( $name );
+		if ( is_wp_error( $snippet_off ) ) {
+			BT_MCP_Audit::log( $name, $tool_args, 'denied', $snippet_off->get_error_code() );
+			return self::with_mode( $snippet_off );
 		}
 
 		// Gate 2b: strict argument shapes. Fuzzing showed loose input coerces

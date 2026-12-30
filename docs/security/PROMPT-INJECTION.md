@@ -87,19 +87,33 @@ The hold sits after gate 1, the dangerous pin and gate 3, so a permission or
 rule error still wins: a caller learns it is not allowed before it is held.
 
 4. **Code in Smart.** `wp_activate_snippet` in Smart waits for owner approval,
-   bound to the snippet's exact code, for PHP, JavaScript, and HTML carrying
-   script (including a raw `<script>`, event handlers, framework bindings,
-   `javascript:` / `data:text/html` URLs and PHP open tags). Any edit re-parks
-   it. CSS and clean plain HTML run when the scan is clean. PHP and JavaScript
-   with a clean scan still wait unless the owner turns on **"Run PHP and
-   JavaScript without asking"** (`run_php_js` in the extra switches), which is
-   off by default and **never applies after outside content** (the `T1` hold
-   still parks code). A scan hit or an unreadable scan parks in every mode.
+   bound to the snippet's exact code, for PHP and JavaScript, unless the owner
+   turned on **"Run PHP and JavaScript without asking"** (`run_php_js` in the
+   extra switches, off by default and **never applying after outside content**:
+   the `T1` hold still parks code). HTML snippets run without approval only
+   when the WordPress safe-HTML filter (`wp_kses_post`) leaves the code
+   unchanged; anything it rewrites or removes (scripts, event handlers, PHP
+   tags, unsupported tags or attributes, reordered attributes) waits. That is
+   a WordPress filter, not a pattern denylist. CSS and clean snippets run when
+   the scan is clean. Any edit re-parks an HTML or PHP/JS wait, and a scan hit
+   or an unreadable scan parks in every mode.
 
-   The HTML scanner catches no-whitespace handlers such as
-   `<img/src=x/onerror=...>` and JSON-style handler keys as well as the
-   classic spaced forms. YOLO keeps its own scan policy; a scan hit or a
-   disabled switch still waits, and `health_check: false` is refused in YOLO.
+   YOLO keeps its own scan policy; a scan hit or a disabled switch still
+   waits, and `health_check: false` is refused in YOLO.
+
+   **Turn off code snippet tools.** The extra switch "Turn off code snippet
+   tools" (`snippet_tools_off`) refuses all five snippet tools in every mode
+   (they are hidden from tool search and reported by `wp_list_disabled_tools`)
+   and never touches the Code Snippets plugin or snippets already running:
+   existing snippets keep working. The settings screen and the YOLO confirm
+   show this warning next to the snippet switch: "For better security, turn
+   off snippet tools unless you are actively building something that needs
+   them. Snippets you are already running will keep working."
+
+   **Approval card.** A waiting snippet activation or save shows the snippet's
+   code, escaped, on the approval card. For an activation the card reads the
+   snippet's current code, so code edited while waiting shows the current code
+   the owner is approving.
 
 5. **Admin accounts and money always wait, in every mode. No self-approval.**
    The new `run_php_js` switch does not change admin accounts, money, email, or
@@ -138,10 +152,15 @@ plugins and permanent deletes while an ordinary content edit reports run; and
 the new switch defaulting off.
 
 `test_code_rules_and_switch` in `phpwasm/snippets-tests.php` covers CSS and
-clean plain HTML running in Smart, no-whitespace and JSON-style HTML handlers
-and other HTML script paths parking, clean JavaScript waiting and running on
-an owner token, the switch letting clean PHP and JavaScript run, and the
-switch failing after outside content.
+clean HTML that `wp_kses_post` leaves unchanged running in Smart, HTML that
+the filter would rewrite or a PHP open tag parking even though the scanner is
+clean, no-whitespace HTML handlers parking, clean JavaScript waiting and
+running on an owner token, the switch letting clean PHP and JavaScript run,
+the switch never opening unsafe HTML, and the switch failing after outside
+content. `test_snippet_tools_off` covers the snippet-tools-off switch refusing
+all five tools in every mode, hiding them from tool search, and leaving active
+snippets working. `test_approval_snippet_card` covers the approval card's
+escaped snippet code and the current code after an edit while waiting.
 
 `test_sentinel_snippet_lock` covers the snippet envelope, the code-hash
 activation lock and the Smart approval binding. `test_lookups_not_writes` in

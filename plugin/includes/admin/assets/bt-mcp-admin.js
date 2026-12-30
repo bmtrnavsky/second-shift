@@ -36,9 +36,10 @@
       showBar(form);
       var sw = e.target && e.target.classList && e.target.classList.contains('ss-sw') ? e.target : form.querySelector('.ss-sw:focus');
       if (sw && sw.closest('.ss-switch-row')) {
-        var state = sw.closest('.ss-switch-row').querySelector('.ss-switch-state');
+        var row = sw.closest('.ss-switch-row');
+        var state = row.querySelector('.ss-switch-state');
         if (state) {
-          state.textContent = sw.checked ? 'On' : 'Asks';
+          state.textContent = sw.checked ? 'On' : (row.dataset.offState || 'Asks');
           state.classList.toggle('is-on', sw.checked);
         }
       }

@@ -881,7 +881,41 @@ function wp_check_invalid_utf8( $text ) {
 }
 
 function wp_kses_post( $html ) {
-	return wp_strip_all_tags( (string) $html );
+	$html = (string) $html;
+	$html = preg_replace( '#<\?php.*?\?>#is', '', $html );
+	$html = preg_replace( '#<script\b[^>]*>.*?</script\s*>#is', '', $html );
+	$html = preg_replace( '#<style\b[^>]*>.*?</style\s*>#is', '', $html );
+	$allowed_tags  = array( 'a','abbr','address','article','aside','audio','b','bdo','big','blockquote','br','button','caption','cite','code','col','colgroup','data','dd','del','details','dfn','div','dl','dt','em','fieldset','figcaption','figure','font','footer','h1','h2','h3','h4','h5','h6','header','hgroup','hr','i','img','ins','kbd','label','legend','li','main','map','mark','menu','meter','nav','ol','p','pre','progress','q','rp','rt','ruby','s','samp','section','small','span','strike','strong','sub','summary','sup','table','tbody','td','textarea','tfoot','th','thead','time','title','tr','track','tt','u','ul','var','video','wbr' );
+	$allowed_attrs = array( 'alt','align','border','cite','class','datetime','dir','download','for','height','hidden','href','hreflang','id','label','lang','loading','longdesc','name','placeholder','rel','rev','role','rows','rowspan','selected','span','src','start','style','tabindex','target','title','type','value','width' );
+	$out = preg_replace_callback(
+		'#<(/)?([a-zA-Z][a-zA-Z0-9:-]*)([^>]*)>#s',
+		function ( $m ) use ( $allowed_tags, $allowed_attrs ) {
+			$tag = strtolower( $m[2] );
+			if ( ! in_array( $tag, $allowed_tags, true ) ) {
+				return '';
+			}
+			if ( '/' === $m[1] ) {
+				return '</' . $tag . '>';
+			}
+			preg_match_all( '#([a-zA-Z_:][a-zA-Z0-9_.:-]*)\s*=\s*("[^"]*"|\'[^\']*\'|[^\s"\'<>]+)#', $m[3], $pairs, PREG_SET_ORDER );
+			$attrs = array();
+			foreach ( $pairs as $p ) {
+				$name = strtolower( $p[1] );
+				$bare = trim( $p[2], "\"'" );
+				if ( ! in_array( $name, $allowed_attrs, true ) && 0 !== strpos( $name, 'data-' ) && 0 !== strpos( $name, 'aria-' ) ) {
+					continue;
+				}
+				if ( preg_match( '#^\s*(?:javascript|vbscript)\s*:#i', $bare ) || preg_match( '#^\s*data\s*:\s*text/html#i', $bare ) ) {
+					continue;
+				}
+				$attrs[ $name ] = $name . '="' . $bare . '"';
+			}
+			ksort( $attrs );
+			return '<' . $tag . ( $attrs ? ' ' . implode( ' ', $attrs ) : '' ) . '>';
+		},
+		$html
+	);
+	return null === $out ? $html : $out;
 }
 
 function wp_json_encode( $value ) {

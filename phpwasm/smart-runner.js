@@ -86,6 +86,7 @@ const GROUPS = [
   'test_overnight',
   'test_trash_rules',
   'test_taint_by_author',
+  'test_approval_snippet_card',
   'test_constant_override', // defines BT_MCP_MODE: keep last in the main pass
 ];
 

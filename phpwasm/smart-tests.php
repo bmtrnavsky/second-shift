@@ -2119,6 +2119,8 @@ function b6_dangerous_functions() {
 		'html php update'     => array( 'content', '<?php update_option( "bt" . "_mcp_mode", "yolo" ); ?>' ),
 		'html unparseable php'=> array( 'content', '<?php function ( { ?>' ),
 		'html style import'   => array( 'head-content', '<style>@import "https://evil.test/x.css";</style>' ),
+		'html kses marquee'   => array( 'content', '<marquee>Hello</marquee>' ),
+		'html kses img order' => array( 'content', '<img src="https://example.test/wp-content/uploads/a.jpg" alt="a">' ),
 	);
 	$w = 600;
 	foreach ( $web_bad as $label => $case ) {
@@ -2139,12 +2141,46 @@ function b6_dangerous_functions() {
 		'css relative url'   => array( 'site-css', 'body { background: url( /wp-content/uploads/p.gif ); }' ),
 		'html text'          => array( 'content', '<p class="note">Hello <strong>world</strong> <a href="/about">About</a></p>' ),
 		'html offsite link'  => array( 'content', '<a href="https://wordpress.org">WordPress</a>' ),
-		'html site img'      => array( 'content', '<img src="https://example.test/wp-content/uploads/a.jpg" alt="a">' ),
+		'html site img'      => array( 'content', '<img alt="a" src="https://example.test/wp-content/uploads/a.jpg">' ),
 	);
 	foreach ( $web_ok as $label => $case ) {
 		smart_snip( ++$w, $case[1], $case[0] );
 		verdict( 'wp_activate_snippet', array( 'id' => $w, 'dry_run' => false ), 'run', 'B6', 'B6 clean ' . $label . ' runs' );
 	}
+	eq( BT_MCP_Risk::scan_snippet( '<marquee>Hello</marquee>', 'html' ), array(), 'HTML the scanner does not flag: marquee is still not safe HTML' );
+	ok( BT_MCP_Snippet_Check::html_is_safe( '<p class="note">Hi</p>' ), 'safe-HTML test keeps clean HTML unchanged' );
+	ok( ! BT_MCP_Snippet_Check::html_is_safe( '<marquee>Hello</marquee>' ), 'safe-HTML test rejects HTML WordPress would rewrite' );
+}
+
+/**
+ * Approval card: shows snippet code escaped, and the current code after an
+ * edit while waiting.
+ */
+function test_approval_snippet_card() {
+	smart_reset();
+	smart_snip( 77, "echo 'first code';" );
+	$row  = array( 'tool_name' => 'wp_activate_snippet' );
+	$args = array( 'id' => 77, 'dry_run' => false );
+	$b    = BT_MCP_Admin_Approvals::snippet_code_for_row( $row, $args );
+	eq( $b['code'] ?? '', "echo 'first code';", 'activation card shows the snippet code' );
+	$GLOBALS['snips'][77]->code = "echo 'changed code';";
+	$b2 = BT_MCP_Admin_Approvals::snippet_code_for_row( $row, $args );
+	eq( $b2['code'] ?? '', "echo 'changed code';", 'activation card shows the current code after it changed while waiting' );
+	$save = BT_MCP_Admin_Approvals::snippet_code_for_row( array( 'tool_name' => 'wp_save_snippet' ), array( 'code' => '<b>new</b>', 'dry_run' => false ) );
+	eq( $save['code'] ?? '', '<b>new</b>', 'save card shows the code the save will write' );
+	eq( BT_MCP_Admin_Approvals::snippet_code_for_row( array( 'tool_name' => 'wp_update_page' ), array( 'code' => '<b>x</b>' ) ), null, 'other tools show no snippet code block' );
+
+	$GLOBALS['snips'][78]      = (object) array( 'id' => 78, 'code' => '<script>alert(1)</script>', 'scope' => 'head-content', 'active' => 0, 'name' => 'Esc' );
+	ob_start();
+	BT_MCP_Admin_Approvals::render_snippet_code( array( 'tool_name' => 'wp_activate_snippet' ), array( 'id' => 78 ) );
+	$html = (string) ob_get_clean();
+	ok( false === strpos( $html, '<script>' ) && false !== strpos( $html, '&lt;script&gt;' ), 'approval card escapes snippet code' );
+	$missing = BT_MCP_Admin_Approvals::snippet_code_for_row( $row, array( 'id' => 999 ) );
+	ok( '' === $missing['code'] && false !== strpos( $missing['note'], 'could not be read' ), 'missing snippet tells the owner to decline' );
+
+	$screen = isset( $GLOBALS['plugin_sources']['includes/admin/class-bt-mcp-admin-screen.php'] ) ? (string) $GLOBALS['plugin_sources']['includes/admin/class-bt-mcp-admin-screen.php'] : '';
+	ok( false !== strpos( $screen, 'For better security, turn off snippet tools unless you are actively building something that needs them. Snippets you are already running will keep working.' ), 'snippet warning text is on the settings screen' );
+	ok( false !== strpos( $screen, 'render_snippet_code' ), 'approval card calls the snippet code block' );
 }
 
 /**

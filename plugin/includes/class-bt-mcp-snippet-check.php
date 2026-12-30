@@ -414,6 +414,17 @@ class BT_MCP_Snippet_Check {
 	}
 
 	/**
+	 * Whether WordPress's safe-HTML filter leaves an HTML snippet unchanged.
+	 * Anything it rewrites or removes waits for the owner in Smart.
+	 *
+	 * @param string $code HTML code.
+	 * @return bool
+	 */
+	public static function html_is_safe( $code ) {
+		return function_exists( 'wp_kses_post' ) && wp_kses_post( (string) $code ) === (string) $code;
+	}
+
+	/**
 	 * @param string $reason Reason.
 	 * @return array{allowed:bool,reason:string}
 	 */

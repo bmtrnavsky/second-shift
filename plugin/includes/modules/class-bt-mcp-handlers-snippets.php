@@ -355,6 +355,9 @@ function bt_mcp_snippets_gate( $tool, $write ) {
 			return new WP_Error( 'bt_mcp_forbidden', 'Changing snippets needs the unfiltered_html capability, because snippets put raw code on the site.', array( 'status' => 403 ) );
 		}
 	}
+	if ( class_exists( 'BT_MCP_Mail_File_Switches' ) && BT_MCP_Mail_File_Switches::is_on( 'snippet_tools_off' ) ) {
+		return new WP_Error( 'bt_mcp_snippet_tools_off', 'Code snippet tools are turned off in Second Shift settings. Snippets already running keep working. Nothing was changed.', array( 'status' => 409 ) );
+	}
 	$reason = BT_MCP_Snippets_Adapter::unavailable_reason();
 	if ( '' !== $reason ) {
 		return new WP_Error(

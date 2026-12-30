@@ -273,6 +273,60 @@ class BT_MCP_Admin_Approvals {
 	}
 
 	/**
+	 * Snippet code for an approval card: for switching a snippet on, the
+	 * snippet's current code (so code edited while waiting shows what will
+	 * actually run); for saving, the code the call will write.
+	 *
+	 * @param array      $row  Queue row.
+	 * @param array|null $args Decrypted args.
+	 * @return array{note:string,code:string}|null
+	 */
+	public static function snippet_code_for_row( $row, $args ) {
+		if ( ! is_array( $args ) ) {
+			return null;
+		}
+		$tool = isset( $row['tool_name'] ) ? (string) $row['tool_name'] : '';
+		if ( 'wp_save_snippet' === $tool ) {
+			if ( ! isset( $args['code'] ) || ! is_string( $args['code'] ) ) {
+				return null;
+			}
+			return array( 'note' => __( 'Snippet code this save will write:', 'bt-mcp' ), 'code' => $args['code'] );
+		}
+		if ( 'wp_activate_snippet' !== $tool ) {
+			return null;
+		}
+		$raw = isset( $args['id'] ) ? $args['id'] : null;
+		$id  = is_int( $raw ) ? $raw : ( is_string( $raw ) && ctype_digit( trim( $raw ) ) ? (int) trim( $raw ) : 0 );
+		if ( $id <= 0 ) {
+			return null;
+		}
+		if ( ! class_exists( 'BT_MCP_Snippets_Adapter' ) && defined( 'BT_MCP_DIR' ) && file_exists( BT_MCP_DIR . 'includes/modules/class-bt-mcp-handlers-snippets.php' ) ) {
+			require_once BT_MCP_DIR . 'includes/modules/class-bt-mcp-handlers-snippets.php';
+		}
+		$snippet = class_exists( 'BT_MCP_Snippets_Adapter' ) ? BT_MCP_Snippets_Adapter::find( $id ) : null;
+		if ( ! $snippet || ! isset( $snippet->code ) ) {
+			return array( 'note' => __( 'The snippet could not be read now. Decline this one.', 'bt-mcp' ), 'code' => '' );
+		}
+		return array( 'note' => __( 'Snippet code now, the code this activation switches on:', 'bt-mcp' ), 'code' => (string) $snippet->code );
+	}
+
+	/**
+	 * Print a waiting row's snippet code, escaped, for the owner to read
+	 * before approving. Other tools print nothing.
+	 *
+	 * @param array      $row  Queue row.
+	 * @param array|null $args Decrypted args.
+	 */
+	public static function render_snippet_code( $row, $args ) {
+		$block = self::snippet_code_for_row( $row, $args );
+		if ( null === $block ) {
+			return;
+		}
+		echo '<p style="margin:12px 0 4px"><strong>' . esc_html( $block['note'] ) . '</strong></p>';
+		echo '<pre class="ss-detail-box" style="white-space:pre-wrap">' . esc_html( $block['code'] ) . '</pre>';
+	}
+
+	/**
 	 * One held email card: recipient, subject and body as plain text, with
 	 * Send email and Decline.
 	 *

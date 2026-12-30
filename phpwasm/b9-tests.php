@@ -202,7 +202,7 @@ function test_user_create() {
 	eq( $out['roles'], array( 'author' ), 'role assigned' );
 	ok( $out['verified'], 'create is read back and verified' );
 	eq( get_userdata( $out['id'] )->display_name, 'A Writer', 'display name stored' );
-	ok( false === strpos( get_userdata( $out['id'] )->description, '<' ), 'description is stripped of markup before the write' );
+	eq( get_userdata( $out['id'] )->description, '<b>hi</b>', 'description keeps safe markup and drops the script tag before the write' );
 
 	code( bt_mcp_handle_wp_create_user( array( 'username' => 'brad', 'email' => 'x@example.test', 'password' => 'p' ) ), 'bt_mcp_user_exists', 'duplicate login' );
 	code( bt_mcp_handle_wp_create_user( array( 'username' => 'other', 'email' => 'brad@example.test', 'password' => 'p' ) ), 'bt_mcp_user_exists', 'duplicate email' );
