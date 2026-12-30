@@ -310,7 +310,7 @@ function test_yolo_snippets() {
 	// Malformed switch option reads as all off.
 	update_option( 'bt_mcp_extra_switches', 'garbage' );
 	set_mode( 'yolo' );
-	eq( BT_MCP_Mail_File_Switches::all(), array( 'customer_email' => false, 'snippet_email' => false, 'snippet_files' => false ), 'malformed switch option means all off' );
+	eq( BT_MCP_Mail_File_Switches::all(), array( 'customer_email' => false, 'snippet_email' => false, 'snippet_files' => false, 'run_php_js' => false ), 'malformed switch option means all off' );
 	eq( c2_verdict( $f )['verdict'], 'park', 'malformed option: file write waits again' );
 }
 
@@ -709,7 +709,7 @@ function test_wpcode_snippet_check() {
 function test_switches_settings() {
 	c2_reset( 'smart' );
 	delete_option( 'bt_mcp_extra_switches' );
-	eq( BT_MCP_Mail_File_Switches::all(), array( 'customer_email' => false, 'snippet_email' => false, 'snippet_files' => false ), 'all three switches default off' );
+	eq( BT_MCP_Mail_File_Switches::all(), array( 'customer_email' => false, 'snippet_email' => false, 'snippet_files' => false, 'run_php_js' => false ), 'all four switches default off' );
 	ok( ! BT_MCP_Mail_File_Switches::is_on( 'customer_email' ), 'customer email off by default' );
 
 	// A user without manage_options cannot change switches.
@@ -719,15 +719,15 @@ function test_switches_settings() {
 	eq( BT_MCP_Mail_File_Switches::all()['customer_email'], false, 'denied change did not stick' );
 	$GLOBALS['caps']['manage_options'] = true;
 
-	$r = BT_MCP_Admin::apply_extra_switches( array( 'customer_email' => '1', 'snippet_files' => '1', 'unknown' => '1' ) );
+	$r = BT_MCP_Admin::apply_extra_switches( array( 'customer_email' => '1', 'snippet_files' => '1', 'run_php_js' => '1', 'unknown' => '1' ) );
 	noerr( $r, 'admin saves switches' );
-	eq( BT_MCP_Mail_File_Switches::all(), array( 'customer_email' => true, 'snippet_email' => false, 'snippet_files' => true ), 'switches saved with unknown ignored' );
+	eq( BT_MCP_Mail_File_Switches::all(), array( 'customer_email' => true, 'snippet_email' => false, 'snippet_files' => true, 'run_php_js' => true ), 'switches saved with unknown ignored' );
 	$audit = c2_audit_last();
 	eq( $audit['result'], 'ok', 'switch save audited ok' );
 	ok( false !== strpos( $audit['detail'], 'customer_email' ), 'audit detail names enabled switch' );
 	// Saving with nothing checked turns them off.
 	noerr( BT_MCP_Admin::apply_extra_switches( array() ), 'admin clears switches' );
-	eq( BT_MCP_Mail_File_Switches::all(), array( 'customer_email' => false, 'snippet_email' => false, 'snippet_files' => false ), 'cleared switches all off' );
+	eq( BT_MCP_Mail_File_Switches::all(), array( 'customer_email' => false, 'snippet_email' => false, 'snippet_files' => false, 'run_php_js' => false ), 'cleared switches all off' );
 
 	// Lifecycle option list and snapshot kept list include the option.
 	ok( in_array( 'bt_mcp_extra_switches', BT_MCP_Lifecycle::OPTIONS, true ), 'lifecycle OPTIONS includes extra switches' );

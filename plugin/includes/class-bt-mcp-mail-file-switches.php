@@ -1,8 +1,9 @@
 <?php
 /**
  * Extra owner switches that skip one extra check: customer email,
- * snippet email and snippet file writes. Every switch starts off and a
- * missing or unreadable stored value counts as off.
+ * snippet email, snippet file writes and running clean PHP/JS snippets
+ * without asking in Smart. Every switch starts off and a missing or
+ * unreadable stored value counts as off.
  *
  * @package BT_MCP
  * @license GPL-2.0-or-later
@@ -17,12 +18,14 @@ class BT_MCP_Mail_File_Switches {
 	const OPTION = 'bt_mcp_extra_switches';
 
 	/**
-	 * Every switch key.
+	 * Every switch key. run_php_js ("Run PHP and JavaScript without asking")
+	 * skips only the Smart wait for clean PHP/JS snippets; it never applies
+	 * after outside content.
 	 *
 	 * @return string[]
 	 */
 	public static function keys() {
-		return array( 'customer_email', 'snippet_email', 'snippet_files' );
+		return array( 'customer_email', 'snippet_email', 'snippet_files', 'run_php_js' );
 	}
 
 	/**

@@ -35,94 +35,342 @@ class BT_MCP_Registry {
 	const TAINT_META = '_bt_mcp_untrusted_taint';
 
 	/**
-	 * Tools whose return value carries text somebody other than the caller
-	 * wrote, mapped to the source tags reported with the payload.
+	 * Source tags for a read only when the content it returned was written by
+	 * someone outside the site team (or the author cannot be determined).
 	 *
-	 * This is a whitelist on purpose: a new handler that returns user text is
-	 * untrusted until it is added here, and test_prompt_injection asserts every
-	 * key is a real catalog tool.
+	 * Authorship decides, not the tool: posts, pages and media follow their
+	 * author and last editor (`_edit_last`); users follow their role; comments,
+	 * settings, snippets, logs, off-site reads and bridged ability reads are
+	 * outside. Menus, terms, widgets and templates are site-team content
+	 * because only Editors and Admins can write them. Anything else a reader
+	 * returns is outside by default.
 	 *
-	 * @return array<string,array<int,string>>
+	 * @param string $name   Tool name.
+	 * @param array  $args   Call arguments.
+	 * @param array  $result Handler result.
+	 * @return array<int,string> Empty when trusted.
 	 */
-	public static function untrusted_map() {
-		$post    = array( 'post_content' );
-		$comment = array( 'comment_content' );
-		$media   = array( 'media_caption' );
-		$bio     = array( 'user_bio' );
-		$term    = array( 'term_text' );
-		$menu    = array( 'menu_text' );
-		$widget  = array( 'widget_text' );
-		$snippet = array( 'snippet_text' );
-		$template = array( 'template_text' );
-		$map     = array(
-			// Post, page, block and revision bodies: author-supplied HTML.
-			'wp_get_post'         => $post,
-			'wp_get_post_full'    => $post,
-			'wp_list_posts'       => $post,
-			'wp_search_posts'     => $post,
-			'wp_search'           => $post,
-			'wp_get_post_blocks'  => $post,
-			'wp_list_revisions'   => $post,
-			'wp_get_revision'     => $post,
-			'wp_history_get'      => $post,
-			'wp_history_diff'     => $post,
-			'wp_history_list'     => $post,
-			'wp_get_page'         => $post,
-			'wp_list_pages'       => $post,
-			'wp_get_cpt_item'     => $post,
-			'wp_list_cpt_items'   => $post,
-			'wp_get_block'        => $post,
-			'wp_list_blocks'      => $post,
-			'wp_list_patterns'    => $post,
-			// Comments: the classic injection carrier.
-			'wp_get_comment'      => $comment,
-			'wp_list_comments'    => $comment,
-			// Captions, alt text and descriptions.
-			'wp_get_media'        => $media,
-			'wp_list_media'       => $media,
-			// Profile descriptions.
-			'wp_get_user'         => $bio,
-			'wp_list_users'       => $bio,
-			// Taxonomy names, slugs and descriptions (tags, categories, terms).
-			'wp_list_tags'        => $term,
-			'wp_get_tag'          => $term,
-			'wp_list_categories'  => $term,
-			'wp_get_category'     => $term,
-			'wp_list_terms'       => $term,
-			'wp_get_term'         => $term,
-			// Menus, menu items and widgets: authored in the admin screen.
-			'wp_list_menus'       => $menu,
-			'wp_get_menu'         => $menu,
-			'wp_list_menu_items'  => $menu,
-			'wp_list_widgets'     => $widget,
-			'wp_get_widget'       => $widget,
-			// Code Snippets names, descriptions and code.
-			'wp_list_snippets'    => $snippet,
-			'wp_get_snippet'      => $snippet,
-			// Block templates and template parts.
-			'wp_list_templates'   => $template,
-			'wp_get_template'     => $template,
-			// Stored global styles, plugin settings and Additional CSS.
-			'wp_get_global_styles'  => array( 'global_styles' ),
-			'wp_get_plugin_settings' => array( 'plugin_settings' ),
-			'wp_get_custom_css'     => array( 'custom_css' ),
-			// Arbitrary route payloads (content fetched from elsewhere).
-			'wp_rest_read'        => array( 'remote_response' ),
-			// Served code and log lines.
-			'wp_get_error_log'    => array( 'log_content' ),
+	public static function untrusted_sources_for( $name, $args = array(), $result = array() ) {
+		$name   = (string) $name;
+		$args   = is_array( $args ) ? $args : array();
+		$result = is_array( $result ) ? $result : array();
+		if ( empty( $result ) ) {
+			return array();
+		}
+		if ( 'wp_run_ability' === $name ) {
+			$risk = function_exists( 'bt_mcp_abilities_call_risk' ) ? bt_mcp_abilities_call_risk( $args ) : 'unknown';
+			return ( 'read' === $risk && ! empty( $result['executed'] ) ) ? array( 'ability_content' ) : array();
+		}
+		if ( in_array( $name, array( 'wp_get_comment', 'wp_list_comments' ), true ) ) {
+			return self::comments_present( $result ) ? array( 'comment_content' ) : array();
+		}
+		if ( in_array( $name, array( 'wp_get_media', 'wp_list_media' ), true ) ) {
+			return self::post_family_outside( $args, $result ) ? array( 'media_caption' ) : array();
+		}
+		if ( in_array( $name, array( 'wp_get_user', 'wp_list_users' ), true ) ) {
+			return self::users_outside( $result ) ? array( 'user_bio' ) : array();
+		}
+		if ( 'wp_get_user_meta' === $name ) {
+			return self::user_tool_outside( $args, $result ) ? array( 'user_meta' ) : array();
+		}
+		if ( 'wp_get_author_social' === $name ) {
+			return self::user_tool_outside( $args, $result ) ? array( 'author_social' ) : array();
+		}
+		if ( 'wp_search' === $name && 'post' !== ( isset( $args['type'] ) ? (string) $args['type'] : 'post' ) ) {
+			// Term and post-format searches return site-team taxonomy text.
+			return array();
+		}
+		if ( in_array( $name, self::post_content_tools(), true ) ) {
+			return self::post_family_outside( $args, $result ) ? array( 'post_content' ) : array();
+		}
+		if ( 'wp_get_term_meta' === $name ) {
+			return array( 'term_meta' );
+		}
+		$outside = array(
+			'wp_list_snippets'          => 'snippet_text',
+			'wp_get_snippet'            => 'snippet_text',
+			'wp_get_site_settings'      => 'site_settings',
+			'wp_get_permalink_structure' => 'site_settings',
+			'wp_get_theme_mods'         => 'theme_mods',
+			'wp_get_global_styles'      => 'global_styles',
+			'wp_get_custom_css'         => 'custom_css',
+			'wp_get_plugin_settings'    => 'plugin_settings',
+			'wp_get_rankmath_globals'   => 'seo_settings',
+			'wp_get_litespeed_config'   => 'cache_settings',
+			'wp_list_plugins'           => 'plugin_metadata',
+			'wp_list_plugin_updates'    => 'plugin_metadata',
+			'wp_list_themes'            => 'theme_metadata',
+			'wp_get_active_theme'       => 'theme_metadata',
+			'wp_get_error_log'          => 'log_content',
+			'wp_rest_read'              => 'remote_response',
+			'wp_get_undo'               => 'undo_content',
+			'wp_list_cron_events'       => 'cron_text',
 		);
-		return $map;
+		if ( isset( $outside[ $name ] ) ) {
+			return array( $outside[ $name ] );
+		}
+		if ( in_array( $name, self::trusted_content_tools(), true ) ) {
+			return array();
+		}
+		if ( in_array( $name, self::trusted_metadata_tools(), true ) ) {
+			return array();
+		}
+		// Default-deny: any other read whose author cannot be determined is outside.
+		$catalog = bt_mcp_get_tool_catalog();
+		if ( isset( $catalog[ $name ] ) && empty( $catalog[ $name ]['writes'] ) ) {
+			return array( 'tool_content' );
+		}
+		return array();
 	}
 
 	/**
-	 * Source tags for one tool (empty when its return is trusted).
+	 * Post-backed readers whose text follows the post author and last editor.
 	 *
-	 * @param string $name Tool name.
-	 * @return array<int,string>
+	 * @return string[]
 	 */
-	public static function untrusted_sources( $name ) {
-		$map = self::untrusted_map();
-		return isset( $map[ $name ] ) ? (array) $map[ $name ] : array();
+	private static function post_content_tools() {
+		return array(
+			'wp_get_post', 'wp_get_post_full', 'wp_list_posts', 'wp_search_posts', 'wp_search',
+			'wp_get_post_blocks', 'wp_list_revisions', 'wp_get_revision', 'wp_history_get',
+			'wp_history_diff', 'wp_history_list', 'wp_get_page', 'wp_list_pages',
+			'wp_get_cpt_item', 'wp_list_cpt_items', 'wp_get_block', 'wp_list_blocks',
+			'wp_get_post_meta', 'wp_get_seo_meta',
+		);
+	}
+
+	/**
+	 * Site-team content: menus, taxonomy terms, widgets and templates. Only
+	 * Editor/Admin capabilities write these, so their author is site team.
+	 *
+	 * @return string[]
+	 */
+	private static function trusted_content_tools() {
+		return array(
+			'wp_list_tags', 'wp_get_tag', 'wp_list_categories', 'wp_get_category',
+			'wp_list_terms', 'wp_get_term', 'wp_list_menus', 'wp_get_menu',
+			'wp_list_menu_items', 'wp_list_widgets', 'wp_get_widget',
+			'wp_list_templates', 'wp_get_template',
+		);
+	}
+
+	/**
+	 * Catalogue/status reads with no third-party authored content.
+	 *
+	 * @return string[]
+	 */
+	private static function trusted_metadata_tools() {
+		return array(
+			'wp_get_post_types', 'wp_get_post_statuses', 'wp_get_taxonomies',
+			'wp_count_posts', 'wp_count_media', 'wp_count_terms', 'wp_list_block_types',
+			'wp_list_patterns', 'wp_get_spectra_census', 'wp_list_sidebars',
+			'wp_list_widget_types', 'wp_get_blocksy_status', 'wp_get_skill',
+			'wp_list_disabled_tools', 'wp_get_easy_mcp_diagnostics', 'wp_get_site_health',
+			'wp_list_abilities', 'wp_get_ability', 'wp_rest_routes', 'wp_list_snapshots',
+			'wp_get_snapshot', 'wp_audit_list', 'wp_get_approval',
+		);
+	}
+
+	/**
+	 * Whether any comment text was delivered.
+	 *
+	 * @param array $result Result.
+	 * @return bool
+	 */
+	private static function comments_present( $result ) {
+		if ( isset( $result['comments'] ) && is_array( $result['comments'] ) ) {
+			return ! empty( $result['comments'] );
+		}
+		return isset( $result['comment_id'] ) || isset( $result['content'] );
+	}
+
+	/**
+	 * Whether a post-backed result contains content from someone below
+	 * Editor or with no account. Unknown author fails closed.
+	 *
+	 * @param array $args   Arguments.
+	 * @param array $result Result.
+	 * @return bool
+	 */
+	private static function post_family_outside( $args, $result ) {
+		$ids     = array();
+		$authors = array();
+		$list    = false;
+		foreach ( array( 'posts', 'pages', 'items', 'blocks', 'revisions', 'results' ) as $key ) {
+			if ( isset( $result[ $key ] ) && is_array( $result[ $key ] ) ) {
+				$list = true;
+				foreach ( $result[ $key ] as $row ) {
+					if ( ! is_array( $row ) ) {
+						continue;
+					}
+					foreach ( array( 'id', 'post_id', 'revision_id', 'block_id' ) as $id_key ) {
+						if ( isset( $row[ $id_key ] ) && is_numeric( $row[ $id_key ] ) && (int) $row[ $id_key ] > 0 ) {
+							$ids[] = (int) $row[ $id_key ];
+						}
+					}
+					if ( isset( $row['author'] ) ) {
+						$authors[] = (int) $row['author'];
+					}
+				}
+			}
+		}
+		foreach ( array( 'id', 'post_id', 'page_id', 'block_id', 'revision_id' ) as $key ) {
+			if ( isset( $args[ $key ] ) && is_numeric( $args[ $key ] ) && (int) $args[ $key ] > 0 ) {
+				$ids[] = (int) $args[ $key ];
+			}
+			if ( isset( $result[ $key ] ) && is_numeric( $result[ $key ] ) && (int) $result[ $key ] > 0 ) {
+				$ids[] = (int) $result[ $key ];
+			}
+		}
+		if ( isset( $result['author'] ) ) {
+			$authors[] = (int) $result['author'];
+		}
+		$ids = array_values( array_unique( $ids ) );
+		if ( empty( $ids ) && ! $list ) {
+			return true;
+		}
+		foreach ( $ids as $id ) {
+			if ( self::post_is_outside( $id ) ) {
+				return true;
+			}
+		}
+		foreach ( $authors as $uid ) {
+			if ( $uid <= 0 || ! self::user_is_site_team( $uid ) ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Whether one post, page, media item or revision is outside content.
+	 *
+	 * @param int $post_id Post ID.
+	 * @return bool
+	 */
+	public static function post_is_outside( $post_id ) {
+		$post = get_post( (int) $post_id );
+		if ( ! $post ) {
+			return true;
+		}
+		$author = isset( $post->post_author ) ? (int) $post->post_author : 0;
+		if ( $author <= 0 || ! self::user_is_site_team( $author ) ) {
+			return true;
+		}
+		if ( 'revision' === (string) $post->post_type ) {
+			$parent = isset( $post->post_parent ) ? (int) $post->post_parent : 0;
+			return $parent <= 0 || self::post_is_outside( $parent );
+		}
+		$last = function_exists( 'get_post_meta' ) ? get_post_meta( (int) $post_id, '_edit_last', true ) : '';
+		if ( '' !== $last && null !== $last && false !== $last ) {
+			if ( ! is_numeric( $last ) || (int) $last <= 0 || ! self::user_is_site_team( (int) $last ) ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Whether a user is Editor or Admin (or a custom role with admin-level
+	 * capabilities). Lower roles and unknown accounts are outside.
+	 *
+	 * @param int $user_id User ID.
+	 * @return bool
+	 */
+	public static function user_is_site_team( $user_id ) {
+		$user = get_userdata( (int) $user_id );
+		if ( ! $user || empty( $user->roles ) ) {
+			return false;
+		}
+		foreach ( (array) $user->roles as $slug ) {
+			if ( self::role_is_site_team( (string) $slug ) ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Whether one role slug is at least Editor.
+	 *
+	 * @param string $slug Role slug.
+	 * @return bool
+	 */
+	private static function role_is_site_team( $slug ) {
+		$slug = strtolower( trim( (string) $slug ) );
+		if ( in_array( $slug, array( 'administrator', 'editor' ), true ) ) {
+			return true;
+		}
+		$role = function_exists( 'get_role' ) ? get_role( $slug ) : null;
+		if ( $role && ! empty( $role->capabilities ) ) {
+			foreach ( array( 'manage_options', 'edit_users', 'create_users', 'promote_users', 'activate_plugins' ) as $cap ) {
+				if ( ! empty( $role->capabilities[ $cap ] ) ) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Whether a user listing or user read contains a low-role account.
+	 *
+	 * @param array $result Result.
+	 * @return bool
+	 */
+	private static function users_outside( $result ) {
+		if ( isset( $result['users'] ) && is_array( $result['users'] ) ) {
+			if ( empty( $result['users'] ) ) {
+				return false;
+			}
+			foreach ( $result['users'] as $row ) {
+				$roles = is_array( $row ) && isset( $row['roles'] ) ? (array) $row['roles'] : array();
+				if ( ! self::roles_are_site_team( $roles ) ) {
+					return true;
+				}
+			}
+			return false;
+		}
+		$roles = isset( $result['roles'] ) ? (array) $result['roles'] : array();
+		return ! self::roles_are_site_team( $roles );
+	}
+
+	/**
+	 * Whether every role in a list is at least Editor.
+	 *
+	 * @param array $roles Role slugs.
+	 * @return bool
+	 */
+	private static function roles_are_site_team( $roles ) {
+		if ( empty( $roles ) ) {
+			return false;
+		}
+		foreach ( (array) $roles as $slug ) {
+			if ( ! self::role_is_site_team( (string) $slug ) ) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * Whether user meta or author-social text belongs to a low-role account.
+	 *
+	 * @param array $args   Arguments.
+	 * @param array $result Result.
+	 * @return bool
+	 */
+	private static function user_tool_outside( $args, $result ) {
+		$uid = 0;
+		foreach ( array( 'user_id', 'id' ) as $key ) {
+			if ( isset( $args[ $key ] ) && is_numeric( $args[ $key ] ) && (int) $args[ $key ] > 0 ) {
+				$uid = (int) $args[ $key ];
+				break;
+			}
+		}
+		if ( $uid <= 0 && isset( $result['user_id'] ) && is_numeric( $result['user_id'] ) ) {
+			$uid = (int) $result['user_id'];
+		}
+		return $uid <= 0 || ! self::user_is_site_team( $uid );
 	}
 
 	/**
@@ -1487,9 +1735,9 @@ public static function search_tools( $args ) {
 		if ( '' !== $yolo_backup && is_array( $result ) ) {
 			$result['backup'] = $yolo_backup;
 		}
-		// Untrusted-return tagging: mark the payload and the caller, so the
-		// next write has to acknowledge what it read.
-		$sources = self::untrusted_sources( $name );
+		// Untrusted-return tagging by authorship: mark the payload and the
+		// caller only when the text came from outside the site team.
+		$sources = self::untrusted_sources_for( $name, $handler_args, $result );
 		if ( $sources && is_array( $result ) ) {
 			self::note_untrusted( $name, $sources );
 			$result = self::tag_untrusted( $result, $name, $sources );

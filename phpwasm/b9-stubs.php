@@ -128,6 +128,7 @@ function bt_mcp_test_reset() {
 	$GLOBALS['transients']    = array();
 	$GLOBALS['users']         = array();
 	$GLOBALS['user_meta']     = array();
+	$GLOBALS['post_meta']     = array();
 	$GLOBALS['caps']          = array(
 		'read'              => true,
 		'edit_posts'        => true,
@@ -1600,6 +1601,17 @@ function bt_mcp_test_add_post( $id, $fields = array() ) {
 function get_post( $post = null ) {
 	$id = is_object( $post ) ? (int) $post->ID : (int) $post;
 	return isset( $GLOBALS['posts'][ $id ] ) ? $GLOBALS['posts'][ $id ] : null;
+}
+
+if ( ! function_exists( 'get_post_meta' ) ) {
+	function get_post_meta( $id, $key = '', $single = false ) {
+		$all  = isset( $GLOBALS['post_meta'][ (int) $id ] ) ? $GLOBALS['post_meta'][ (int) $id ] : array();
+		if ( '' === $key ) {
+			return $all;
+		}
+		$rows = isset( $all[ $key ] ) ? (array) $all[ $key ] : array();
+		return $single ? ( $rows ? $rows[0] : '' ) : $rows;
+	}
 }
 
 function get_posts( $args = array() ) {

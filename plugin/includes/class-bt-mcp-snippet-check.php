@@ -69,6 +69,7 @@ class BT_MCP_Snippet_Check {
 			'off-site resource'                => 'allow',
 			'script or embed tag'              => 'allow',
 			'inline event handler'             => 'allow',
+			'framework event binding'          => 'allow',
 			'script url'                       => 'allow',
 			// Depends on the finding detail.
 			'option write'                     => 'depends',

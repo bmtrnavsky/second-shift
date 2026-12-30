@@ -60,7 +60,7 @@ class BT_MCP_Risk {
 			'wp_update_site_settings' => array( array( 'B3', 'B', 'admin_email in the payload' ) ),
 			'wp_rest_write'           => array( array( 'B4', 'B', 'DELETE with force truthy' ) ),
 			'wp_run_cron_event'       => array( array( 'B5', 'B', 'hook not on the core allowlist' ) ),
-			'wp_activate_snippet'     => array( array( 'B6', 'B', 'PHP in Smart always waits for owner approval bound to the code; a scan hit or failed scan parks in every mode' ) ),
+			'wp_activate_snippet'     => array( array( 'B6', 'B', 'in Smart PHP, JavaScript and HTML with script wait for owner approval bound to the code; CSS and clean plain HTML run; a scan hit or failed scan parks in every mode' ) ),
 			'wp_update_plugin'        => array( array( 'B7', 'B', 'no covering snapshot inside the effective window (core-only site: always)' ) ),
 			'wp_update_theme'         => array( array( 'B7', 'B', 'no covering snapshot inside the effective window (core-only site: always)' ) ),
 			'wp_delete_post'          => array( array( 'U1', 'U', 'force true' ) ),
@@ -1492,8 +1492,10 @@ class BT_MCP_Risk {
 		);
 		$html = array(
 			'script or embed tag'     => '/<\s*(script|iframe|frame|frameset|object|embed|applet|base|form|meta|link|svg|math|portal)\b/i',
-			'inline event handler'    => '/<[^>]*\son[a-z]+\s*=/i',
-			'script url'              => '/(javascript|vbscript|data\s*:\s*text\/html)\s*:/i',
+			// Covers no-whitespace attributes (<img/src=x/onerror=...>) and JSON-style handler keys.
+			'inline event handler'    => '/(?:\bon[a-z]{2,}\s*=|[{\[,]\s*["\']on[a-z]{2,}["\']\s*:)/i',
+			'framework event binding' => '/<[^>]*(?:\bv-(?:on|html)\s*:?[a-z.-]*\s*=|\s@[a-z0-9.-]+\s*=|\bx-(?:html|init|bind)\b|\bng-(?:app|init|click|load|bind-html-compile)\b|\s\[[a-z-]+\]\s*=|\s\([a-z-]+\)\s*=)/i',
+			'script url'              => '/\b(?:javascript|vbscript)\s*:|data\s*:\s*(?:text\/html|image\/svg\+xml)/i',
 			'shortcode php'           => '/\[\s*code_snippet\b[^\]]*\bphp\s*=/i',
 		);
 		if ( 'js' === $type ) {
@@ -1560,11 +1562,36 @@ class BT_MCP_Risk {
 		if ( $hits ) {
 			return self::park( 'B6', $label . ' snippet uses: ' . implode( ', ', $hits ) . '.', true );
 		}
-		$has_php = 'php' === $type || ( 'html' === $type && false !== strpos( (string) $snippet->code, '<?' ) );
-		if ( 'smart' === $mode && $has_php ) {
-			return self::park( 'B6', 'PHP snippet activation waits for the owner in Smart: approval is bound to this snippet\'s code, and a changed snippet waits again.' );
+		$in_smart = 'smart' === $mode;
+		if ( $in_smart ) {
+			$is_script = in_array( $type, array( 'php', 'js' ), true )
+				|| ( 'html' === $type && self::html_has_script( (string) $snippet->code ) );
+			if ( $is_script ) {
+				$switch = class_exists( 'BT_MCP_Mail_File_Switches' ) && BT_MCP_Mail_File_Switches::is_on( 'run_php_js' );
+				if ( $switch ) {
+					return self::run( 'B6', 'The ' . $label . ' snippet is clean and "Run PHP and JavaScript without asking" is on.' );
+				}
+				return self::park( 'B6', $label . ' snippet activation waits for the owner in Smart: approval is bound to this snippet\'s code, and a changed snippet waits again.' );
+			}
 		}
 		return self::run( 'B6', 'The ' . $label . ' snippet is clean.' );
+	}
+
+	/**
+	 * Whether HTML carries executable script in any common form (raw tag,
+	 * event handler, script URL or JSON-style handler key).
+	 *
+	 * @param string $code HTML code.
+	 * @return bool
+	 */
+	private static function html_has_script( $code ) {
+		if ( false !== strpos( (string) $code, '<?' ) ) {
+			return true;
+		}
+		return (bool) preg_match(
+			'/<[^>]*(?:\bon[a-z]{2,}\s*=|[{\[,]\s*["\']on[a-z]{2,}["\']\s*:)|\b(?:javascript|vbscript)\s*:|data\s*:\s*(?:text\/html|image\/svg\+xml)|\bv-(?:on|html)\s*:?[a-z.-]*\s*=|\s@[a-z0-9.-]+\s*=|\bx-(?:html|init|bind)\b/i',
+			(string) $code
+		);
 	}
 
 	/**

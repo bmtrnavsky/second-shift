@@ -226,9 +226,10 @@ class BT_MCP_Capabilities {
 	}
 
 	/**
-	 * Whether the prompt-injection check applies to a call: a write or
-	 * dangerous call. For a bridged ability the answer comes from the
-	 * ability being run, so a read-only lookup is not treated as a write.
+	 * Whether the prompt-injection hold applies: after outside content only
+	 * risky actions wait (code, accounts, money, email, plugins and themes,
+	 * settings, permanent deletes). Ordinary undoable content edits run.
+	 * Unknown or bridged abilities that write count as risky.
 	 *
 	 * @param string $tool_name Tool name.
 	 * @param array  $args      Call arguments.
@@ -241,8 +242,75 @@ class BT_MCP_Capabilities {
 			}
 			return 'read' !== self::call_risk( $tool_name, $args );
 		}
+		return self::risky_after_outside( $tool_name, $args );
+	}
+
+	/**
+	 * Whether one native call is a risky action after outside content.
+	 *
+	 * @param string $tool Tool name.
+	 * @param array  $args Call arguments.
+	 * @return bool
+	 */
+	public static function risky_after_outside( $tool, $args ) {
+		$tool    = (string) $tool;
+		$args    = is_array( $args ) ? $args : array();
 		$catalog = bt_mcp_get_tool_catalog();
-		return ! empty( $catalog[ $tool_name ]['writes'] ) || ! empty( $catalog[ $tool_name ]['dangerous'] );
+		if ( empty( $catalog[ $tool ]['writes'] ) ) {
+			return false;
+		}
+		if ( self::permanent_delete_call( $tool, $args ) ) {
+			return true;
+		}
+		if ( in_array( $tool, array( 'wp_create_snapshot', 'wp_send_feedback' ), true ) ) {
+			return false;
+		}
+		if ( class_exists( 'BT_MCP_Yolo_Switches' ) ) {
+			$map = BT_MCP_Yolo_Switches::map();
+			if ( isset( $map[ $tool ] ) && in_array( 'content', (array) $map[ $tool ], true ) ) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * Whether a delete removes data for good (no trash, or force/trash off).
+	 *
+	 * @param string $tool Tool.
+	 * @param array  $args Call arguments.
+	 * @return bool
+	 */
+	private static function permanent_delete_call( $tool, $args ) {
+		$always = array(
+			'wp_delete_user', 'wp_delete_plugin', 'wp_delete_menu', 'wp_delete_menu_item',
+			'wp_delete_widget', 'wp_delete_category', 'wp_delete_tag', 'wp_delete_term',
+			'wp_delete_term_meta', 'wp_delete_post_meta', 'wp_delete_revision', 'wp_delete_user_meta',
+		);
+		if ( in_array( $tool, $always, true ) ) {
+			return true;
+		}
+		$force = isset( $args['force'] ) && BT_MCP_Risk::truthy( $args['force'] );
+		if ( in_array( $tool, array( 'wp_delete_post', 'wp_delete_page', 'wp_delete_cpt_item', 'wp_delete_block', 'wp_delete_comment' ), true ) ) {
+			if ( $force ) {
+				return true;
+			}
+			if ( 'wp_delete_comment' === $tool && function_exists( 'get_comment' ) ) {
+				$raw = isset( $args['id'] ) ? $args['id'] : ( isset( $args['comment_id'] ) ? $args['comment_id'] : 0 );
+				$comment = (int) $raw > 0 ? get_comment( (int) $raw ) : null;
+				if ( $comment && in_array( (string) $comment->comment_approved, array( 'trash', 'spam' ), true ) ) {
+					return true;
+				}
+			}
+			return false;
+		}
+		if ( 'wp_delete_media' === $tool ) {
+			if ( $force ) {
+				return true;
+			}
+			return ! ( defined( 'MEDIA_TRASH' ) && MEDIA_TRASH );
+		}
+		return false;
 	}
 
 	/**

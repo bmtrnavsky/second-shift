@@ -279,12 +279,13 @@ class BT_MCP_Admin {
 			$yolo_form = ! empty( $_POST['bt_mcp_extras_yolo'] );
 			// phpcs:enable WordPress.Security.NonceVerification.Missing
 			$show_snippets = $yolo_form && 'yolo' === BT_MCP_Capabilities::mode();
-			$result        = self::apply_extra_switches( $raw, ! $show_snippets );
+			$show_code     = 'smart' === BT_MCP_Capabilities::mode();
+			$result        = self::apply_extra_switches( $raw, ! $show_snippets, ! $show_code );
 			if ( is_wp_error( $result ) ) {
 				add_settings_error( 'bt_mcp', $result->get_error_code(), __( 'Switches NOT saved:', 'bt-mcp' ) . ' ' . $result->get_error_message(), 'error' );
 				return;
 			}
-			add_settings_error( 'bt_mcp', 'saved', __( 'Email and snippet switches saved.', 'bt-mcp' ), 'success' );
+			add_settings_error( 'bt_mcp', 'saved', __( 'Email, snippet and code switches saved.', 'bt-mcp' ), 'success' );
 			return;
 		}
 		if ( isset( $_POST['bt_mcp_confirm_yolo_backup'] ) && current_user_can( 'manage_options' ) ) {
@@ -551,23 +552,30 @@ class BT_MCP_Admin {
 	}
 
 	/**
-	 * Write the three extra switches (customer email, snippet email,
-	 * snippet files), with a read-back and an audit row.
+	 * Write the four extra switches (customer email, snippet email,
+	 * snippet files, run clean PHP/JS snippets), with a read-back and an
+	 * audit row.
 	 *
 	 * @param array $values        Submitted key => truthy.
 	 * @param bool  $keep_snippets Keep the stored snippet switches (they were not shown on the form).
+	 * @param bool  $keep_code     Keep the stored PHP/JS switch (not shown outside Smart).
 	 * @return true|WP_Error
 	 */
-	public static function apply_extra_switches( $values, $keep_snippets = false ) {
+	public static function apply_extra_switches( $values, $keep_snippets = false, $keep_code = false ) {
 		if ( ! current_user_can( 'manage_options' ) ) {
 			BT_MCP_Audit::log( 'bt-mcp/admin-extra-switches', array(), 'denied', 'bt_mcp_forbidden' );
 			return new WP_Error( 'bt_mcp_forbidden', 'Changing these switches needs manage_options.' );
 		}
 		$values = is_array( $values ) ? $values : array();
-		if ( $keep_snippets ) {
+		if ( $keep_snippets || $keep_code ) {
 			$old = BT_MCP_Mail_File_Switches::all();
-			foreach ( array( 'snippet_email', 'snippet_files' ) as $key ) {
-				$values[ $key ] = ! empty( $old[ $key ] ) ? '1' : '0';
+			if ( $keep_snippets ) {
+				foreach ( array( 'snippet_email', 'snippet_files' ) as $key ) {
+					$values[ $key ] = ! empty( $old[ $key ] ) ? '1' : '0';
+				}
+			}
+			if ( $keep_code ) {
+				$values['run_php_js'] = ! empty( $old['run_php_js'] ) ? '1' : '0';
 			}
 		}
 		$next = BT_MCP_Mail_File_Switches::normalize( $values );

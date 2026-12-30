@@ -55,7 +55,14 @@ function run( $name, $args = array() ) {
 }
 
 function ab( $ability, $extra = array() ) {
-	return run( 'wp_run_ability', array_merge( array( 'ability' => $ability ), $extra ) );
+	$result = run( 'wp_run_ability', array_merge( array( 'ability' => $ability ), $extra ) );
+	// A bridged read is outside content and taints the seat; most tests here
+	// check other bridge behaviour, so clear it after an executed call unless
+	// the test is about taint itself.
+	if ( is_array( $result ) && ! empty( $result['executed'] ) && empty( $GLOBALS['abilities_keep_taint'] ) && class_exists( 'BT_MCP_Registry' ) ) {
+		BT_MCP_Registry::clear_untrusted_taint();
+	}
+	return $result;
 }
 
 function set_mode( $mode ) {
@@ -1205,7 +1212,7 @@ function test_output() {
 	eq( array( $i['idempotent'], $i['retry'] ), array( true, 'idempotent: true, safe to repeat' ), 'idempotent hint' );
 	ok( is_int( $i['duration_ms'] ) && $i['duration_ms'] >= 0, 'duration_ms reported' );
 	eq( $i['mode'], 'smart', 'mode in result' );
-	eq( array_keys( $i ), array( 'ability', 'risk', 'executed', 'result', 'result_bytes', 'result_truncated', 'redacted_keys', 'idempotent', 'retry', 'duration_ms', 'mode' ), 'acted result shape' );
+	eq( array_keys( $i ), array( 'ability', 'risk', 'executed', 'result', 'result_bytes', 'result_truncated', 'redacted_keys', 'idempotent', 'retry', 'duration_ms', 'mode', 'untrusted' ), 'acted result shape' );
 	$p = ab( 'zt/additive' );
 	eq( array_keys( $p ), array( 'ability', 'risk', 'executed', 'dry_run', 'input_valid', 'permitted', 'would_need_approval', 'untrusted_ack_required', 'admin_only', 'mode', 'next' ), 'preview result shape' );
 	abilities_reset();
@@ -1232,6 +1239,7 @@ function test_audit() {
 		array( 'wp_get_ability', array( 'ability' => 'bt-mcp/echo-self' ), 'error' ),
 	);
 	foreach ( $cases as $case ) {
+		BT_MCP_Registry::clear_untrusted_taint();
 		$n0 = count( $GLOBALS['audit_rows'] );
 		run( $case[0], $case[1] );
 		$rows = array_slice( $GLOBALS['audit_rows'], $n0 );
@@ -1432,6 +1440,7 @@ function test_zero_plugin_code() {
 
 function test_lookups_not_writes() {
 	abilities_reset();
+	$GLOBALS['abilities_keep_taint'] = true;
 	set_mode( 'smart' );
 	$taint = array(
 		'generation' => 1,
@@ -1471,9 +1480,23 @@ function test_lookups_not_writes() {
 	// Only an exact owner approval runs it, and that clears the taint.
 	$tok = bt_mcp_test_owner_token( $held );
 	$r = ab( 'zt/additive', array( 'dry_run' => false, 'approval_token' => $tok ) );
-	noerr( $r, 'tainted: owner-approved acting ability runs' );
+	noerr( $r, 'tainted: owner-approved ability runs' );
 	eq( zt_calls( 'zt/additive' ), $z_before + 1, 'tainted: owner-approved ability executed' );
 	ok( empty( BT_MCP_Registry::untrusted_taint() ), 'tainted: owner approval cleared the taint' );
+
+	// A bridged read is outside content: its result carries the envelope and
+	// taints the seat, so the next bridged write is held.
+	unset( $GLOBALS['abilities_keep_taint'] );
+	abilities_reset();
+	set_mode( 'smart' );
+	$read = run( 'wp_run_ability', array( 'ability' => 'zt/idem' ) );
+	noerr( $read, 'bridged read runs' );
+	ok( isset( $read['untrusted'] ) && in_array( 'ability_content', (array) $read['untrusted']['sources'], true ), 'bridged read result carries ability_content' );
+	ok( ! empty( BT_MCP_Registry::untrusted_taint() ), 'bridged read taints the seat' );
+	$held_read = run( 'wp_run_ability', array( 'ability' => 'zt/additive', 'dry_run' => false ) );
+	code( $held_read, 'bt_mcp_approval_pending', 'bridged write after a bridged read is held' );
+	eq( edata( $held_read, 'rule' ), 'T1', 'bridged write held under T1' );
+	BT_MCP_Registry::clear_untrusted_taint();
 }
 
 function test_read_scope_abilities() {

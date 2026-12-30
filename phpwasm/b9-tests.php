@@ -904,20 +904,16 @@ function pi_call( $name, $args ) {
 function test_prompt_injection() {
 	bt_mcp_test_reset();
 
-	// 1. The map is a whitelist of real catalog tools, not a guess.
+	// 1. Authorship decides, not the tool: outside content is tagged, site-team content is trusted.
 	$catalog = bt_mcp_get_tool_catalog();
-	$orphans = array();
-	foreach ( array_keys( BT_MCP_Registry::untrusted_map() ) as $tool ) {
-		if ( ! isset( $catalog[ $tool ] ) ) {
-			$orphans[] = $tool;
-		}
-	}
-	eq( $orphans, array(), 'every tool in the untrusted map exists in the catalog' );
-	ok( ! in_array( 'wp_get_site_settings', array_keys( BT_MCP_Registry::untrusted_map() ), true ), 'a trusted read is not in the untrusted map' );
-	eq( BT_MCP_Registry::untrusted_sources( 'wp_get_comment' ), array( 'comment_content' ), 'comment bodies are tagged as untrusted' );
+	ok( isset( $catalog['wp_get_user_meta'] ), 'wp_get_user_meta exists in the catalog' );
+	eq( BT_MCP_Registry::untrusted_sources_for( 'wp_get_comment', array(), array( 'comment_id' => 1, 'content' => 'hi' ) ), array( 'comment_content' ), 'comment bodies are outside' );
+	eq( BT_MCP_Registry::untrusted_sources_for( 'wp_get_snippet', array( 'id' => 1 ), array( 'id' => 1, 'code' => 'x' ) ), array( 'snippet_text' ), 'snippet code is outside when its author is unknown' );
+	eq( BT_MCP_Registry::untrusted_sources_for( 'wp_get_site_settings', array(), array( 'settings' => array( 'blogname' => 'x' ) ) ), array( 'site_settings' ), 'site settings are outside when their author is unknown' );
+	eq( BT_MCP_Registry::untrusted_sources_for( 'wp_get_tag', array( 'id' => 1 ), array( 'id' => 1, 'name' => 'Tag' ) ), array(), 'terms (Editor/Admin capability) are trusted' );
 
-	// 2. A read of third-party text is tagged and taints the caller.
-	$read = pi_call( 'wp_get_user', array( 'id' => 2 ) );
+	// 2. A read of a low-role user's bio is tagged and taints the caller.
+	$read = pi_call( 'wp_get_user', array( 'id' => 3 ) );
 	ok( ! is_wp_error( $read ), 'the untrusted read itself runs' );
 	ok( isset( $read['untrusted'] ) && is_array( $read['untrusted'] ), 'the payload carries an untrusted envelope' );
 	eq( $read['untrusted']['sources'], array( 'user_bio' ), 'the envelope names the source' );
@@ -932,7 +928,7 @@ function test_prompt_injection() {
 	eq( (int) $taint['generation'], 1, 'taint carries the generation' );
 
 	// 3. Reading again bumps the generation instead of stacking records.
-	$again = pi_call( 'wp_get_user', array( 'id' => 2 ) );
+	$again = pi_call( 'wp_get_user', array( 'id' => 3 ) );
 	eq( $again['untrusted']['generation'], 2, 'a second read bumps the generation' );
 	eq( (int) BT_MCP_Registry::untrusted_taint( 1 )['generation'], 2, 'the stored generation follows' );
 
@@ -976,11 +972,11 @@ function test_prompt_injection() {
 	eq( BT_MCP_Registry::untrusted_taint(), array(), 'the cleared taint is empty' );
 
 	// 7. The gate is per user: one seat's read never blocks another seat.
-	$reread = pi_call( 'wp_get_user', array( 'id' => 2 ) );
+	$reread = pi_call( 'wp_get_user', array( 'id' => 3 ) );
 	eq( $reread['untrusted']['generation'], 1, 'a cleared taint restarts at generation 1' );
 	BT_MCP_Registry::clear_untrusted_taint();
 	$GLOBALS['user_id'] = 2;
-	pi_call( 'wp_get_user', array( 'id' => 2 ) );
+	pi_call( 'wp_get_user', array( 'id' => 3 ) );
 	ok( ! empty( BT_MCP_Registry::untrusted_taint( 2 ) ), 'the second seat is tainted by its own read' );
 	eq( BT_MCP_Registry::untrusted_taint( 1 ), array(), 'the second seat read did not taint the first' );
 	$GLOBALS['user_id'] = 1;
@@ -992,10 +988,10 @@ function test_prompt_injection() {
 	eq( BT_MCP_Registry::untrusted_taint( 2 ), array(), 'clearing one seat clears that seat' );
 	eq( BT_MCP_Registry::untrusted_taint( 1 ), array(), 'clearing one seat never touches another' );
 
-	// 8. A trusted read is neither tagged nor tainting.
+	// 8. Site-team reads are neither tagged nor tainting.
 	bt_mcp_test_reset();
-	$trusted = pi_call( 'wp_get_site_settings', array() );
-	ok( ! is_wp_error( $trusted ) && ! isset( $trusted['untrusted'] ), 'a trusted read carries no envelope' );
+	$trusted = pi_call( 'wp_get_user', array( 'id' => 2 ) );
+	ok( ! is_wp_error( $trusted ) && ! isset( $trusted['untrusted'] ), 'an Editor bio read carries no envelope' );
 	eq( BT_MCP_Registry::untrusted_taint(), array(), 'a trusted read does not taint' );
 
 	// 9. A failed read does not taint: only delivered third-party text counts.
@@ -1008,7 +1004,7 @@ function test_prompt_injection() {
 	//     acknowledged call actually runs.
 	bt_mcp_test_reset();
 	seed_post( array( 'post_author' => 3 ) );
-	pi_call( 'wp_get_user', array( 'id' => 2 ) );
+	pi_call( 'wp_get_user', array( 'id' => 3 ) );
 	$danger = pi_call( 'wp_delete_user', array( 'id' => 3, 'reassign' => 1, 'untrusted_ack' => true ) );
 	code( $danger, 'bt_mcp_approval_pending', 'a dangerous call after a read still parks, ack or not' );
 	ok( false !== get_userdata( 3 ), 'the parked delete changed nothing' );

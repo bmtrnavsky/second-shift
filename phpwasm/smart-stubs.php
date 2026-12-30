@@ -119,13 +119,15 @@ function get_objects_in_term( $id, $taxonomy ) {
 
 /* -------------------------------------------------------- post meta */
 
-function get_post_meta( $id, $key = '', $single = false ) {
-	$all = isset( $GLOBALS['post_meta'][ (int) $id ] ) ? $GLOBALS['post_meta'][ (int) $id ] : array();
-	if ( '' === $key ) {
-		return $all;
+if ( ! function_exists( 'get_post_meta' ) ) {
+	function get_post_meta( $id, $key = '', $single = false ) {
+		$all = isset( $GLOBALS['post_meta'][ (int) $id ] ) ? $GLOBALS['post_meta'][ (int) $id ] : array();
+		if ( '' === $key ) {
+			return $all;
+		}
+		$rows = isset( $all[ $key ] ) ? (array) $all[ $key ] : array();
+		return $single ? ( $rows ? $rows[0] : '' ) : $rows;
 	}
-	$rows = isset( $all[ $key ] ) ? (array) $all[ $key ] : array();
-	return $single ? ( $rows ? $rows[0] : '' ) : $rows;
 }
 
 /* ------------------------------------------------------------ menus */

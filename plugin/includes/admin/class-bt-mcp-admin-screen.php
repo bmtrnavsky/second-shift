@@ -527,7 +527,8 @@ class BT_MCP_Admin_Screen {
 					<li><?php esc_html_e( 'Installing or deleting a plugin, or installing a theme', 'bt-mcp' ); ?></li>
 					<li><?php esc_html_e( "Updating a plugin or theme when there's no recent backup", 'bt-mcp' ); ?></li>
 					<li><?php esc_html_e( 'Deleting content for good, skipping the trash, deleting a menu with more than 200 items, or deleting a large set of terms or meta', 'bt-mcp' ); ?></li>
-					<li><?php esc_html_e( "Code snippets that look risky or can't be read", 'bt-mcp' ); ?></li>
+					<li><?php esc_html_e( 'PHP and JavaScript snippets (unless the switch below is on), HTML that carries script, and any snippet the scan stops or cannot read', 'bt-mcp' ); ?></li>
+					<li><?php esc_html_e( 'HTML from outside the site team, such as visitor comments, low-role users or off-site pages', 'bt-mcp' ); ?></li>
 					<li><?php esc_html_e( 'Passwords, emails and role changes, admin accounts and the site admin email', 'bt-mcp' ); ?></li>
 					<li><?php esc_html_e( 'Site-wide SEO and cache settings, and an author\'s social profiles', 'bt-mcp' ); ?></li>
 					<li><?php esc_html_e( 'Restoring a backup snapshot', 'bt-mcp' ); ?></li>
@@ -558,6 +559,9 @@ class BT_MCP_Admin_Screen {
 		$rows = array(
 			'customer_email' => array( __( 'Send customer emails without asking', 'bt-mcp' ), __( 'Order updates, receipts and emails your agent writes', 'bt-mcp' ) ),
 		);
+		if ( 'smart' === $mode ) {
+			$rows['run_php_js'] = array( __( 'Run PHP and JavaScript without asking', 'bt-mcp' ), __( 'Clean PHP and JavaScript snippets still wait after outside content', 'bt-mcp' ) );
+		}
 		if ( 'yolo' === $mode ) {
 			$rows['snippet_email'] = array( __( 'Let snippets send email', 'bt-mcp' ), __( 'A snippet can keep sending for as long as it is on', 'bt-mcp' ) );
 			$rows['snippet_files'] = array( __( 'Let snippets write files', 'bt-mcp' ), __( 'A file can hold code that Second Shift never checks', 'bt-mcp' ) );
