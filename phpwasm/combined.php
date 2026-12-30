@@ -10123,7 +10123,7 @@ function bt_mcp_get_tool_catalog() {
         'wp_list_snippets' => array( 'description' => 'List Code Snippets snippets (site-wide table). Args: status (all = not trashed, active, inactive, trashed), type (php, css, js, html, cond), search (name, description, tags), tag (exact), page, per_page (1-100, default 50). Each row: id, name, type, scope, active, trashed, locked, priority, tags, modified, code_bytes, code_sha256; never code. Also recently_deactivated (newest first, max 20) and the plugin version. Needs the Code Snippets plugin; without it every snippet tool returns bt_mcp_snippets_unavailable with the reason.', 'domain' => 'snippets', 'cap' => 'manage_options', 'dangerous' => false, 'writes' => false, 'source' => 'royal' ),
         'wp_get_snippet' => array( 'description' => 'Get one Code Snippets snippet with its code. Args: id, include_code (default true). Credential-shaped string literals are masked as [REDACTED] (code_redacted true); code_sha256 is always the stored code, pass it as expected_code_sha256 when saving. PHP snippets carry static_check (parse plus the plugin Validator; the code is never run). Over 256 KB the code is withheld. Unknown id: bt_mcp_snippet_not_found.', 'domain' => 'snippets', 'cap' => 'manage_options', 'dangerous' => false, 'writes' => false, 'source' => 'royal' ),
         'wp_save_snippet' => array( 'description' => 'Create (no id) or update (id) a Code Snippets snippet. Args: id, name, description, code (max 256 KB), tags (list), scope (global, admin, front-end, single-use, content, head-content, body-content, footer-content, admin-css, site-css, site-head-js, site-footer-js), priority (0-10000), expected_code_sha256 (required with code on update), restore_backup (backup_id from an earlier save; alone), dry_run (default true, send false to act). New snippets are always saved inactive. On an active snippet code and scope cannot change (deactivate, save, activate). Locked, trashed and condition snippets are refused; PHP must parse; code still holding [REDACTED] is refused. Updates store a backup first; returns sha256, verified, backup_id. Snippet code is never run.', 'domain' => 'snippets', 'cap' => 'manage_options', 'dangerous' => false, 'writes' => true, 'capture' => 'bt_mcp_capture_snippet', 'source' => 'royal', 'dry_run_default' => true ),
-        'wp_activate_snippet' => array( 'description' => 'Switch a Code Snippets snippet on. Args: id, dry_run (default true, send false to act), health_check (default true). PHP is checked statically first (parse plus the plugin Validator; never run here). With health_check the site is fetched before (a site that already fails is refused) and after; a 5xx or critical-error page switches the snippet off again and returns bt_mcp_snippet_health_failed with rolled_back. Loopback failure reports health unknown. Locked, trashed and condition snippets are refused. Dangerous: pinned to the designated admin user; Safe mode asks for approval first. In Smart, HTML snippets run without approval only when WordPress\'s safe-HTML filter (wp_kses_post) leaves the code unchanged; any other HTML waits. PHP and JavaScript snippets wait unless the "Run PHP and JavaScript without asking" switch is on (which never applies after outside content). CSS with a clean scan runs. Any snippet the scan stops or cannot read waits in every mode; approval is bound to the snippet\'s exact code. In YOLO a snippet the scan stops (or one using a switch that is off) waits for approval. health_check false is refused in YOLO. The "Turn off code snippet tools" switch refuses all five snippet tools in every mode; snippets already running keep working.', 'domain' => 'snippets', 'cap' => 'manage_options', 'dangerous' => true, 'writes' => true, 'capture' => 'bt_mcp_capture_snippet', 'source' => 'royal', 'dry_run_default' => true ),
+        'wp_activate_snippet' => array( 'description' => 'Switch a Code Snippets snippet on. Args: id, dry_run (default true, send false to act), health_check (default true). PHP is checked statically first (parse plus the plugin Validator; never run here). With health_check the site is fetched before (a site that already fails is refused) and after; a 5xx or critical-error page switches the snippet off again and returns bt_mcp_snippet_health_failed with rolled_back. Loopback failure reports health unknown. Locked, trashed and condition snippets are refused. Dangerous: pinned to the designated admin user; Safe mode asks for approval first. In Smart, HTML snippets run without approval only when WordPress\'s safe-HTML filter (wp_kses_post) keeps the same tags, attributes and text; it sorts attributes alphabetically and drops the self-closing slash, which is fine, and any HTML it would strip or rewrite waits. PHP and JavaScript snippets wait unless the "Run PHP and JavaScript without asking" switch is on (which never applies after outside content). CSS with a clean scan runs. Any snippet the scan stops or cannot read waits in every mode; approval is bound to the snippet\'s exact code. In YOLO a snippet the scan stops (or one using a switch that is off) waits for approval. health_check false is refused in YOLO. The "Turn off code snippet tools" switch refuses all five snippet tools in every mode; snippets already running keep working.', 'domain' => 'snippets', 'cap' => 'manage_options', 'dangerous' => true, 'writes' => true, 'capture' => 'bt_mcp_capture_snippet', 'source' => 'royal', 'dry_run_default' => true ),
         'wp_deactivate_snippet' => array( 'description' => 'Switch a Code Snippets snippet off, for example one that breaks the site. Args: id, dry_run (default true, send false to act). Read back and verified. Locked and condition snippets are refused. Dangerous: pinned to the designated admin user; Safe mode asks for approval first.', 'domain' => 'snippets', 'cap' => 'manage_options', 'dangerous' => true, 'writes' => true, 'capture' => 'bt_mcp_capture_snippet', 'source' => 'royal', 'dry_run_default' => true ),
         'wp_get_approval' => array( 'description' => 'Status of one of your own parked calls. Args: approval_id (16 hex, from bt_mcp_approval_pending). Returns status (pending, stale, approved, executed, failed, rejected, expired), rule, reason, expires_at, decided_at, result summary, result_audit_id and undo_id. Read-only: it cannot approve, reject or list anyone else\'s calls.', 'domain' => 'audit', 'cap' => 'read', 'dangerous' => false, 'writes' => false, 'source' => 'bt-mcp' ),
         'wp_get_undo' => array( 'description' => 'One of your own undo ledger rows: the before-state captured right before a write ran, plus restore_hint (the gated tool and args that put it back). Args: id (the undo_id a write returned). Secrets are never stored. Read-only: replay the hint through the normal tools.', 'domain' => 'audit', 'cap' => 'read', 'dangerous' => false, 'writes' => false, 'source' => 'bt-mcp' ),
@@ -15617,7 +15617,7 @@ class BT_MCP_Risk {
 			'wp_update_site_settings' => array( array( 'B3', 'B', 'admin_email in the payload' ) ),
 			'wp_rest_write'           => array( array( 'B4', 'B', 'DELETE with force truthy' ) ),
 			'wp_run_cron_event'       => array( array( 'B5', 'B', 'hook not on the core allowlist' ) ),
-			'wp_activate_snippet'     => array( array( 'B6', 'B', 'in Smart PHP and JavaScript wait for owner approval bound to the code; HTML runs only when the WordPress safe-HTML filter (wp_kses_post) leaves it unchanged, anything else waits; CSS with a clean scan runs; a scan hit or failed scan parks in every mode' ) ),
+			'wp_activate_snippet'     => array( array( 'B6', 'B', 'in Smart PHP and JavaScript wait for owner approval bound to the code; HTML runs only when the WordPress safe-HTML filter (wp_kses_post) keeps its tags, attributes and text (attribute order and a self-closing slash do not matter), anything it strips or rewrites waits; CSS with a clean scan runs; a scan hit or failed scan parks in every mode' ) ),
 			'wp_update_plugin'        => array( array( 'B7', 'B', 'no covering snapshot inside the effective window (core-only site: always)' ) ),
 			'wp_update_theme'         => array( array( 'B7', 'B', 'no covering snapshot inside the effective window (core-only site: always)' ) ),
 			'wp_delete_post'          => array( array( 'U1', 'U', 'force true' ) ),
@@ -17121,7 +17121,7 @@ class BT_MCP_Risk {
 		}
 		if ( 'smart' === $mode ) {
 			if ( 'html' === $type && ! ( class_exists( 'BT_MCP_Snippet_Check' ) && BT_MCP_Snippet_Check::html_is_safe( (string) $snippet->code ) ) ) {
-				return self::park( 'B6', $label . ' snippet does not pass WordPress\'s safe-HTML filter unchanged, so activation waits for the owner in Smart: approval is bound to this snippet\'s code, and a changed snippet waits again.', true );
+				return self::park( 'B6', $label . ' snippet would be rewritten or stripped by WordPress\'s safe-HTML filter, so activation waits for the owner in Smart: approval is bound to this snippet\'s code, and a changed snippet waits again.', true );
 			}
 			if ( in_array( $type, array( 'php', 'js' ), true ) ) {
 				$switch = class_exists( 'BT_MCP_Mail_File_Switches' ) && BT_MCP_Mail_File_Switches::is_on( 'run_php_js' );
@@ -20537,9 +20537,10 @@ class BT_MCP_Registry {
 	 *
 	 * Authorship decides, not the tool: posts, pages and media follow their
 	 * author and last editor (`_edit_last`); users follow their role; comments,
-	 * settings, snippets, logs, off-site reads and bridged ability reads are
-	 * outside. Menus, terms, widgets and templates are site-team content
-	 * because only Editors and Admins can write them. Anything else a reader
+	 * settings, snippets, logs and off-site reads are outside. Menus, terms,
+	 * widgets and templates are site-team content because only Editors and
+	 * Admins can write them. A bridged ability read follows the authors its
+	 * result names, and an unknown author is outside. Anything else a reader
 	 * returns is outside by default.
 	 *
 	 * @param string $name   Tool name.
@@ -20555,8 +20556,23 @@ class BT_MCP_Registry {
 			return array();
 		}
 		if ( 'wp_run_ability' === $name ) {
-			$risk = function_exists( 'bt_mcp_abilities_call_risk' ) ? bt_mcp_abilities_call_risk( $args ) : 'unknown';
-			return ( 'read' === $risk && ! empty( $result['executed'] ) ) ? array( 'ability_content' ) : array();
+			if ( empty( $result['executed'] ) ) {
+				return array();
+			}
+			// A bridged read is the policy layer's read category, which covers
+			// read-only annotations and additive abilities the shipped table
+			// classifies as pure reads (Ninja Forms submissions, form lists).
+			$is_read = function_exists( 'bt_mcp_abilities_call_category' )
+				? 'read' === bt_mcp_abilities_call_category( $args )
+				: ( function_exists( 'bt_mcp_abilities_call_risk' ) && 'read' === bt_mcp_abilities_call_risk( $args ) );
+			if ( ! $is_read ) {
+				return array();
+			}
+			$payload = isset( $result['result'] ) ? $result['result'] : array();
+			if ( ! self::ability_result_has_text( $payload ) ) {
+				return array();
+			}
+			return false === self::ability_result_author( $payload ) ? array() : array( 'ability_content' );
 		}
 		if ( in_array( $name, array( 'wp_get_comment', 'wp_list_comments' ), true ) ) {
 			return self::comments_present( $result ) ? array( 'comment_content' ) : array();
@@ -20681,6 +20697,77 @@ class BT_MCP_Registry {
 	}
 
 	/**
+	 * Whether a bridged ability result carries text somebody wrote.
+	 *
+	 * @param mixed $value Result payload.
+	 * @return bool
+	 */
+	private static function ability_result_has_text( $value ) {
+		if ( is_string( $value ) ) {
+			return '' !== trim( $value );
+		}
+		if ( is_object( $value ) ) {
+			$value = get_object_vars( $value );
+		}
+		if ( is_array( $value ) ) {
+			foreach ( $value as $item ) {
+				if ( self::ability_result_has_text( $item ) ) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Author of a bridged ability result: true when outsider/unknown-account,
+	 * false when every author and role named is Editor or Admin, null when the
+	 * result names no author (the caller treats unknown as outside).
+	 *
+	 * @param mixed $value Result payload.
+	 * @return bool|null
+	 */
+	private static function ability_result_author( $value ) {
+		$state = null;
+		$scan  = static function ( $node ) use ( &$scan, &$state ) {
+			if ( is_object( $node ) ) {
+				$node = get_object_vars( $node );
+			}
+			if ( ! is_array( $node ) ) {
+				return;
+			}
+			foreach ( $node as $key => $item ) {
+				$key = (string) $key;
+				if (
+					in_array( $key, array( 'author', 'author_id', 'post_author', 'user_id', 'created_by', 'modified_by', 'last_edited_by', 'edit_last' ), true )
+					&& ( is_int( $item ) || ( is_string( $item ) && ctype_digit( trim( $item ) ) ) )
+				) {
+					$uid = (int) $item;
+					if ( $uid <= 0 || ! BT_MCP_Registry::user_is_site_team( $uid ) ) {
+						$state = true;
+						return;
+					}
+					if ( null === $state ) {
+						$state = false;
+					}
+				}
+				if ( 'roles' === $key && is_array( $item ) ) {
+					if ( ! BT_MCP_Registry::roles_are_site_team( $item ) ) {
+						$state = true;
+						return;
+					}
+					if ( null === $state ) {
+						$state = false;
+					}
+				}
+				$scan( $item );
+			}
+		};
+		$scan( $value );
+		return $state;
+	}
+
+	/**
 	 * Whether a post-backed result contains content from someone below
 	 * Editor or with no account. Unknown author fails closed.
 	 *
@@ -20692,7 +20779,7 @@ class BT_MCP_Registry {
 		$ids     = array();
 		$authors = array();
 		$list    = false;
-		foreach ( array( 'posts', 'pages', 'items', 'blocks', 'revisions', 'results' ) as $key ) {
+		foreach ( array( 'posts', 'pages', 'items', 'blocks', 'revisions', 'results', 'media' ) as $key ) {
 			if ( isset( $result[ $key ] ) && is_array( $result[ $key ] ) ) {
 				$list = true;
 				foreach ( $result[ $key ] as $row ) {

@@ -1076,6 +1076,51 @@ function test_code_rules_and_switch() {
 }
 
 /**
+ * Smart safe-HTML test ignores attribute order, quoting style and the
+ * self-closing slash (what wp_kses_post normalizes) but still waits when
+ * kses would strip or rewrite the tag, an attribute, an event handler,
+ * a script tag or PHP.
+ */
+function test_safe_html_attribute_order() {
+	bt_mcp_snip_reset();
+
+	$clean = array(
+		'img src then alt'      => '<img src="/wp-content/uploads/a.png" alt="A">',
+		'img alt then src'      => '<img alt="A" src="/wp-content/uploads/a.png">',
+		'img self-closing'      => '<img src="/wp-content/uploads/a.png" alt="A" width="20" />',
+		'link href then class'  => '<a href="/about" class="note">About</a>',
+		'link class then href'  => '<a class="note" href="/about">About</a>',
+		'img unquoted attrs'    => '<img src=/a.png alt=A>',
+	);
+	foreach ( $clean as $label => $code ) {
+		$s = run( 'wp_save_snippet', array( 'name' => 'QA order ' . $label, 'scope' => 'head-content', 'code' => $code, 'dry_run' => false ) );
+		noerr( $s, 'save clean HTML: ' . $label );
+		$a = run( 'wp_activate_snippet', array( 'id' => (int) $s['id'], 'dry_run' => false ) );
+		noerr( $a, 'Smart: clean HTML runs without approval: ' . $label );
+		eq( row( (int) $s['id'] )['active'], '1', 'clean HTML active: ' . $label );
+		ok( BT_MCP_Snippet_Check::html_is_safe( $code ), 'html_is_safe accepts ' . $label );
+	}
+
+	$waits = array(
+		'script tag'        => '<script>alert( 1 )</script>',
+		'spaced handler'    => '<img src="x" onerror="alert(1)">',
+		'slash handler'     => '<img/src="/qa-missing.png"/onerror="alert(1)">',
+		'marquee stripped'  => '<marquee>Hello</marquee>',
+		'html with php'     => '<p>Hello</p><?php echo 1; ?>',
+		'stripped attr'     => '<p id="x" foo="bar">Hello</p>',
+	);
+	foreach ( $waits as $label => $code ) {
+		$s = run( 'wp_save_snippet', array( 'name' => 'QA waits ' . $label, 'scope' => 'content', 'code' => $code, 'dry_run' => false ) );
+		noerr( $s, 'save waiting HTML: ' . $label );
+		$a = run( 'wp_activate_snippet', array( 'id' => (int) $s['id'], 'dry_run' => false ) );
+		code( $a, 'bt_mcp_approval_pending', 'Smart: unsafe HTML still waits: ' . $label );
+		eq( is_wp_error( $a ) ? $a->get_error_data()['rule'] : '', 'B6', 'parked under B6: ' . $label );
+		eq( row( (int) $s['id'] )['active'], '0', 'unsafe HTML stays inactive: ' . $label );
+		ok( ! BT_MCP_Snippet_Check::html_is_safe( $code ), 'html_is_safe rejects ' . $label );
+	}
+}
+
+/**
  * The "Turn off code snippet tools" switch refuses every snippet tool in
  * every mode, hides them from search, and leaves snippets already running
  * active.

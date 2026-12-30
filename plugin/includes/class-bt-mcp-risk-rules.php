@@ -60,7 +60,7 @@ class BT_MCP_Risk {
 			'wp_update_site_settings' => array( array( 'B3', 'B', 'admin_email in the payload' ) ),
 			'wp_rest_write'           => array( array( 'B4', 'B', 'DELETE with force truthy' ) ),
 			'wp_run_cron_event'       => array( array( 'B5', 'B', 'hook not on the core allowlist' ) ),
-			'wp_activate_snippet'     => array( array( 'B6', 'B', 'in Smart PHP and JavaScript wait for owner approval bound to the code; HTML runs only when the WordPress safe-HTML filter (wp_kses_post) leaves it unchanged, anything else waits; CSS with a clean scan runs; a scan hit or failed scan parks in every mode' ) ),
+			'wp_activate_snippet'     => array( array( 'B6', 'B', 'in Smart PHP and JavaScript wait for owner approval bound to the code; HTML runs only when the WordPress safe-HTML filter (wp_kses_post) keeps its tags, attributes and text (attribute order and a self-closing slash do not matter), anything it strips or rewrites waits; CSS with a clean scan runs; a scan hit or failed scan parks in every mode' ) ),
 			'wp_update_plugin'        => array( array( 'B7', 'B', 'no covering snapshot inside the effective window (core-only site: always)' ) ),
 			'wp_update_theme'         => array( array( 'B7', 'B', 'no covering snapshot inside the effective window (core-only site: always)' ) ),
 			'wp_delete_post'          => array( array( 'U1', 'U', 'force true' ) ),
@@ -1564,7 +1564,7 @@ class BT_MCP_Risk {
 		}
 		if ( 'smart' === $mode ) {
 			if ( 'html' === $type && ! ( class_exists( 'BT_MCP_Snippet_Check' ) && BT_MCP_Snippet_Check::html_is_safe( (string) $snippet->code ) ) ) {
-				return self::park( 'B6', $label . ' snippet does not pass WordPress\'s safe-HTML filter unchanged, so activation waits for the owner in Smart: approval is bound to this snippet\'s code, and a changed snippet waits again.', true );
+				return self::park( 'B6', $label . ' snippet would be rewritten or stripped by WordPress\'s safe-HTML filter, so activation waits for the owner in Smart: approval is bound to this snippet\'s code, and a changed snippet waits again.', true );
 			}
 			if ( in_array( $type, array( 'php', 'js' ), true ) ) {
 				$switch = class_exists( 'BT_MCP_Mail_File_Switches' ) && BT_MCP_Mail_File_Switches::is_on( 'run_php_js' );

@@ -98,12 +98,15 @@ rule error still wins: a caller learns it is not allowed before it is held.
    turned on **"Run PHP and JavaScript without asking"** (`run_php_js` in the
    extra switches, off by default and **never applying after outside content**:
    the `T1` hold still parks code). HTML snippets run without approval only
-   when the WordPress safe-HTML filter (`wp_kses_post`) leaves the code
-   unchanged; anything it rewrites or removes (scripts, event handlers, PHP
-   tags, unsupported tags or attributes, reordered attributes) waits. That is
-   a WordPress filter, not a pattern denylist. CSS and clean snippets run when
-   the scan is clean. Any edit re-parks an HTML or PHP/JS wait, and a scan hit
-   or an unreadable scan parks in every mode.
+   when the WordPress safe-HTML filter (`wp_kses_post`) keeps the code's tags,
+   attributes and text (it reorders attributes alphabetically, normalizes
+   attribute quoting and drops the self-closing slash, which does not count as
+   a change); anything it strips or rewrites (scripts, event handlers, PHP
+   tags, unsupported tags or attributes) waits. Malformed or duplicate
+   attributes also wait. That is a WordPress filter, not a pattern denylist.
+   CSS and clean snippets run when the scan is clean. Any edit re-parks an
+   HTML or PHP/JS wait, and a scan hit or an unreadable scan parks in every
+   mode.
 
    YOLO keeps its own scan policy; a scan hit or a disabled switch still
    waits, and `health_check: false` is refused in YOLO.
@@ -164,7 +167,12 @@ the filter would rewrite or a PHP open tag parking even though the scanner is
 clean, no-whitespace HTML handlers parking, clean JavaScript waiting and
 running on an owner token, the switch letting clean PHP and JavaScript run,
 the switch never opening unsafe HTML, and the switch failing after outside
-content. `test_snippet_tools_off` covers the snippet-tools-off switch refusing
+content. `test_safe_html_attribute_order` covers clean HTML whose attribute
+order, quoting or self-closing slash `wp_kses_post` normalizes running without
+approval (`<img src alt>`, `<a href class>`, unquoted attributes) while
+scripts, inline handlers (spaced and slash-separated), `<marquee>`, PHP tags
+and stripped attributes still wait. `test_snippet_tools_off` covers the
+snippet-tools-off switch refusing
 all five tools in every mode, hiding them from tool search, and leaving active
 snippets working. `test_approval_snippet_card` covers the approval card's
 escaped snippet code and the current code after an edit while waiting.

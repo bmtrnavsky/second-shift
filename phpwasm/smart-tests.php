@@ -2120,7 +2120,6 @@ function b6_dangerous_functions() {
 		'html unparseable php'=> array( 'content', '<?php function ( { ?>' ),
 		'html style import'   => array( 'head-content', '<style>@import "https://evil.test/x.css";</style>' ),
 		'html kses marquee'   => array( 'content', '<marquee>Hello</marquee>' ),
-		'html kses img order' => array( 'content', '<img src="https://example.test/wp-content/uploads/a.jpg" alt="a">' ),
 	);
 	$w = 600;
 	foreach ( $web_bad as $label => $case ) {
@@ -2142,6 +2141,9 @@ function b6_dangerous_functions() {
 		'html text'          => array( 'content', '<p class="note">Hello <strong>world</strong> <a href="/about">About</a></p>' ),
 		'html offsite link'  => array( 'content', '<a href="https://wordpress.org">WordPress</a>' ),
 		'html site img'      => array( 'content', '<img alt="a" src="https://example.test/wp-content/uploads/a.jpg">' ),
+		'html img src first' => array( 'content', '<img src="https://example.test/wp-content/uploads/a.jpg" alt="a">' ),
+		'html link href first'=> array( 'content', '<a href="/about" class="note">About</a>' ),
+		'html img self-close'=> array( 'content', '<img src="/wp-content/uploads/a.jpg" alt="a" width="20" />' ),
 	);
 	foreach ( $web_ok as $label => $case ) {
 		smart_snip( ++$w, $case[1], $case[0] );
@@ -2149,7 +2151,13 @@ function b6_dangerous_functions() {
 	}
 	eq( BT_MCP_Risk::scan_snippet( '<marquee>Hello</marquee>', 'html' ), array(), 'HTML the scanner does not flag: marquee is still not safe HTML' );
 	ok( BT_MCP_Snippet_Check::html_is_safe( '<p class="note">Hi</p>' ), 'safe-HTML test keeps clean HTML unchanged' );
+	ok( BT_MCP_Snippet_Check::html_is_safe( '<img src="/a.png" alt="A">' ), 'safe-HTML test ignores attribute order (img src alt)' );
+	ok( BT_MCP_Snippet_Check::html_is_safe( '<a href="/about" class="note">About</a>' ), 'safe-HTML test ignores attribute order (a href class)' );
+	ok( BT_MCP_Snippet_Check::html_is_safe( '<img src="/a.png" alt="A" />' ), 'safe-HTML test ignores the self-closing slash' );
 	ok( ! BT_MCP_Snippet_Check::html_is_safe( '<marquee>Hello</marquee>' ), 'safe-HTML test rejects HTML WordPress would rewrite' );
+	ok( ! BT_MCP_Snippet_Check::html_is_safe( '<img src="x" onerror="alert(1)">' ), 'safe-HTML test rejects an inline event handler' );
+	ok( ! BT_MCP_Snippet_Check::html_is_safe( '<img/src="x"/onerror="alert(1)">' ), 'safe-HTML test rejects a slash-separated event handler' );
+	ok( ! BT_MCP_Snippet_Check::html_is_safe( '<script>alert(1)</script>' ), 'safe-HTML test rejects a script tag' );
 }
 
 /**

@@ -414,14 +414,66 @@ class BT_MCP_Snippet_Check {
 	}
 
 	/**
-	 * Whether WordPress's safe-HTML filter leaves an HTML snippet unchanged.
-	 * Anything it rewrites or removes waits for the owner in Smart.
+	 * Whether WordPress's safe-HTML filter keeps an HTML snippet's meaning.
+	 * Attribute order, quoting style and a self-closing slash do not matter;
+	 * anything the filter would strip or rewrite waits for the owner in Smart.
 	 *
 	 * @param string $code HTML code.
 	 * @return bool
 	 */
 	public static function html_is_safe( $code ) {
-		return function_exists( 'wp_kses_post' ) && wp_kses_post( (string) $code ) === (string) $code;
+		if ( ! function_exists( 'wp_kses_post' ) ) {
+			return false;
+		}
+		$code = (string) $code;
+		$mine = self::html_canonical( $code );
+		return null !== $mine && $mine === self::html_canonical( (string) wp_kses_post( $code ) );
+	}
+
+	/**
+	 * Canonical HTML: text as-is, tags with their attributes sorted and quoted
+	 * the same way so attribute order and a self-closing slash compare equal.
+	 * Null when a tag's attributes are malformed or repeat a name, so a
+	 * difference WordPress's filter would make still waits.
+	 *
+	 * @param string $html HTML.
+	 * @return string|null
+	 */
+	private static function html_canonical( $html ) {
+		$bad = false;
+		// A tag stops at the first > outside quotes; attribute values that
+		// contain > stay part of the same tag.
+		$out = preg_replace_callback(
+			'#<(/?)([a-zA-Z][a-zA-Z0-9:-]*)((?:[^>"\']|"[^"]*"|\'[^\']*\')*)>#s',
+			static function ( $m ) use ( &$bad ) {
+				$name = strtolower( $m[2] );
+				if ( '/' === $m[1] ) {
+					return '</' . $name . '>';
+				}
+				$rest = preg_replace( '#\s*/\s*$#', '', $m[3] );
+				$pair = '([a-zA-Z_:][a-zA-Z0-9_.:-]*)(?:\s*=\s*("[^"]*"|\'[^\']*\'|[^\s"\'>]+))?';
+				if ( '' !== $rest && ! preg_match( '#^(?:\s*' . $pair . ')+$#', $rest ) ) {
+					$bad = true;
+					return '';
+				}
+				$attrs = array();
+				if ( '' !== $rest && preg_match_all( '#' . $pair . '#', $rest, $pairs, PREG_SET_ORDER ) ) {
+					foreach ( $pairs as $p ) {
+						$key = strtolower( $p[1] );
+						if ( isset( $attrs[ $key ] ) ) {
+							// WordPress keeps the first duplicate; treating a repeat as unsafe avoids guessing.
+							$bad = true;
+							return '';
+						}
+						$attrs[ $key ] = isset( $p[2] ) && '' !== $p[2] ? $key . '="' . trim( $p[2], "\"'" ) . '"' : $key;
+					}
+				}
+				ksort( $attrs, SORT_STRING );
+				return '<' . $name . ( $attrs ? ' ' . implode( ' ', $attrs ) : '' ) . '>';
+			},
+			$html
+		);
+		return ( $bad || null === $out ) ? null : $out;
 	}
 
 	/**
