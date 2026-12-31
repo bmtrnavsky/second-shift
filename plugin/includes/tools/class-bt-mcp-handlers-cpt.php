@@ -532,6 +532,7 @@ function bt_mcp_handle_wp_update_cpt_item( $args ) {
 	if ( ! $updated ) {
 		return new WP_Error( 'bt_mcp_update_failed', 'Item was not updated.', array( 'status' => 500 ) );
 	}
+	bt_mcp_content_note_editor( $item_id );
 
 	// featured_media and meta were validated before the write (A-4).
 	if ( isset( $args['featured_media'] ) ) {

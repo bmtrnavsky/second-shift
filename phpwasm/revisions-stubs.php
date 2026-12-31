@@ -263,6 +263,11 @@ function wp_delete_post_revision( $revision_id ) {
 	return $revision;
 }
 
+function update_post_meta( $id, $key, $value ) {
+	$GLOBALS['post_meta'][ (int) $id ][ $key ] = array( $value );
+	return true;
+}
+
 function wp_update_post( $postarr, $wp_error = false ) {
 	if ( 'error' === $GLOBALS['update_result'] ) {
 		$error = new WP_Error( 'db_update_error', 'Could not update post in the database.', array( 'status' => 500 ) );

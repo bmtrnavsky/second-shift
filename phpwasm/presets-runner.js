@@ -12,12 +12,17 @@ const { loadNodeRuntime } = require('@php-wasm/node');
 const { PHP } = require('@php-wasm/universal');
 
 const PLUGIN = (process.env.BT_MCP_PLUGIN || path.resolve(__dirname, '..', 'plugin')).replace(/\\/g, '/');
-const STUBS = path.join(__dirname, 'b9-stubs.php');
+const STUBS = [path.join(__dirname, 'b9-stubs.php'), path.join(__dirname, 'theme-stubs.php')];
 const TESTS = path.join(__dirname, 'presets-tests.php');
 
 const CORE_SOURCES = [
   path.join(PLUGIN, 'includes', 'bt-mcp-tool-catalog.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-capabilities.php'),
+  path.join(PLUGIN, 'includes', 'class-bt-mcp-yolo-switches.php'),
+  path.join(PLUGIN, 'includes', 'class-bt-mcp-change-lock.php'),
+  path.join(PLUGIN, 'includes', 'class-bt-mcp-site-check.php'),
+  path.join(PLUGIN, 'includes', 'class-bt-mcp-change-guard.php'),
+  path.join(PLUGIN, 'includes', 'class-bt-mcp-yolo-night.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-audit.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-risk-rules.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-presets.php'),
@@ -51,7 +56,9 @@ const stripOpen = (src) => src.replace(/^<\?php\s*/, '');
 // The registry's single lazy-load require: no handler sources are needed
 // on the presets paths (search works off the catalog alone).
 const stripLazyLoad = (src) =>
-  src.replace(/\t\trequire_once BT_MCP_DIR \. 'includes\/tools\/' \. \$map\[ \$name \];\n/g, "\t\t// lazy load stubbed: presets paths never execute handlers.\n");
+  src
+    .replace(/\t\trequire_once BT_MCP_DIR \. 'includes\/tools\/' \. \$map\[ \$name \];\n/g, "\t\t// lazy load stubbed: presets paths never execute handlers.\n")
+    .replace(/BT_MCP_Undo::load_tool_file\( \$name \)/g, 'true');
 
 let procId = 511;
 const makePhp = async () => {
@@ -81,7 +88,7 @@ const makePhp = async () => {
   console.log('php syntax: ' + files.length + ' files, ' + bad + ' failures');
 
   // --- 2. functional tests
-  const stubs = stripOpen(fs.readFileSync(STUBS, 'utf8'));
+  const stubs = STUBS.map((f) => stripOpen(fs.readFileSync(f, 'utf8'))).join('\n');
   const tests = stripOpen(fs.readFileSync(TESTS, 'utf8'));
   const core = CORE_SOURCES.map((f) => stripLazyLoad(stripOpen(fs.readFileSync(f, 'utf8')))).join('\n');
 

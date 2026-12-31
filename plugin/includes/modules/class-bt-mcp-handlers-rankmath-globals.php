@@ -16,8 +16,8 @@
  * - per-field type, enum, length and URL validation before the first write;
  * - dry_run by default at the catalog layer (dry_run_default), so a call
  *   without dry_run:false reports the diff and writes nothing;
- * - the update tool is flagged dangerous + requires_interaction, so an apply
- *   needs the designated admin and an owner approval in every mode;
+ * - the update tool is flagged dangerous + rule A5, so an apply needs the
+ *   designated admin and waits for the owner's approval in Safe and Smart;
  * - one update_option() for the whole batch, read back field by field; a
  *   mismatch restores the previous option and returns bt_mcp_write_mismatch;
  * - secret-shaped field names and token-shaped values are masked on read.

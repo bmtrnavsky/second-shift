@@ -379,6 +379,7 @@ function bt_mcp_handle_wp_update_block( $args ) {
 			array( 'status' => 500 )
 		);
 	}
+	bt_mcp_content_note_editor( $block_id );
 
 	$expected = array();
 	foreach ( $backup_fields as $field => $previous ) {

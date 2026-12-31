@@ -37,6 +37,9 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 class BT_MCP_Presets {
 
+	/** Replay override set by queue approval so a parked call keeps its original credential scope. */
+	private static $scope_override = null;
+
 	/**
 	 * Fixed v1 templates: each mirrors a WordPress role (D5). The preset
 	 * carries no tool list; the effective tool set is whatever the role's
@@ -50,6 +53,47 @@ class BT_MCP_Presets {
 		'author'      => 'author',
 		'contributor' => 'contributor',
 		'subscriber'  => 'subscriber',
+	);
+
+	/**
+	 * Credential scope per preset: what a credential bound to a seat may do
+	 * across the whole server, independent of the user's role.
+	 *
+	 * This is the agency half of the feature: hand a client a read-only or
+	 * content-only Application Password and a prompt-injected or buggy agent
+	 * cannot reach users, plugins, themes, settings or the site itself, even
+	 * though the WordPress user technically can. Scope never widens access —
+	 * it is applied on top of the capability gates — and an unbound
+	 * credential keeps the previous behaviour ('full').
+	 *
+	 * @var array<string,string> Preset id => scope.
+	 */
+	const SCOPE_BY_PRESET = array(
+		'admin'       => 'full',
+		'editor'      => 'content',
+		'author'      => 'content',
+		'contributor' => 'content',
+		'subscriber'  => 'read',
+	);
+
+	/**
+	 * Catalog domains a 'content' credential may touch. Everything else
+	 * (users, plugins, appearance, system, rest, cache, snippets, backups,
+	 * abilities, audit, seo) is refused.
+	 *
+	 * @var string[]
+	 */
+	const CONTENT_DOMAINS = array(
+		'posts',
+		'pages',
+		'taxonomy',
+		'comments',
+		'media',
+		'blocks',
+		'revisions',
+		'cpt',
+		'meta',
+		'search',
 	);
 
 	/**
@@ -77,13 +121,15 @@ class BT_MCP_Presets {
 			token_hash char(64) NOT NULL DEFAULT '',
 			user_id bigint(20) unsigned NOT NULL DEFAULT 0,
 			preset varchar(20) NOT NULL DEFAULT '',
+			app_password_uuid varchar(64) NOT NULL DEFAULT '',
 			created_by bigint(20) unsigned NOT NULL DEFAULT 0,
 			created_at datetime NOT NULL,
 			expires_at datetime NULL DEFAULT NULL,
 			revoked tinyint(1) NOT NULL DEFAULT 0,
 			PRIMARY KEY  (id),
 			UNIQUE KEY token_hash (token_hash),
-			KEY user_id (user_id)
+			KEY user_id (user_id),
+			KEY app_password_uuid (app_password_uuid)
 		) {$charset};";
 		require_once ABSPATH . 'wp-admin/includes/upgrade.php';
 		dbDelta( $sql );
@@ -215,9 +261,12 @@ class BT_MCP_Presets {
 		if ( false === $ok ) {
 			return new WP_Error( 'bt_mcp_preset_store_failed', 'The seat record could not be stored. Nothing was assigned.', array( 'status' => 500 ) );
 		}
-		BT_MCP_Audit::log( 'bt-mcp/preset-mint', array( 'user_id' => $user_id ), 'ok', 'preset=' . $preset . ' row=' . (int) $wpdb->insert_id );
+		// Read the new row id before anything else touches $wpdb: the audit
+		// insert below has its own insert_id, and bind/list need the real one.
+		$seat_id = (int) $wpdb->insert_id;
+		BT_MCP_Audit::log( 'bt-mcp/preset-mint', array( 'user_id' => $user_id ), 'ok', 'preset=' . $preset . ' row=' . $seat_id );
 		return array(
-			'id'      => (int) $wpdb->insert_id,
+			'id'      => $seat_id,
 			'user_id' => $user_id,
 			'preset'  => $preset,
 			'token'   => $secret,
@@ -268,7 +317,7 @@ class BT_MCP_Presets {
 	public static function list_seats() {
 		global $wpdb;
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- self::table() is $wpdb->prefix plus a constant; fixed query, no input; seat rows are read live.
-		$rows = $wpdb->get_results( 'SELECT id, user_id, preset, created_by, created_at, revoked FROM ' . self::table() . ' WHERE revoked = 0 ORDER BY id DESC', ARRAY_A );
+		$rows = $wpdb->get_results( 'SELECT id, user_id, preset, app_password_uuid, created_by, created_at, revoked FROM ' . self::table() . ' WHERE revoked = 0 ORDER BY id DESC', ARRAY_A );
 		if ( ! is_array( $rows ) ) {
 			return array();
 		}
@@ -295,7 +344,7 @@ class BT_MCP_Presets {
 		if ( $have > 0 ) {
 			return array( 'migrated' => false, 'reason' => 'table-not-empty' );
 		}
-		$connecting = (int) get_option( 'bt_mcp_connecting_user', 0 );
+		$connecting = class_exists( 'BT_MCP_Accounts' ) ? BT_MCP_Accounts::first_user_id() : (int) get_option( 'bt_mcp_connecting_user', 0 );
 		if ( $connecting <= 0 || ! get_userdata( $connecting ) ) {
 			return new WP_Error( 'bt_mcp_no_connecting_user', 'No pinned connecting user to migrate.', array( 'status' => 400 ) );
 		}
@@ -315,12 +364,239 @@ class BT_MCP_Presets {
 		if ( false === $ok ) {
 			return new WP_Error( 'bt_mcp_preset_store_failed', 'The migration seat could not be stored.', array( 'status' => 500 ) );
 		}
-		BT_MCP_Audit::log( 'bt-mcp/preset-migrate', array( 'user_id' => $connecting ), 'ok', 'preset=' . $preset . ' row=' . (int) $wpdb->insert_id );
+		$seat_id = (int) $wpdb->insert_id;
+		BT_MCP_Audit::log( 'bt-mcp/preset-migrate', array( 'user_id' => $connecting ), 'ok', 'preset=' . $preset . ' row=' . $seat_id );
 		return array(
 			'migrated' => true,
-			'id'       => (int) $wpdb->insert_id,
+			'id'       => $seat_id,
 			'user_id'  => $connecting,
 			'preset'   => $preset,
 		);
+	}
+
+	/* ------------------------------------------------------------------ */
+	/* Scoped credentials (per-preset Application Passwords)               */
+	/* ------------------------------------------------------------------ */
+
+	/**
+	 * Scope a preset hands to a bound credential.
+	 *
+	 * @param string $preset Preset id.
+	 * @return string 'full', 'content' or 'read'; 'full' for anything unknown.
+	 */
+	public static function scope_for_preset( $preset ) {
+		$preset = (string) $preset;
+		return isset( self::SCOPE_BY_PRESET[ $preset ] ) ? self::SCOPE_BY_PRESET[ $preset ] : 'full';
+	}
+
+	/**
+	 * Human-readable scope table for the admin screen and docs.
+	 *
+	 * @return array<string,string> Preset id => scope.
+	 */
+	public static function scopes() {
+		return self::SCOPE_BY_PRESET;
+	}
+
+	/**
+	 * Scope of the credential that authenticated the current request.
+	 *
+	 * Reads the Application Password UUID WordPress authenticated with. No
+	 * Application Password (cron, WP-CLI, a direct call in a test) or an
+	 * unbound password means 'full': scope is opt-in, it never appears by
+	 * accident. Binding a password is the only way to narrow it.
+	 *
+	 * @return string 'full', 'content' or 'read'.
+	 */
+	public static function request_scope() {
+		if ( null !== self::$scope_override ) {
+			return self::$scope_override;
+		}
+		$uuid = function_exists( 'rest_get_authenticated_app_password' ) ? rest_get_authenticated_app_password() : null;
+		if ( ! is_string( $uuid ) || '' === $uuid ) {
+			return 'full';
+		}
+		$scope = self::scope_for_app_password( $uuid );
+		if ( class_exists( 'BT_MCP_Accounts' ) && method_exists( 'BT_MCP_Accounts', 'request_limit' ) ) {
+			$scope = self::stricter_scope( $scope, BT_MCP_Accounts::request_limit() );
+		}
+		return $scope;
+	}
+
+	/**
+	 * The tighter of two credential scopes; '' means no limit.
+	 *
+	 * @param string $a First scope.
+	 * @param string $b Second scope, or '' for none.
+	 * @return string
+	 */
+	public static function stricter_scope( $a, $b ) {
+		$rank = array( 'read' => 1, 'content' => 2, 'full' => 3 );
+		$a    = isset( $rank[ $a ] ) ? (string) $a : 'read';
+		if ( '' === (string) $b ) {
+			return $a;
+		}
+		$b = isset( $rank[ $b ] ) ? (string) $b : 'read';
+		return $rank[ $b ] < $rank[ $a ] ? $b : $a;
+	}
+
+	/**
+	 * Override the request scope while an approved queue row replays, then
+	 * clear it again with null. Unknown values fail closed as 'read'.
+	 *
+	 * @param string|null $scope full, content, read or null to clear.
+	 */
+	public static function set_scope_override( $scope ) {
+		if ( null === $scope ) {
+			self::$scope_override = null;
+			return;
+		}
+		self::$scope_override = in_array( $scope, array( 'full', 'content', 'read' ), true ) ? (string) $scope : 'read';
+	}
+
+	/**
+	 * Scope of one Application Password UUID.
+	 *
+	 * @param string $uuid Application Password UUID.
+	 * @return string 'full' when the password is not bound to a live seat.
+	 */
+	public static function scope_for_app_password( $uuid ) {
+		global $wpdb;
+		$uuid = strtolower( trim( (string) $uuid ) );
+		if ( '' === $uuid ) {
+			return 'full';
+		}
+		$preset = $wpdb->get_var(
+			$wpdb->prepare(
+				'SELECT preset FROM ' . self::table() . ' WHERE app_password_uuid = %s AND revoked = 0 ORDER BY id DESC LIMIT 1',
+				$uuid
+			)
+		);
+		if ( ! is_string( $preset ) || '' === $preset ) {
+			return 'full';
+		}
+		return self::scope_for_preset( $preset );
+	}
+
+	/**
+	 * Bind (or clear) the Application Password a seat's scope applies to.
+	 *
+	 * D4: like every seat change, this needs the explicit confirmation.
+	 * The UUID must belong to the seat's own user, so a manager cannot scope
+	 * someone else's credential, and one password can back only one live
+	 * seat. An empty UUID clears the binding, returning that credential to
+	 * full access.
+	 *
+	 * @param int    $id      Seat row id.
+	 * @param string $uuid    Application Password UUID, or '' to clear.
+	 * @param bool   $confirm Explicit are-you-sure confirmation.
+	 * @return array|WP_Error array( id, user_id, preset, scope, bound ) or error.
+	 */
+	public static function bind_app_password( $id, $uuid, $confirm ) {
+		$id   = (int) $id;
+		$uuid = strtolower( trim( (string) $uuid ) );
+
+		if ( ! current_user_can( 'manage_options' ) ) {
+			BT_MCP_Audit::log( 'bt-mcp/preset-bind', array( 'id' => $id ), 'denied', 'bt_mcp_forbidden' );
+			return new WP_Error( 'bt_mcp_forbidden', 'Binding a credential needs manage_options.', array( 'status' => 403 ) );
+		}
+		if ( true !== $confirm ) {
+			BT_MCP_Audit::log( 'bt-mcp/preset-bind', array( 'id' => $id ), 'denied', 'bt_mcp_confirm_required' );
+			return new WP_Error( 'bt_mcp_confirm_required', 'Tick the are-you-sure confirmation to change this binding. Nothing changed.', array( 'status' => 409 ) );
+		}
+
+		global $wpdb;
+		$row = $wpdb->get_row( $wpdb->prepare( 'SELECT * FROM ' . self::table() . ' WHERE id = %d', $id ), ARRAY_A );
+		if ( ! $row || ! empty( $row['revoked'] ) ) {
+			return new WP_Error( 'bt_mcp_bad_seat', 'No live seat with that id. Nothing changed.', array( 'status' => 404 ) );
+		}
+
+		if ( '' !== $uuid ) {
+			if ( ! self::valid_uuid( $uuid ) ) {
+				BT_MCP_Audit::log( 'bt-mcp/preset-bind', array( 'id' => $id ), 'denied', 'bt_mcp_bad_app_password_uuid' );
+				return new WP_Error( 'bt_mcp_bad_app_password_uuid', 'That is not an Application Password UUID.', array( 'status' => 400 ) );
+			}
+			$user_id = (int) $row['user_id'];
+			if ( ! self::uuid_belongs_to( $user_id, $uuid ) ) {
+				BT_MCP_Audit::log( 'bt-mcp/preset-bind', array( 'id' => $id, 'user_id' => $user_id ), 'denied', 'bt_mcp_bad_app_password_uuid owner=' . $user_id );
+				return new WP_Error( 'bt_mcp_bad_app_password_uuid', 'That Application Password does not belong to the seat user.', array( 'status' => 400 ) );
+			}
+			$other = (int) $wpdb->get_var(
+				$wpdb->prepare(
+					'SELECT id FROM ' . self::table() . ' WHERE app_password_uuid = %s AND revoked = 0 AND id <> %d',
+					$uuid,
+					$id
+				)
+			);
+			if ( $other > 0 ) {
+				BT_MCP_Audit::log( 'bt-mcp/preset-bind', array( 'id' => $id ), 'denied', 'bt_mcp_uuid_in_use row=' . $other );
+				return new WP_Error( 'bt_mcp_uuid_in_use', 'That Application Password already backs seat ' . $other . '. Revoke or clear that seat first.', array( 'status' => 409 ) );
+			}
+		}
+
+		$ok = $wpdb->update( self::table(), array( 'app_password_uuid' => $uuid ), array( 'id' => $id ) );
+		if ( false === $ok ) {
+			return new WP_Error( 'bt_mcp_preset_store_failed', 'The binding could not be stored. Nothing changed.', array( 'status' => 500 ) );
+		}
+		$scope = self::scope_for_preset( (string) $row['preset'] );
+		BT_MCP_Audit::log(
+			'bt-mcp/preset-bind',
+			array( 'id' => $id ),
+			'ok',
+			'row=' . $id . ' scope=' . $scope . ' bound=' . ( '' !== $uuid ? 'yes' : 'no' )
+		);
+		return array(
+			'id'      => $id,
+			'user_id' => (int) $row['user_id'],
+			'preset'  => (string) $row['preset'],
+			'scope'   => $scope,
+			'bound'   => '' !== $uuid,
+		);
+	}
+
+	/**
+	 * Whether a string is a canonical Application Password UUID.
+	 *
+	 * @param string $uuid Candidate.
+	 * @return bool
+	 */
+	public static function valid_uuid( $uuid ) {
+		return 1 === preg_match( '/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/', (string) $uuid );
+	}
+
+	/**
+	 * Whether a UUID is one of a user's Application Passwords.
+	 *
+	 * Fails closed when core's password store is unavailable.
+	 *
+	 * @param int    $user_id User ID.
+	 * @param string $uuid    UUID (lower case).
+	 * @return bool
+	 */
+	private static function uuid_belongs_to( $user_id, $uuid ) {
+		if ( ! class_exists( 'WP_Application_Passwords' ) || ! method_exists( 'WP_Application_Passwords', 'get_user_application_passwords' ) ) {
+			return false;
+		}
+		foreach ( (array) WP_Application_Passwords::get_user_application_passwords( (int) $user_id ) as $item ) {
+			if ( isset( $item['uuid'] ) && strtolower( (string) $item['uuid'] ) === $uuid ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Short display form of a bound UUID: last block only. The UUID is not a
+	 * secret, but the screen does not need to print it in full.
+	 *
+	 * @param string $uuid UUID.
+	 * @return string
+	 */
+	public static function mask_uuid( $uuid ) {
+		$uuid = (string) $uuid;
+		if ( strlen( $uuid ) < 4 ) {
+			return '';
+		}
+		return '…' . substr( $uuid, -4 );
 	}
 }

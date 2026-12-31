@@ -52,12 +52,12 @@ function src( $file ) {
 function test_catalog() {
 	bt_mcp_snap_reset();
 	$c = bt_mcp_get_tool_catalog();
-	eq( count( $c ), 176, 'catalog is 176 tools' );
+	eq( count( $c ), 179, 'catalog is 179 tools' );
 	$dz = 0;
 	foreach ( $c as $def ) {
 		$dz += empty( $def['dangerous'] ) ? 0 : 1;
 	}
-	eq( $dz, 23, '23 dangerous tools' );
+	eq( $dz, 26, '26 dangerous tools' );
 	$map = BT_MCP_Registry::handler_map();
 	foreach ( array( 'wp_list_snapshots', 'wp_get_snapshot', 'wp_create_snapshot', 'wp_restore_snapshot' ) as $t ) {
 		eq( $c[ $t ]['domain'], 'backups', $t . ' domain backups' );
@@ -300,18 +300,15 @@ function test_create() {
 // that path is asserted in test_restore_flow and test_safe_mode.
 function yolo_on() {
 	$GLOBALS['options']['bt_mcp_mode']     = 'yolo';
-	$GLOBALS['options']['bt_mcp_yolo_ack'] = array( 'user_id' => 1, 'time' => 1700000000 );
+	$GLOBALS['options']['bt_mcp_yolo_ack'] = array( 'user_id' => 1, 'time' => 1700000000, 'backup' => 'owner_confirmed' );
 }
 
 /**
- * Park a restore apply, then run it with a fresh owner token (single-use
- * tokens never carry through, so every apply mints its own).
+ * Run one restore apply step. In YOLO an actual restore runs without an
+ * approval (A2 is a rule park, not a stop-list hold).
  */
 function restore_apply( $args ) {
-	$p = run( 'wp_restore_snapshot', $args );
-	code( $p, 'bt_mcp_approval_pending', 'yolo: restore apply parks (requires interaction)' );
-	eq( $p->get_error_data()['rule'], 'A2', 'yolo: apply keeps rule A2' );
-	return run( 'wp_restore_snapshot', $args + array( 'approval_token' => bt_mcp_test_owner_token( $p ) ) );
+	return run( 'wp_restore_snapshot', $args );
 }
 
 function restore_fixture( $yolo = true ) {
@@ -358,14 +355,9 @@ function test_restore_flow() {
 	$r = run( 'wp_restore_snapshot', array( 'nonce' => 'aaaaaa000002', 'entities' => array( 'plugins' ) ) );
 	eq( $r['pre_restore_entities'], array( 'db', 'plugins' ), 'pre-restore always adds db' );
 
-	// Apply 1: pre-restore snapshot (YOLO parks too: an actual restore needs
-	// the owner in every mode, so each apply mints a fresh token).
+	// Apply 1: pre-restore snapshot. YOLO runs an actual restore directly.
 	$args = array( 'nonce' => 'aaaaaa000002', 'entities' => array( 'plugins' ), 'dry_run' => false );
-	$p1   = run( 'wp_restore_snapshot', $args );
-	code( $p1, 'bt_mcp_approval_pending', 'yolo: apply 1 parks (no YOLO bypass)' );
-	eq( $p1->get_error_data()['rule'], 'A2', 'yolo: apply 1 keeps rule A2' );
-	ok( ! array_key_exists( 'approval_token', $p1->get_error_data() ), 'yolo: no token in the payload' );
-	$a1 = run( 'wp_restore_snapshot', $args + array( 'approval_token' => bt_mcp_test_owner_token( $p1 ) ) );
+	$a1   = run( 'wp_restore_snapshot', $args );
 	noerr( $a1, 'apply 1' );
 	eq( $a1['state'], 'pre_restore_snapshot_started', 'apply 1 starts the pre-restore snapshot' );
 	$pre = $a1['pre_restore_nonce'];
@@ -453,8 +445,11 @@ function scheduled_restore( $entities = array( 'db', 'plugins' ) ) {
 function test_restore_runner() {
 	// DB restore clobbers BT-MCP options: the runner puts them back.
 	$pre = scheduled_restore();
+	$policy = array( 'woocommerce/order-update' => array( 'choice' => 'block', 'fingerprint' => 'fp', 'set_by' => 1, 'set_at' => 1 ) );
+	$GLOBALS['options']['bt_mcp_ability_policy'] = $policy;
 	eq( $GLOBALS['options']['updraft_backup_history'][1700000500]['always_keep'], true, 'source pinned while the restore is scheduled' );
 	eq( bt_mcp_snapshot_run_restore( $pre ), 'done', 'db restore done' );
+	eq( get_option( 'bt_mcp_ability_policy' ), $policy, 'policy kept after the DB restore' );
 	eq( empty( $GLOBALS['options']['updraft_backup_history'][1700000500]['always_keep'] ), true, 'source unpinned after the restore' );
 	eq( get_option( 'bt_mcp_admin_user' ), 1, 'admin pin restored after the DB restore' );
 	eq( get_option( 'bt_mcp_mode' ), 'safe', 'mode restored after the DB restore' );
@@ -503,8 +498,12 @@ function test_restore_runner() {
 	update_option( 'bt_mcp_snapshot_ledger', $l );
 	bt_mcp_snapshot_maintenance( true );
 	update_site_option( 'updraft_restore_in_progress', 'deadbeef0001' );
+	$policy = array( 'woocommerce/order-update' => array( 'choice' => 'block', 'fingerprint' => 'fp', 'set_by' => 1, 'set_at' => 1 ) );
+	$GLOBALS['options']['bt_mcp_ability_policy'] = array( 'woocommerce/order-update' => array( 'choice' => 'run', 'fingerprint' => 'old', 'set_by' => 1, 'set_at' => 1 ) );
+	$GLOBALS['bt_mcp_restore_kept'] = array( 'bt_mcp_ability_policy' => $policy );
 	$GLOBALS['bt_mcp_restore_running'] = $pre;
 	bt_mcp_snapshot_restore_shutdown( $pre, 0, array( 'nonce' => 'x' ) );
+	eq( get_option( 'bt_mcp_ability_policy' ), $policy, 'fatal: the policy from before the restore is put back' );
 	ok( ! file_exists( ABSPATH . '.maintenance' ), 'fatal: maintenance off' );
 	eq( get_site_option( 'updraft_restore_in_progress', false ), false, 'fatal: provider marker cleared (busy() not stuck)' );
 	eq( ledger()[0]['restore']['state'], 'interrupted', 'fatal: ledger row interrupted, not stuck running' );
@@ -516,6 +515,32 @@ function test_restore_runner() {
 	ok( file_exists( ABSPATH . '.maintenance' ), 'guard is a no-op when no restore is running' );
 	bt_mcp_snapshot_maintenance( false );
 
+	// A provider whose unprotect throws must not stop cleanup: the runner
+	// and the shutdown guard still record the state and finish the audit.
+	$pre = scheduled_restore();
+	$GLOBALS['filters']['bt_mcp_snapshot_provider'] = static function ( $provider ) {
+		return new class( $GLOBALS['updraftplus'] ) extends BT_MCP_Snapshot_Provider_UpdraftPlus {
+			public function protect( $nonce, $on ) {
+				throw new RuntimeException( 'unpin exploded' );
+			}
+		};
+	};
+	eq( bt_mcp_snapshot_run_restore( $pre ), 'done', 'unpin-throw: restore still done' );
+	ok( false !== strpos( last_audit()['detail'], 'backup unpin failed' ), 'unpin-throw: audit names the failed unpin' );
+	eq( ledger()[0]['restore']['state'], 'done', 'unpin-throw: ledger row done' );
+	ok( empty( $GLOBALS['bt_mcp_restore_running'] ), 'unpin-throw: guard disarmed after the runner' );
+	$l = ledger();
+	$l[0]['restore']['state'] = 'running';
+	update_option( 'bt_mcp_snapshot_ledger', $l );
+	bt_mcp_snapshot_maintenance( true );
+	$GLOBALS['bt_mcp_restore_kept']    = array( 'bt_mcp_ability_policy' => array() );
+	$GLOBALS['bt_mcp_restore_running'] = $pre;
+	bt_mcp_snapshot_restore_shutdown( $pre, 0, array( 'nonce' => 'x' ) );
+	eq( ledger()[0]['restore']['state'], 'interrupted', 'unpin-throw guard: interrupted recorded' );
+	ok( false !== strpos( ledger()[0]['restore']['detail'], 'backup unpin failed' ), 'unpin-throw guard: detail names the failed unpin' );
+	ok( false !== strpos( last_audit()['detail'], 'interrupted' ), 'unpin-throw guard: audit finished' );
+	ok( ! file_exists( ABSPATH . '.maintenance' ), 'unpin-throw guard: maintenance off' );
+	unset( $GLOBALS['filters']['bt_mcp_snapshot_provider'] );
 	// A set the user already marked always-keep stays pinned afterwards.
 	restore_fixture();
 	$GLOBALS['options']['updraft_backup_history'][1700000500]['always_keep'] = true;
@@ -654,14 +679,11 @@ function test_safe_mode() {
 	code( run( 'wp_delete_user', array( 'id' => 3, 'reassign' => 1 ) ), 'bt_mcp_approval_required', 'safe mode covers every dangerous tool' );
 	eq( isset( $GLOBALS['users'][3] ), true, 'user not deleted without approval' );
 
-	// YOLO: no bypass — an actual restore still parks; a fresh owner token acts.
+	// YOLO: an actual restore runs (A2 is a rule park, not a stop-list hold).
 	restore_fixture();
-	$yp = run( 'wp_restore_snapshot', $args );
-	code( $yp, 'bt_mcp_approval_pending', 'YOLO: apply parks (requires interaction)' );
-	eq( $yp->get_error_data()['rule'], 'A2', 'YOLO: apply keeps rule A2' );
-	$ya = run( 'wp_restore_snapshot', $args + array( 'approval_token' => bt_mcp_test_owner_token( $yp ) ) );
-	noerr( $ya, 'YOLO: owner token acts' );
-	eq( isset( $ya['state'] ) ? $ya['state'] : null, 'pre_restore_snapshot_started', 'YOLO: token approved apply 1' );
+	$ya = run( 'wp_restore_snapshot', $args );
+	noerr( $ya, 'YOLO: apply runs without approval' );
+	eq( isset( $ya['state'] ) ? $ya['state'] : null, 'pre_restore_snapshot_started', 'YOLO: apply 1 started' );
 
 	// Mode switch: free, validated, audited.
 	bt_mcp_snap_reset();
@@ -671,7 +693,7 @@ function test_safe_mode() {
 	eq( get_option( 'bt_mcp_mode' ), 'safe', 'mode stored' );
 	eq( get_option( 'bt_mcp_snapshot_before_update' ), 30, 'window stored' );
 	eq( last_audit()['tool_name'], 'bt-mcp/admin-mode', 'mode switch audited' );
-	eq( last_audit()['detail'], 'mode smart->safe window 0->30 autonomy unchanged', 'mode audit detail' );
+	eq( last_audit()['detail'], 'mode smart->safe window 0->30', 'mode audit detail' );
 	code( BT_MCP_Admin::apply_mode( 'reckless', '0' ), 'bt_mcp_bad_mode', 'bad mode refused' );
 	eq( last_audit()['result'], 'denied', 'bad mode audited denied' );
 	code( BT_MCP_Admin::apply_mode( 'yolo', '-1', true ), 'bt_mcp_bad_window', 'bad window refused' );
@@ -682,23 +704,18 @@ function test_safe_mode() {
 	eq( BT_MCP_Capabilities::mode(), 'yolo', 'acked yolo resolves to yolo' );
 	noerr( BT_MCP_Admin::apply_mode( 'smart', '0' ), 'back to smart' );
 	eq( get_option( 'bt_mcp_yolo_ack', false ), false, 'leaving yolo clears the ack' );
-	// Owner autonomy: written only when the form passes it, verified by read-back.
-	eq( get_option( 'bt_mcp_admin_autonomy', '0' ), '0', 'autonomy starts off' );
-	noerr( BT_MCP_Admin::apply_mode( 'smart', '0', false, null, true ), 'autonomy flag saved' );
-	eq( get_option( 'bt_mcp_admin_autonomy' ), '1', 'autonomy stored on' );
-	ok( BT_MCP_Capabilities::admin_autonomy(), 'autonomy reads back on' );
-	noerr( BT_MCP_Admin::apply_mode( 'smart', '0', false, null, false ), 'autonomy flag cleared' );
-	eq( get_option( 'bt_mcp_admin_autonomy' ), '0', 'autonomy stored off' );
-	$GLOBALS['mangle_option']['bt_mcp_admin_autonomy'] = 'x';
-	code( BT_MCP_Admin::apply_mode( 'smart', '0', false, null, true ), 'bt_mcp_write_mismatch', 'autonomy write verified by read-back' );
-	unset( $GLOBALS['mangle_option']['bt_mcp_admin_autonomy'] );
+	// The old autonomy option is not written by the mode form any more.
+	eq( get_option( 'bt_mcp_admin_autonomy', '0' ), '0', 'autonomy option untouched by apply_mode' );
+	ok( ! method_exists( 'BT_MCP_Capabilities', 'admin_autonomy' ), 'admin_autonomy() removed' );
 	$GLOBALS['mangle_option']['bt_mcp_mode'] = 'x';
 	code( BT_MCP_Admin::apply_mode( 'yolo', '0', true ), 'bt_mcp_write_mismatch', 'mode write verified by read-back' );
+	unset( $GLOBALS['mangle_option']['bt_mcp_mode'] );
 }
 
 function test_before_update_gate() {
 	// Stored window 0: Smart (the default) reads an effective 1440 min
-	// window, so the gate is ON by default; Safe and YOLO keep it off.
+	// window, so the gate is ON by default; Safe keeps it off, and YOLO with
+	// an owner-confirmed host backup skips it.
 	bt_mcp_snap_reset();
 	eq( BT_MCP_Capabilities::effective_snapshot_window(), 1440, 'Smart: effective window 1440 when stored 0' );
 	$r = bt_mcp_snapshot_before_update_gate( 'plugin', 'hello-dolly/hello.php' );
@@ -707,7 +724,10 @@ function test_before_update_gate() {
 	update_option( 'bt_mcp_mode', 'safe' );
 	eq( bt_mcp_snapshot_before_update_gate( 'plugin', 'hello-dolly/hello.php' ), true, 'Safe: gate off when stored 0' );
 	yolo_on();
-	eq( bt_mcp_snapshot_before_update_gate( 'plugin', 'hello-dolly/hello.php' ), true, 'YOLO: gate off when stored 0' );
+	eq( bt_mcp_snapshot_before_update_gate( 'plugin', 'hello-dolly/hello.php' ), true, 'YOLO owner_confirmed: gate skipped' );
+	// The gate checks below run under Smart, where the owner window applies.
+	update_option( 'bt_mcp_mode', 'smart' );
+	delete_option( 'bt_mcp_yolo_ack' );
 	update_option( 'bt_mcp_snapshot_before_update', 30 );
 	eq( BT_MCP_Capabilities::effective_snapshot_window(), 30, 'owner-set window wins' );
 	$r = bt_mcp_snapshot_before_update_gate( 'plugin', 'hello-dolly/hello.php' );
@@ -750,18 +770,23 @@ function test_before_update_gate() {
 	$r = run( 'wp_update_plugin', array( 'plugin' => 'hello-dolly/hello.php' ) );
 	eq( is_array( $r ) ? $r['new_version'] : $r->get_error_code(), '1.8.0', 'Smart: covered update runs without approval' );
 
-	// Wired into wp_update_plugin, before the upgrader (YOLO: no parking, so
-	// the handler's own gate is what refuses).
+	// Wired into wp_update_plugin, before the upgrader. An owner-confirmed
+	// YOLO site skips the gate; a provider acknowledgment with no fresh
+	// nightly backup still hits the window gate when the handler runs.
 	bt_mcp_snap_reset();
 	yolo_on();
 	update_option( 'bt_mcp_snapshot_before_update', 30 );
 	set_site_transient( 'update_plugins', (object) array( 'response' => array( 'hello-dolly/hello.php' => array( 'new_version' => '1.8.0' ) ) ) );
 	$r = run( 'wp_update_plugin', array( 'plugin' => 'hello-dolly/hello.php' ) );
+	eq( is_array( $r ) ? $r['new_version'] : $r->get_error_code(), '1.8.0', 'YOLO owner_confirmed: update runs past the gate' );
+	bt_mcp_snap_reset();
+	$GLOBALS['options']['bt_mcp_mode']     = 'yolo';
+	$GLOBALS['options']['bt_mcp_yolo_ack'] = array( 'user_id' => 1, 'time' => 1700000000, 'backup' => 'provider' );
+	update_option( 'bt_mcp_snapshot_before_update', 30 );
+	set_site_transient( 'update_plugins', (object) array( 'response' => array( 'hello-dolly/hello.php' => array( 'new_version' => '1.8.0' ) ) ) );
+	$r = bt_mcp_handle_wp_update_plugin( array( 'plugin' => 'hello-dolly/hello.php' ) );
 	code( $r, 'bt_mcp_snapshot_required', 'wp_update_plugin refused by the gate' );
 	eq( $GLOBALS['plugins']['hello-dolly/hello.php']['Version'], '1.7.2', 'plugin not updated' );
-	update_option( 'bt_mcp_snapshot_before_update', 0 );
-	$r = run( 'wp_update_plugin', array( 'plugin' => 'hello-dolly/hello.php' ) );
-	eq( is_array( $r ) ? $r['new_version'] : $r->get_error_code(), '1.8.0', 'YOLO, gate off: update unchanged' );
 
 	$theme = src( 'class-bt-mcp-handlers-appearance-themes.php' );
 	$g     = strpos( $theme, "bt_mcp_snapshot_before_update_gate( 'theme'" );

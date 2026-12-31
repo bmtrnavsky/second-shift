@@ -13,7 +13,7 @@ const { PHP } = require('@php-wasm/universal');
 
 const PLUGIN = (process.env.BT_MCP_PLUGIN || path.resolve(__dirname, '..', 'plugin')).replace(/\\/g, '/');
 const TOOLS = path.join(PLUGIN, 'includes', 'tools');
-const STUBS = [path.join(__dirname, 'b9-stubs.php'), path.join(__dirname, 'snapshots-stubs.php')];
+const STUBS = [path.join(__dirname, 'b9-stubs.php'), path.join(__dirname, 'theme-stubs.php'), path.join(__dirname, 'snapshots-stubs.php')];
 const TESTS = path.join(__dirname, 'snapshots-tests.php');
 
 const TOOL_SOURCES = [
@@ -22,6 +22,7 @@ const TOOL_SOURCES = [
   'class-bt-mcp-handlers-system-base.php',
   'class-bt-mcp-handlers-plugins.php',
   'class-bt-mcp-handlers-plugins-write.php',
+  'class-bt-mcp-handlers-plugins-install.php',
   'class-bt-mcp-handlers-snapshots.php',
   'class-bt-mcp-handlers-snapshots-write.php',
 ];
@@ -29,7 +30,13 @@ const TOOL_SOURCES = [
 const CORE_SOURCES = [
   path.join(PLUGIN, 'includes', 'bt-mcp-tool-catalog.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-capabilities.php'),
+  path.join(PLUGIN, 'includes', 'class-bt-mcp-yolo-switches.php'),
+  path.join(PLUGIN, 'includes', 'class-bt-mcp-change-lock.php'),
+  path.join(PLUGIN, 'includes', 'class-bt-mcp-site-check.php'),
+  path.join(PLUGIN, 'includes', 'class-bt-mcp-change-guard.php'),
+  path.join(PLUGIN, 'includes', 'class-bt-mcp-yolo-night.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-audit.php'),
+  path.join(PLUGIN, 'includes', 'class-bt-mcp-modules.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-risk-rules.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-undo.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-queue.php'),
@@ -68,7 +75,9 @@ function walk(dir, out = []) {
 const stripOpen = (src) => src.replace(/\r\n/g, '\n').replace(/^<\?php\s*/, '');
 const stripRequire = (src) => src.replace(/^\s*require_once __DIR__ \. '[^']+';\s*$/gm, '');
 const stripLazyLoad = (src) =>
-  src.replace(/\t\trequire_once BT_MCP_DIR \. 'includes\/tools\/' \. \$map\[ \$name \];\n/g, "\t\t// lazy load stubbed: every handler source is concatenated.\n");
+  src
+    .replace(/\t\trequire_once BT_MCP_DIR \. 'includes\/tools\/' \. \$map\[ \$name \];\n/g, "\t\t// lazy load stubbed: every handler source is concatenated.\n")
+    .replace(/BT_MCP_Undo::load_tool_file\( \$name \)/g, 'true');
 
 let procId = 611;
 const makePhp = async () => {
@@ -116,6 +125,7 @@ const makePhp = async () => {
 
   const footer =
     "\n$GLOBALS['plugin_root'] = '/src'; $GLOBALS['plugin_tools'] = '/src/includes/tools';\n" +
+    "BT_MCP_Modules::init();\n" +
     "$groups = array('" + GROUPS.join("','") + "');\n" +
     "foreach ($groups as $t) {\n" +
     "  $p0 = $GLOBALS['passes']; $f0 = $GLOBALS['fails'];\n" +

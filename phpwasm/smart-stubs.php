@@ -10,18 +10,31 @@
 
 $GLOBALS['filters'] = array();
 
+if ( ! function_exists( '__' ) ) {
+	function __( $text, $domain = 'default' ) {
+		return $text;
+	}
+}
+
 if ( ! function_exists( 'wp_parse_url' ) ) {
 	function wp_parse_url( $url, $component = -1 ) {
 		return parse_url( (string) $url, $component );
 	}
 }
 
-function admin_url( $path = '' ) {
-	return 'https://example.test/wp-admin/' . ltrim( (string) $path, '/' );
+if ( ! function_exists( 'admin_url' ) ) {
+	function admin_url( $path = '' ) {
+		return 'https://example.test/wp-admin/' . ltrim( (string) $path, '/' );
+	}
 }
 
-function wp_mail( $to, $subject, $body ) {
-	$GLOBALS['mail'][] = array( 'to' => $to, 'subject' => $subject, 'body' => $body );
+function wp_mail( $to, $subject, $body, $headers = '', $attachments = array() ) {
+	$atts = array( 'to' => $to, 'subject' => $subject, 'message' => $body, 'headers' => $headers, 'attachments' => $attachments );
+	$pre  = apply_filters( 'pre_wp_mail', null, $atts );
+	if ( null !== $pre ) {
+		return $pre;
+	}
+	$GLOBALS['mail'][] = array( 'to' => $to, 'subject' => $subject, 'body' => $body, 'headers' => $headers, 'attachments' => $attachments );
 	return true;
 }
 
@@ -63,6 +76,20 @@ function get_term_by( $field, $value, $taxonomy = '' ) {
 	return false;
 }
 
+function get_terms( $query = array() ) {
+	$query = is_array( $query ) ? $query : array();
+	$tax   = isset( $query['taxonomy'] ) ? (string) $query['taxonomy'] : '';
+	$ids   = isset( $query['fields'] ) && 'ids' === $query['fields'];
+	$out   = array();
+	foreach ( (array) $GLOBALS['terms'] as $t ) {
+		if ( '' !== $tax && $t->taxonomy !== $tax ) {
+			continue;
+		}
+		$out[] = $ids ? (int) $t->term_id : $t;
+	}
+	return $out;
+}
+
 function taxonomy_exists( $taxonomy ) {
 	return in_array( $taxonomy, array( 'category', 'post_tag', 'genre' ), true );
 }
@@ -92,13 +119,15 @@ function get_objects_in_term( $id, $taxonomy ) {
 
 /* -------------------------------------------------------- post meta */
 
-function get_post_meta( $id, $key = '', $single = false ) {
-	$all = isset( $GLOBALS['post_meta'][ (int) $id ] ) ? $GLOBALS['post_meta'][ (int) $id ] : array();
-	if ( '' === $key ) {
-		return $all;
+if ( ! function_exists( 'get_post_meta' ) ) {
+	function get_post_meta( $id, $key = '', $single = false ) {
+		$all = isset( $GLOBALS['post_meta'][ (int) $id ] ) ? $GLOBALS['post_meta'][ (int) $id ] : array();
+		if ( '' === $key ) {
+			return $all;
+		}
+		$rows = isset( $all[ $key ] ) ? (array) $all[ $key ] : array();
+		return $single ? ( $rows ? $rows[0] : '' ) : $rows;
 	}
-	$rows = isset( $all[ $key ] ) ? (array) $all[ $key ] : array();
-	return $single ? ( $rows ? $rows[0] : '' ) : $rows;
 }
 
 /* ------------------------------------------------------------ menus */
@@ -181,6 +210,9 @@ function smart_reset() {
 	$GLOBALS['mail']         = array();
 	$GLOBALS['seq']          = array();
 	$GLOBALS['throw_in_update_user'] = false;
+	if ( class_exists( 'BT_MCP_Mail_Hold' ) ) {
+		BT_MCP_Mail_Hold::reset();
+	}
 	unset( $GLOBALS['salt'] );
 	smart_full_provider( false );
 	$GLOBALS['roles']['site_boss']  = array( 'name' => 'Site boss', 'capabilities' => array( 'read' => true, 'manage_options' => true ) );

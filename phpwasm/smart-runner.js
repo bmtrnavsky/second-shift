@@ -15,7 +15,7 @@ const { PHP } = require('@php-wasm/universal');
 
 const PLUGIN = (process.env.BT_MCP_PLUGIN || path.resolve(__dirname, '..', 'plugin')).replace(/\\/g, '/');
 const TOOLS = path.join(PLUGIN, 'includes', 'tools');
-const STUBS = [path.join(__dirname, 'b9-stubs.php'), path.join(__dirname, 'smart-stubs.php')];
+const STUBS = [path.join(__dirname, 'b9-stubs.php'), path.join(__dirname, 'theme-stubs.php'), path.join(__dirname, 'smart-stubs.php')];
 const TESTS = path.join(__dirname, 'smart-tests.php');
 
 const TOOL_SOURCES = [
@@ -27,19 +27,38 @@ const TOOL_SOURCES = [
   'class-bt-mcp-handlers-users-meta.php',
   'class-bt-mcp-handlers-plugins.php',
   'class-bt-mcp-handlers-plugins-write.php',
+  'class-bt-mcp-handlers-plugins-install.php',
   'class-bt-mcp-handlers-snapshots.php',
   'class-bt-mcp-handlers-site.php',
   'class-bt-mcp-handlers-rest.php',
   'class-bt-mcp-handlers-taxonomy.php',
+  'class-bt-mcp-handlers-taxonomy-read.php',
+  'class-bt-mcp-handlers-taxonomy-write.php',
+  'class-bt-mcp-handlers-taxonomy-meta.php',
+  'class-bt-mcp-handlers-posts.php',
+  'class-bt-mcp-handlers-posts-write.php',
+  'class-bt-mcp-precise-edit.php',
   'class-bt-mcp-handlers-smart.php',
-  'class-bt-mcp-handlers-blocksy-spectra.php', // capture coverage needs bt_mcp_capture_blocksy_extension
+  '../modules/class-bt-mcp-handlers-blocksy-spectra.php', // capture coverage needs bt_mcp_capture_blocksy_extension
+  'class-bt-mcp-handlers-appearance.php',
+  'class-bt-mcp-handlers-appearance-themes.php',
 ];
 
 const CORE_SOURCES = [
   path.join(PLUGIN, 'includes', 'bt-mcp-tool-catalog.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-capabilities.php'),
+  path.join(PLUGIN, 'includes', 'class-bt-mcp-yolo-switches.php'),
+  path.join(PLUGIN, 'includes', 'class-bt-mcp-change-lock.php'),
+  path.join(PLUGIN, 'includes', 'class-bt-mcp-site-check.php'),
+  path.join(PLUGIN, 'includes', 'class-bt-mcp-change-guard.php'),
+  path.join(PLUGIN, 'includes', 'class-bt-mcp-yolo-night.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-audit.php'),
+  path.join(PLUGIN, 'includes', 'class-bt-mcp-modules.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-risk-rules.php'),
+  path.join(PLUGIN, 'includes', 'class-bt-mcp-ability-policy.php'),
+  path.join(PLUGIN, 'includes', 'class-bt-mcp-mail-file-switches.php'),
+  path.join(PLUGIN, 'includes', 'class-bt-mcp-snippet-check.php'),
+  path.join(PLUGIN, 'includes', 'class-bt-mcp-mail-hold.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-undo.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-queue.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-registry.php'),
@@ -51,8 +70,13 @@ const GROUPS = [
   'test_no_mode_write_path',
   'test_rules',
   'test_modes',
+  'test_plugin_activation_modes',
+  'test_install_activate_approval',
+  'test_theme_install_registry',
   'test_requires_interaction',
-  'test_admin_autonomy',
+  'test_stop_list',
+  'test_autonomy_retired',
+  'test_undo_longtext',
   'test_capture',
   'test_order',
   'test_queue',
@@ -61,6 +85,9 @@ const GROUPS = [
   'test_no_self_approve',
   'test_overnight',
   'test_trash_rules',
+  'test_taint_by_author',
+  'test_media_list_taint_by_author',
+  'test_approval_snippet_card',
   'test_constant_override', // defines BT_MCP_MODE: keep last in the main pass
 ];
 
@@ -85,7 +112,9 @@ function walk(dir, out = []) {
 const stripOpen = (src) => src.replace(/^<\?php\s*/, '');
 const stripRequire = (src) => src.replace(/^\s*require_once __DIR__ \. '[^']+';\s*$/gm, '');
 const stripLazyLoad = (src) =>
-  src.replace(/\t\trequire_once BT_MCP_DIR \. 'includes\/tools\/' \. \$map\[ \$name \];\r?\n/g, "\t\t// lazy load stubbed: every handler source is concatenated.\n");
+  src
+    .replace(/\t\trequire_once BT_MCP_DIR \. 'includes\/tools\/' \. \$map\[ \$name \];\r?\n/g, "\t\t// lazy load stubbed: every handler source is concatenated.\n")
+    .replace(/BT_MCP_Undo::load_tool_file\( \$name \)/g, 'true');
 
 (async () => {
   let procId = 611;
@@ -104,6 +133,7 @@ const stripLazyLoad = (src) =>
   const runPass = async (groups, prefix) => {
     const footer =
       "\n$GLOBALS['plugin_sources'] = json_decode( base64_decode('" + srcB64 + "'), true );\n" +
+      "BT_MCP_Modules::init();\n" +
       "$groups = array('" + groups.join("','") + "');\n" +
       "foreach ($groups as $t) {\n" +
       "  $p0 = $GLOBALS['passes']; $f0 = $GLOBALS['fails'];\n" +

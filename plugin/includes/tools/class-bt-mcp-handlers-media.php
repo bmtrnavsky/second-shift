@@ -293,6 +293,10 @@ function bt_mcp_media_apply_fields( $attachment_id, $args ) {
 		if ( is_wp_error( $updated ) ) {
 			return $updated;
 		}
+		$uid = function_exists( 'get_current_user_id' ) ? (int) get_current_user_id() : 0;
+		if ( $uid > 0 ) {
+			update_post_meta( $attachment_id, '_edit_last', $uid );
+		}
 	}
 
 	if ( isset( $args['alt_text'] ) ) {

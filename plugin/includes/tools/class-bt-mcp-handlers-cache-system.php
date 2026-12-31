@@ -337,7 +337,7 @@ function bt_mcp_handle_wp_clear_cache( $args ) {
 		return $scope;
 	}
 
-	$dry_run              = bt_mcp_system_flag( $args, 'dry_run', false );
+	$dry_run              = array_key_exists( 'dry_run', $args ) ? BT_MCP_Risk::truthy( $args['dry_run'] ) : false;
 	$include_object_cache = bt_mcp_system_flag( $args, 'include_object_cache', false );
 	$include_cdn          = bt_mcp_system_flag( $args, 'include_cdn', false );
 

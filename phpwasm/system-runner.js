@@ -18,6 +18,7 @@ const TESTS = path.join(__dirname, 'system-tests.php');
 const SOURCES = [
   '../bt-mcp-args.php', // shared unknown-arg validator, always loaded by bt-mcp.php
   '../bt-mcp-redact.php', // shared secret-key test, always loaded by bt-mcp.php
+  '../class-bt-mcp-risk-rules.php', // dry_run reading shared with the classifier
   'class-bt-mcp-handlers-system-base.php',
   'class-bt-mcp-handlers-cache-urls.php',
   'class-bt-mcp-handlers-cache-system.php',

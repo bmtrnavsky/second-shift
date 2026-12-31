@@ -97,6 +97,7 @@ function bt_mcp_test_reset() {
 		'edit_comment'      => true,
 		'moderate_comments' => true,
 		'manage_options'    => true,
+		'list_users'        => true,
 		'upload_files'      => true,
 		'edit_post_meta'    => true,
 	);

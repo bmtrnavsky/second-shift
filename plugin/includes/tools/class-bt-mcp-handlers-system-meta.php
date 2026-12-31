@@ -25,10 +25,11 @@
  * OAuth client ids, token ids and a client IP and returns all of them to
  * manage_options. BT-MCP's table stores a SHA-256 argument hash only, so the
  * handler returns that hash. The IP is the one field that must not leak: the
- * catalog gate for wp_audit_list is `read`, so a subscriber may call it; the
- * handler therefore shows a caller only their OWN rows, withholds the IP
- * entirely unless the caller is an administrator AND asks with include_ip, and
- * even then masks the host part. Raising the catalog cap to manage_options is
+ * the catalog gate for wp_audit_list is `read`, so a subscriber may call it; the
+ * handler therefore shows a caller only their OWN rows unless the caller is
+ * the designated administrator user, withholds the IP entirely unless that
+ * administrator asks with include_ip, and even then masks the host part.
+ * Raising the catalog cap to manage_options is
  * NEEDS-DECISION B7-D2, not something this batch can do (PORT-PLAN section 7
  * item 4).
  *
@@ -89,7 +90,7 @@ function bt_mcp_handle_wp_audit_list( $args ) {
 		return $unknown;
 	}
 
-	$is_admin = current_user_can( 'manage_options' );
+	$is_admin = (int) get_current_user_id() === (int) BT_MCP_Capabilities::admin_user_id() && current_user_can( 'manage_options' );
 	$limit    = bt_mcp_system_bounded_int( $args, 'limit', 50, 1, BT_MCP_SYSTEM_AUDIT_MAX );
 	$offset   = bt_mcp_system_bounded_int( $args, 'offset', 0, 0, 100000 );
 
@@ -156,7 +157,9 @@ function bt_mcp_handle_wp_audit_list( $args ) {
 		$before_id = $parsed;
 	}
 	if ( 0 === $before_id ) {
-		$before_id = BT_MCP_Audit::max_id();
+		// Only the owner gets the global paging cursor; a non-owner stays at
+		// 0 so the newest id of another account is never disclosed.
+		$before_id = $is_admin ? BT_MCP_Audit::max_id() : 0;
 	}
 	if ( $before_id > 0 ) {
 		$filters['before_id'] = $before_id;
@@ -170,15 +173,26 @@ function bt_mcp_handle_wp_audit_list( $args ) {
 
 	$items = array();
 	foreach ( $rows as $row ) {
+		$tool_name = isset( $row['tool_name'] ) ? (string) $row['tool_name'] : '';
+		$detail    = isset( $row['detail'] ) ? (string) $row['detail'] : '';
+		$target    = isset( $row['target'] ) ? (string) $row['target'] : '';
+		$args_hash = isset( $row['args_hash'] ) ? (string) $row['args_hash'] : '';
+		if ( 'bt-mcp/admin-pin' === $tool_name ) {
+			// Pin rows name the allowed account and password prefix; MCP
+			// must not expose who is on the allowed-account list.
+			$detail    = 'pin settings changed';
+			$target    = '';
+			$args_hash = '';
+		}
 		$item = array(
 			'id'         => (int) $row['id'],
 			'logged_at'  => isset( $row['logged_at'] ) ? (string) $row['logged_at'] : null,
-			'tool_name'  => isset( $row['tool_name'] ) ? (string) $row['tool_name'] : '',
+			'tool_name'  => $tool_name,
 			'result'     => isset( $row['result'] ) ? (string) $row['result'] : '',
 			'user_id'    => isset( $row['user_id'] ) ? (int) $row['user_id'] : 0,
-			'args_hash'  => isset( $row['args_hash'] ) ? (string) $row['args_hash'] : '',
-			'target'     => bt_mcp_system_redact( isset( $row['target'] ) ? (string) $row['target'] : '' ),
-			'detail'     => bt_mcp_system_redact( isset( $row['detail'] ) ? (string) $row['detail'] : '' ),
+			'args_hash'  => $args_hash,
+			'target'     => bt_mcp_system_redact( $target ),
+			'detail'     => bt_mcp_system_redact( $detail ),
 		);
 		if ( $ip_allowed && ! empty( $row['ip'] ) ) {
 			$item['ip'] = bt_mcp_system_mask_ip( (string) $row['ip'] );
@@ -222,11 +236,24 @@ function bt_mcp_handle_wp_list_disabled_tools( $args ) {
 		return $unknown;
 	}
 
+	$off   = class_exists( 'BT_MCP_Mail_File_Switches' ) && BT_MCP_Mail_File_Switches::is_on( 'snippet_tools_off' );
+	$offed = array();
+	if ( $off ) {
+		$catalog = bt_mcp_get_tool_catalog();
+		foreach ( $catalog as $name => $def ) {
+			if ( isset( $def['domain'] ) && 'snippets' === $def['domain'] ) {
+				$offed[] = $name;
+			}
+		}
+		sort( $offed );
+	}
 	$reply = array(
-		'mechanism' => 'admin-user-pin',
-		'count'     => 0,
-		'tools'     => array(),
-		'note'      => 'Second Shift MCP has no on/off switch and this tool cannot switch anything on. Catalog-dangerous tools are not disabled; they are pinned to the single admin user (option bt_mcp_admin_user), so every other user is refused with 403 bt_mcp_admin_only.',
+		'mechanism' => $off ? 'owner-switch' : 'admin-user-pin',
+		'count'     => count( $offed ),
+		'tools'     => $offed,
+		'note'      => $off
+			? 'The owner turned the code snippet tools off in Second Shift settings; snippets already running keep working. Other tools are not disabled: catalog-dangerous tools are pinned to the single admin user (option bt_mcp_admin_user), so every other user is refused with 403 bt_mcp_admin_only.'
+			: 'Second Shift MCP has no general on/off switch and this tool cannot switch anything on. Catalog-dangerous tools are not disabled; they are pinned to the single admin user (option bt_mcp_admin_user), so every other user is refused with 403 bt_mcp_admin_only. The owner can turn the code snippet tools off in Second Shift settings.',
 	);
 
 	if ( current_user_can( 'manage_options' ) && bt_mcp_system_flag( $args, 'include_gated', true ) ) {

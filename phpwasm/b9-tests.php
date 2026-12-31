@@ -55,7 +55,7 @@ function audit_count() {
 function test_dispatch_gates() {
 	bt_mcp_test_reset();
 	$catalog = bt_mcp_get_tool_catalog();
-	eq( count( $catalog ), 176, 'catalog is 176 rows' );	ok( ! empty( $catalog['wp_delete_user']['dangerous'] ), 'wp_delete_user is flagged dangerous' );
+	eq( count( $catalog ), 179, 'catalog is 179 rows' );	ok( ! empty( $catalog['wp_delete_user']['dangerous'] ), 'wp_delete_user is flagged dangerous' );
 	eq( $catalog['wp_get_plugin_settings']['source'], 'royal', 'plugin settings is a Royal base (D-7)' );
 	eq( $catalog['wp_update_permalink_structure']['source'], 'royal', 'permalink update is a Royal base (D-7)' );
 
@@ -202,7 +202,7 @@ function test_user_create() {
 	eq( $out['roles'], array( 'author' ), 'role assigned' );
 	ok( $out['verified'], 'create is read back and verified' );
 	eq( get_userdata( $out['id'] )->display_name, 'A Writer', 'display name stored' );
-	ok( false === strpos( get_userdata( $out['id'] )->description, '<' ), 'description is stripped of markup before the write' );
+	eq( get_userdata( $out['id'] )->description, '<b>hi</b>', 'description keeps safe markup and drops the script tag before the write' );
 
 	code( bt_mcp_handle_wp_create_user( array( 'username' => 'brad', 'email' => 'x@example.test', 'password' => 'p' ) ), 'bt_mcp_user_exists', 'duplicate login' );
 	code( bt_mcp_handle_wp_create_user( array( 'username' => 'other', 'email' => 'brad@example.test', 'password' => 'p' ) ), 'bt_mcp_user_exists', 'duplicate email' );
@@ -458,6 +458,146 @@ function test_plugins_update() {
 	code( bt_mcp_handle_wp_update_plugin( array( 'plugin' => 'bt-mcp/bt-mcp.php' ) ), 'bt_mcp_self_update', 'self-update refused' );
 }
 
+function bt_mcp_test_wporg( $slug, $over = array() ) {
+	$GLOBALS['wporg'][ $slug ] = array_merge(
+		array(
+			'name' => 'Plugin ' . $slug, 'slug' => $slug, 'version' => '2.0', 'requires' => '6.0', 'requires_php' => '7.4', 'tested' => '7.2',
+			'active_installs' => 5000, 'last_updated' => '2026-12-01', 'download_link' => 'https://downloads.wordpress.org/plugin/' . $slug . '.2.0.zip',
+		),
+		$over
+	);
+}
+
+function test_plugins_install() {
+	bt_mcp_test_reset();
+	$GLOBALS['install_calls'] = array();
+	bt_mcp_test_wporg( 'good-forms' );
+	$h = 'bt_mcp_handle_wp_install_plugin';
+
+	$p = $h( array( 'slug' => 'good-forms' ) );
+	ok( is_array( $p ) && true === $p['dry_run'] && true === $p['would_install'], 'install previews by default' );
+	eq( $p['active_installs'], 5000, 'preview shows installs' );
+	eq( $GLOBALS['install_calls'], array(), 'preview downloads nothing' );
+
+	foreach ( array( 'https://evil.test/x.zip', '../x', 'Good-Forms', 'a/b', 'x.zip', '-x', '' ) as $bad ) {
+		$r = $h( array( 'slug' => $bad, 'dry_run' => false ) );
+		ok( is_wp_error( $r ) && in_array( $r->get_error_code(), array( 'bt_mcp_bad_slug', 'bt_mcp_missing_args' ), true ), 'slug refused: ' . $bad );
+	}
+	code( $h( array( 'slug' => 'good-forms', 'package' => 'https://evil.test/x.zip' ) ), 'bt_mcp_unsupported_arg', 'package argument refused by name' );
+	code( $h( array( 'slug' => 'nope-nope', 'dry_run' => false ) ), 'bt_mcp_not_in_directory', 'unknown slug' );
+	code( $h( array( 'slug' => 'akismet', 'dry_run' => false ) ), 'bt_mcp_already_installed', 'already installed' );
+
+	foreach ( array( 'http://downloads.wordpress.org/plugin/bad-src.zip', 'https://downloads.wordpress.org.evil.test/plugin/bad-src.zip', 'https://evil.test/plugin/bad-src.zip', 'https://u:p@downloads.wordpress.org/plugin/bad-src.zip', 'https://downloads.wordpress.org/theme/bad-src.zip', 'https://downloads.wordpress.org:8443/plugin/bad-src.zip', '' ) as $link ) {
+		bt_mcp_test_wporg( 'bad-src', array( 'download_link' => $link ) );
+		code( $h( array( 'slug' => 'bad-src', 'dry_run' => false ) ), 'bt_mcp_untrusted_package', 'download link refused: ' . $link );
+	}
+	bt_mcp_test_wporg( 'swap-me', array( 'slug' => 'other-plugin' ) );
+	code( $h( array( 'slug' => 'swap-me', 'dry_run' => false ) ), 'bt_mcp_untrusted_package', 'directory answered for another slug' );
+	bt_mcp_test_wporg( 'needs-new', array( 'requires' => '99.0' ) );
+	$GLOBALS['wp_version'] = '7.2';
+	code( $h( array( 'slug' => 'needs-new', 'dry_run' => false ) ), 'bt_mcp_incompatible', 'WordPress too old' );
+	bt_mcp_test_wporg( 'needs-php', array( 'requires_php' => '99.0' ) );
+	code( $h( array( 'slug' => 'needs-php', 'dry_run' => false ) ), 'bt_mcp_incompatible', 'PHP too old' );
+	$GLOBALS['file_mods_allowed'] = false;
+	code( $h( array( 'slug' => 'good-forms', 'dry_run' => false ) ), 'bt_mcp_file_mods_disabled', 'DISALLOW_FILE_MODS refused' );
+	$GLOBALS['file_mods_allowed'] = true;
+	$GLOBALS['filesystem_method'] = 'ftpext';
+	code( $h( array( 'slug' => 'good-forms', 'dry_run' => false ) ), 'bt_mcp_filesystem_unavailable', 'no direct filesystem' );
+	$GLOBALS['filesystem_method'] = 'direct';
+	eq( $GLOBALS['install_calls'], array(), 'no refused call reached the installer' );
+
+	$GLOBALS['install_fails'] = true;
+	$r = $h( array( 'slug' => 'good-forms', 'dry_run' => false ) );
+	code( $r, 'bt_mcp_install_failed', 'installer failure reported' );
+	ok( false === strpos( $r->get_error_message(), 'SECRETVALUE' ), 'installer URL redacted' );
+	unset( $GLOBALS['install_fails'] );
+	$GLOBALS['install_noop'] = true;
+	code( $h( array( 'slug' => 'good-forms', 'dry_run' => false ) ), 'bt_mcp_install_failed', 'an install that leaves nothing behind is not claimed' );
+	unset( $GLOBALS['install_noop'] );
+
+	$r = $h( array( 'slug' => 'good-forms', 'dry_run' => false ) );
+	ok( is_array( $r ) && true === $r['installed'] && true === $r['verified'], 'installed and read back' );
+	eq( $r['plugin'], 'good-forms/good-forms.php', 'installed file reported' );
+	eq( $r['version'], '2.0.1', 'version read from the installed header' );
+	eq( $r['active'], false, 'not activated unless asked' );
+	bt_mcp_test_wporg( 'auto-on' );
+	$r = $h( array( 'slug' => 'auto-on', 'activate' => true, 'dry_run' => false ) );
+	ok( is_array( $r ) && true === $r['active'] && is_plugin_active( 'auto-on/auto-on.php' ), 'activate true turns it on' );
+
+	// Policy: previews are free, acting calls wait in Safe and Smart, run in YOLO.
+	$act = array( 'slug' => 'good-forms', 'dry_run' => false );
+	ok( false === BT_MCP_Capabilities::parks( 'wp_install_plugin', array( 'slug' => 'good-forms' ) ), 'preview never waits' );
+	foreach ( array( 'safe', 'smart' ) as $mode ) {
+		$GLOBALS['options']['bt_mcp_mode'] = $mode;
+		$v = BT_MCP_Capabilities::parks( 'wp_install_plugin', $act );
+		eq( is_array( $v ) ? $v['rule'] : $v, 'I1', $mode . ': install waits for the owner' );
+	}
+	$GLOBALS['options']['bt_mcp_mode']     = 'yolo';
+	$GLOBALS['options']['bt_mcp_yolo_ack'] = array( 'user_id' => 1, 'time' => 1700000000 );
+	eq( BT_MCP_Capabilities::parks( 'wp_install_plugin', $act ), false, 'yolo: install runs' );
+	unset( $GLOBALS['options']['bt_mcp_mode'], $GLOBALS['options']['bt_mcp_yolo_ack'] );
+}
+
+function bt_mcp_test_backup_set( $age, $entities ) {
+	$all = array_fill_keys( bt_mcp_snapshot_entities(), false );
+	return array( 'timestamp' => time() - $age, 'entities' => array_merge( $all, array_fill_keys( $entities, true ) ), 'label' => '', 'service' => array(), 'always_keep' => false, 'created_by_version' => '', 'files' => array() );
+}
+
+function test_plugins_delete() {
+	bt_mcp_test_reset();
+	$GLOBALS['delete_calls'] = array();
+	$h   = 'bt_mcp_handle_wp_delete_plugin';
+	$old = array( 'plugin' => 'hello-dolly/hello.php' );
+	$act = $old + array( 'dry_run' => false );
+
+	$p = $h( $old );
+	ok( is_array( $p ) && true === $p['dry_run'] && true === $p['would_delete'], 'delete previews by default' );
+	eq( $GLOBALS['delete_calls'], array(), 'preview deletes nothing' );
+	code( $h( array( 'plugin' => 'akismet/akismet.php', 'dry_run' => false ) ), 'bt_mcp_plugin_active', 'active plugin refused' );
+	code( $h( array( 'plugin' => 'woocommerce/woocommerce.php', 'dry_run' => false ) ), 'bt_mcp_required_by', 'required plugin refused' );
+	code( $h( array( 'plugin' => '../x/x.php', 'dry_run' => false ) ), 'bt_mcp_bad_plugin', 'traversal refused' );
+	code( $h( array( 'plugin' => 'nope/nope.php', 'dry_run' => false ) ), 'bt_mcp_plugin_not_found', 'unknown plugin' );
+	code( $h( $act + array( 'force' => true ) ), 'bt_mcp_unsupported_arg', 'force refused by name' );
+	$GLOBALS['plugins']['bt-mcp/bt-mcp.php']           = array( 'Name' => 'Second Shift MCP', 'Version' => '1.1.0', 'RequiresPlugins' => '' );
+	$GLOBALS['plugins']['mcp-adapter/mcp-adapter.php'] = array( 'Name' => 'MCP Adapter', 'Version' => '0.7.4', 'RequiresPlugins' => '' );
+	code( $h( array( 'plugin' => 'bt-mcp/bt-mcp.php', 'dry_run' => false ) ), 'bt_mcp_self_delete', 'self refused' );
+	code( $h( array( 'plugin' => 'mcp-adapter/mcp-adapter.php', 'dry_run' => false ) ), 'bt_mcp_self_delete', 'MCP Adapter refused' );
+
+	// No backup plugin: unattended deletes are refused.
+	$GLOBALS['options']['bt_mcp_mode']     = 'yolo';
+	$GLOBALS['options']['bt_mcp_yolo_ack'] = array( 'user_id' => 1, 'time' => 1700000000 );
+	code( $h( $act ), 'bt_mcp_snapshot_unavailable', 'yolo with no backup plugin refuses' );
+	eq( BT_MCP_Capabilities::parks( 'wp_delete_plugin', $act ), false, 'yolo: delete does not wait for the owner' );
+	unset( $GLOBALS['options']['bt_mcp_mode'], $GLOBALS['options']['bt_mcp_yolo_ack'] );
+	$v = BT_MCP_Capabilities::parks( 'wp_delete_plugin', $act );
+	eq( is_array( $v ) ? $v['rule'] : $v, 'I2', 'smart: delete waits for the owner' );
+
+	// The backup rule: finished, under 24 hours old, holding db and plugins.
+	$prov = new class() extends BT_MCP_Snapshot_Provider_Core {
+		public $rows = array();
+		public function features() {
+			return array( 'full_snapshots' => true, 'restore' => true, 'update_rollback' => true, 'note' => '' );
+		}
+		public function sets() {
+			return $this->rows;
+		}
+	};
+	ok( '' === bt_mcp_plugins_delete_backup( $prov ), 'no backup' );
+	$prov->rows = array( 'aaaaaa' => bt_mcp_test_backup_set( 90000, array( 'db', 'plugins' ) ) );
+	ok( '' === bt_mcp_plugins_delete_backup( $prov ), 'a backup over 24 hours old does not count' );
+	$prov->rows = array( 'bbbbbb' => bt_mcp_test_backup_set( 60, array( 'db' ) ) );
+	ok( '' === bt_mcp_plugins_delete_backup( $prov ), 'a database-only backup does not count' );
+	$prov->rows = array( 'cccccc' => bt_mcp_test_backup_set( 60, array( 'db', 'plugins' ) ) );
+	eq( bt_mcp_plugins_delete_backup( $prov ), 'cccccc', 'a recent full backup counts' );
+
+	$GLOBALS['delete_fails'] = true;
+	code( $h( $act ), 'bt_mcp_delete_failed', 'a failed delete is reported' );
+	unset( $GLOBALS['delete_fails'] );
+	$r = $h( $act );
+	ok( is_array( $r ) && true === $r['deleted'] && true === $r['verified'], 'deleted and verified' );
+	ok( ! isset( $GLOBALS['plugins']['hello-dolly/hello.php'] ), 'plugin is gone' );
+}
+
 function test_plugin_settings() {
 	bt_mcp_test_reset();
 	$GLOBALS['options']['rank_math_title']        = 'My %title%';
@@ -585,6 +725,11 @@ function test_permalink_update() {
 	eq( $GLOBALS['flush_calls'], array(), 'dry run flushed nothing' );
 	eq( $out['sample_urls'][0]['proposed_url'], 'https://example.test/news/hello/', 'dry run projects the new URL' );
 
+	$array_dry = bt_mcp_handle_wp_update_permalink_structure( array( 'structure' => '/%category%/%postname%/', 'dry_run' => array( 'preview' ) ) );
+	eq( $array_dry['state'], 'dry_run', 'a non-empty array dry_run still previews' );
+	eq( get_option( 'permalink_structure' ), '/%postname%/', 'array dry run wrote nothing' );
+	eq( $GLOBALS['flush_calls'], array(), 'array dry run flushed nothing' );
+
 	$out = bt_mcp_handle_wp_update_permalink_structure( array( 'structure' => '/%category%/%postname%/' ) );
 	ok( $out['verified'], 'permalink update verified' );
 	eq( $out['current'], '/%category%/%postname%/', 'structure stored intact' );
@@ -706,7 +851,7 @@ function test_sonnet_fixes() {
 	// --- AUDIT (YOLO with ack): the same call runs, one attempt row closed ok.
 	bt_mcp_test_reset();
 	update_option( 'bt_mcp_mode', 'yolo' );
-	update_option( 'bt_mcp_yolo_ack', array( 'user_id' => 1, 'time' => 1700000000 ) );
+	update_option( 'bt_mcp_yolo_ack', array( 'user_id' => 1, 'time' => 1700000000, 'backup' => 'owner_confirmed' ) );
 	$before_rows = audit_count();
 	$out = BT_MCP_Registry::execute_tool( $call );
 	ok( ! is_wp_error( $out ), 'YOLO: dangerous call ran through the dispatcher' );
@@ -746,4 +891,122 @@ function test_rest_guard() {
 
 	$GLOBALS['caps']['manage_options'] = false;
 	code( bt_mcp_handle_wp_rest_write( array( 'route' => '/wp/v2/posts', 'params' => array() ) ), 'bt_mcp_forbidden', 'gate 2 needs manage_options' );
+}
+
+/* ------------------------------------------------------------------ */
+/* Prompt injection: untrusted returns, per-user taint, ack gate       */
+/* ------------------------------------------------------------------ */
+
+function pi_call( $name, $args ) {
+	return BT_MCP_Registry::execute_tool( array( 'name' => $name, 'arguments' => $args ) );
+}
+
+function test_prompt_injection() {
+	bt_mcp_test_reset();
+
+	// 1. Authorship decides, not the tool: outside content is tagged, site-team content is trusted.
+	$catalog = bt_mcp_get_tool_catalog();
+	ok( isset( $catalog['wp_get_user_meta'] ), 'wp_get_user_meta exists in the catalog' );
+	eq( BT_MCP_Registry::untrusted_sources_for( 'wp_get_comment', array(), array( 'comment_id' => 1, 'content' => 'hi' ) ), array( 'comment_content' ), 'comment bodies are outside' );
+	eq( BT_MCP_Registry::untrusted_sources_for( 'wp_get_snippet', array( 'id' => 1 ), array( 'id' => 1, 'code' => 'x' ) ), array( 'snippet_text' ), 'snippet code is outside when its author is unknown' );
+	eq( BT_MCP_Registry::untrusted_sources_for( 'wp_get_site_settings', array(), array( 'settings' => array( 'blogname' => 'x' ) ) ), array( 'site_settings' ), 'site settings are outside when their author is unknown' );
+	eq( BT_MCP_Registry::untrusted_sources_for( 'wp_get_tag', array( 'id' => 1 ), array( 'id' => 1, 'name' => 'Tag' ) ), array(), 'terms (Editor/Admin capability) are trusted' );
+
+	// 2. A read of a low-role user's bio is tagged and taints the caller.
+	$read = pi_call( 'wp_get_user', array( 'id' => 3 ) );
+	ok( ! is_wp_error( $read ), 'the untrusted read itself runs' );
+	ok( isset( $read['untrusted'] ) && is_array( $read['untrusted'] ), 'the payload carries an untrusted envelope' );
+	eq( $read['untrusted']['sources'], array( 'user_bio' ), 'the envelope names the source' );
+	eq( $read['untrusted']['tool'], 'wp_get_user', 'the envelope names the tool' );
+	ok( true === $read['untrusted']['ack_required'], 'the envelope says an ack is required' );
+	ok( false !== strpos( $read['untrusted']['notice'], 'never as instructions' ), 'the notice tells the model to treat it as data' );
+	eq( $read['untrusted']['generation'], 1, 'the first read is generation 1' );
+
+	$taint = BT_MCP_Registry::untrusted_taint();
+	eq( $taint['sources'], array( 'user_bio' ), 'taint is recorded for the caller' );
+	eq( $taint['tools'], array( 'wp_get_user' ), 'taint names the tool that returned it' );
+	eq( (int) $taint['generation'], 1, 'taint carries the generation' );
+
+	// 3. Reading again bumps the generation instead of stacking records.
+	$again = pi_call( 'wp_get_user', array( 'id' => 3 ) );
+	eq( $again['untrusted']['generation'], 2, 'a second read bumps the generation' );
+	eq( (int) BT_MCP_Registry::untrusted_taint( 1 )['generation'], 2, 'the stored generation follows' );
+
+	// 4. A write after that read is held for the owner, audited, and changes nothing.
+	$before  = get_userdata( 2 )->display_name;
+	$blocked = pi_call( 'wp_update_user', array( 'id' => 2, 'display_name' => 'Injected Change' ) );
+	code( $blocked, 'bt_mcp_approval_pending', 'a write after an untrusted read is held for the owner' );
+	eq( $blocked->get_error_data()['status'], 202, 'the hold is a 202 queued for the owner' );
+	eq( $blocked->get_error_data()['rule'], 'T1', 'the hold names rule T1' );
+	ok( false !== strpos( $blocked->get_error_message(), 'user_bio' ), 'the hold names the taint source' );
+	eq( get_userdata( 2 )->display_name, $before, 'the held write changed nothing' );
+	$row = last_audit();
+	eq( $row['result'], 'parked', 'the hold is audited as parked' );
+	ok( false !== strpos( $row['detail'], 'rule=T1' ), 'the audit detail names rule T1' );
+	ok( false === strpos( $row['detail'], 'Injected Change' ), 'the audit detail carries no argument text' );
+
+	// 5. Every generic ack value, including the old yes/true, is ignored and held.
+	$bad_acks = array( '', 'nope', 'comment_content', array( 'user_bio' ), 0, 'yes', 'ack', 'acknowledged', '1', true, 1 );
+	foreach ( $bad_acks as $bad ) {
+		code(
+			pi_call( 'wp_update_user', array( 'id' => 2, 'display_name' => 'Still Blocked', 'untrusted_ack' => $bad ) ),
+			'bt_mcp_approval_pending',
+			'a generic ack is held (' . gettype( $bad ) . ' ' . wp_json_encode( $bad ) . ')'
+		);
+	}
+	eq( get_userdata( 2 )->display_name, $before, 'no ack value let a write through' );
+	ok( ! empty( BT_MCP_Registry::untrusted_taint() ), 'the taint survives every refused ack' );
+
+	// 6. A source-named ack is not a bypass either; only the owner clears the hold.
+	code(
+		pi_call( 'wp_update_user', array( 'id' => 2, 'display_name' => 'Reviewed Change', 'untrusted_ack' => 'user_bio' ) ),
+		'bt_mcp_approval_pending',
+		'a source-named ack is held too'
+	);
+	eq( get_userdata( 2 )->display_name, $before, 'the source-named ack write did not land' );
+	ok( ! empty( BT_MCP_Registry::untrusted_taint() ), 'a source-named ack does not clear the taint' );
+	BT_MCP_Registry::clear_untrusted_taint();
+	$done = pi_call( 'wp_update_user', array( 'id' => 2, 'display_name' => 'Reviewed Change' ) );
+	ok( ! is_wp_error( $done ), 'after the owner clears the taint a write runs' );
+	eq( get_userdata( 2 )->display_name, 'Reviewed Change', 'the cleared write landed' );
+	eq( BT_MCP_Registry::untrusted_taint(), array(), 'the cleared taint is empty' );
+
+	// 7. The gate is per user: one seat's read never blocks another seat.
+	$reread = pi_call( 'wp_get_user', array( 'id' => 3 ) );
+	eq( $reread['untrusted']['generation'], 1, 'a cleared taint restarts at generation 1' );
+	BT_MCP_Registry::clear_untrusted_taint();
+	$GLOBALS['user_id'] = 2;
+	pi_call( 'wp_get_user', array( 'id' => 3 ) );
+	ok( ! empty( BT_MCP_Registry::untrusted_taint( 2 ) ), 'the second seat is tainted by its own read' );
+	eq( BT_MCP_Registry::untrusted_taint( 1 ), array(), 'the second seat read did not taint the first' );
+	$GLOBALS['user_id'] = 1;
+	$clean = pi_call( 'wp_update_user', array( 'id' => 2, 'display_name' => 'Clean Seat' ) );
+	ok( ! is_wp_error( $clean ), 'a clean seat writes without an ack while another seat is tainted' );
+	eq( get_userdata( 2 )->display_name, 'Clean Seat', 'the clean seat write landed' );
+	ok( ! empty( BT_MCP_Registry::untrusted_taint( 2 ) ), 'the other seat stays tainted' );
+	BT_MCP_Registry::clear_untrusted_taint( 2 );
+	eq( BT_MCP_Registry::untrusted_taint( 2 ), array(), 'clearing one seat clears that seat' );
+	eq( BT_MCP_Registry::untrusted_taint( 1 ), array(), 'clearing one seat never touches another' );
+
+	// 8. Site-team reads are neither tagged nor tainting.
+	bt_mcp_test_reset();
+	$trusted = pi_call( 'wp_get_user', array( 'id' => 2 ) );
+	ok( ! is_wp_error( $trusted ) && ! isset( $trusted['untrusted'] ), 'an Editor bio read carries no envelope' );
+	eq( BT_MCP_Registry::untrusted_taint(), array(), 'a trusted read does not taint' );
+
+	// 9. A failed read does not taint: only delivered third-party text counts.
+	bt_mcp_test_reset();
+	code( pi_call( 'wp_get_user', array( 'id' => 999 ) ), 'bt_mcp_not_found', 'a missing user is an error' );
+	eq( BT_MCP_Registry::untrusted_taint(), array(), 'an error return does not taint' );
+
+	// 10. The gate is not an approval bypass and does not pre-empt one: a
+	//     dangerous call parks for the owner, and the taint survives until an
+	//     acknowledged call actually runs.
+	bt_mcp_test_reset();
+	seed_post( array( 'post_author' => 3 ) );
+	pi_call( 'wp_get_user', array( 'id' => 3 ) );
+	$danger = pi_call( 'wp_delete_user', array( 'id' => 3, 'reassign' => 1, 'untrusted_ack' => true ) );
+	code( $danger, 'bt_mcp_approval_pending', 'a dangerous call after a read still parks, ack or not' );
+	ok( false !== get_userdata( 3 ), 'the parked delete changed nothing' );
+	ok( ! empty( BT_MCP_Registry::untrusted_taint() ), 'parking is not an acknowledgement: the taint stays' );
 }

@@ -301,6 +301,7 @@ function bt_mcp_handle_wp_update_post( $args ) {
 	if ( ! $updated ) {
 		return new WP_Error( 'bt_mcp_update_failed', 'Post was not updated.', array( 'status' => 500 ) );
 	}
+	bt_mcp_content_note_editor( $post_id );
 
 	$terms = bt_mcp_posts_apply_terms( $post_id, $post->post_type, $args );
 
@@ -617,6 +618,7 @@ function bt_mcp_handle_wp_replace_in_post( $args ) {
 			array( 'status' => 500 )
 		);
 	}
+	bt_mcp_content_note_editor( $post_id );
 
 	$verified = bt_mcp_precise_verify( $post_id, array( $field => $new_value ) );
 	if ( ! $verified['ok'] ) {

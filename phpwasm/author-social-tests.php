@@ -115,7 +115,7 @@ function test_as_catalog() {
 
 	ok( isset( $catalog['wp_get_author_social'] ), 'wp_get_author_social is catalogued' );
 	ok( isset( $catalog['wp_update_author_social'] ), 'wp_update_author_social is catalogued' );
-	eq( count( $catalog ), 176, 'catalog is 176 tools' );
+	eq( count( $catalog ), 179, 'catalog is 179 tools' );
 
 	$get = isset( $catalog['wp_get_author_social'] ) ? $catalog['wp_get_author_social'] : array();
 	eq( isset( $get['domain'] ) ? $get['domain'] : '', 'users', 'get lives in the users domain' );
@@ -126,7 +126,7 @@ function test_as_catalog() {
 	ok( ! empty( $set['dangerous'] ), 'update is flagged dangerous' );
 	ok( ! empty( $set['writes'] ), 'update is flagged as a write' );
 	ok( ! empty( $set['dry_run_default'] ), 'update is dry-run by default' );
-	ok( ! empty( $set['requires_interaction'] ), 'update requires interaction' );
+	ok( empty( $set['requires_interaction'] ), 'update is no longer requires_interaction (rule A3 instead)' );
 	eq( isset( $set['capture'] ) ? $set['capture'] : '', 'bt_mcp_capture_author_social', 'update declares its capture function' );
 }
 

@@ -28,7 +28,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-require_once __DIR__ . '/class-bt-mcp-handlers-system-base.php';
+require_once __DIR__ . '/../tools/class-bt-mcp-handlers-system-base.php';
 
 if ( ! defined( 'BT_MCP_SNIPPET_MAX_CODE' ) ) {
 	define( 'BT_MCP_SNIPPET_MAX_CODE', 262144 );
@@ -355,6 +355,9 @@ function bt_mcp_snippets_gate( $tool, $write ) {
 			return new WP_Error( 'bt_mcp_forbidden', 'Changing snippets needs the unfiltered_html capability, because snippets put raw code on the site.', array( 'status' => 403 ) );
 		}
 	}
+	if ( class_exists( 'BT_MCP_Mail_File_Switches' ) && BT_MCP_Mail_File_Switches::is_on( 'snippet_tools_off' ) ) {
+		return new WP_Error( 'bt_mcp_snippet_tools_off', 'Code snippet tools are turned off in Second Shift settings. Snippets already running keep working. Nothing was changed.', array( 'status' => 409 ) );
+	}
 	$reason = BT_MCP_Snippets_Adapter::unavailable_reason();
 	if ( '' !== $reason ) {
 		return new WP_Error(
@@ -676,50 +679,10 @@ function bt_mcp_snippets_probe_urls( $scope ) {
  * @return array {state ok|failed|unknown, checks[]}
  */
 function bt_mcp_snippets_probe( $scope ) {
-	$checks = array();
-	$state  = 'ok';
-	foreach ( bt_mcp_snippets_probe_urls( $scope ) as $url ) {
-		$target   = add_query_arg( 'bt_mcp_health', substr( md5( uniqid( '', true ) ), 0, 8 ), $url );
-		$response = wp_remote_get(
-			$target,
-			array(
-				'timeout'     => 10,
-				'redirection' => 3,
-				'sslverify'   => apply_filters( 'https_local_ssl_verify', false ), // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- core's own filter.
-				'headers'     => array( 'Cache-Control' => 'no-cache' ),
-			)
-		);
-		$path = (string) wp_parse_url( $url, PHP_URL_PATH );
-		$path = '' === $path ? '/' : $path;
-		if ( is_wp_error( $response ) ) {
-			$checks[] = array(
-				'path'   => $path,
-				'status' => null,
-				'state'  => 'unknown',
-				'detail' => 'loopback request failed: ' . bt_mcp_system_plain_text( $response->get_error_message(), 120 ),
-			);
-			if ( 'failed' !== $state ) {
-				$state = 'unknown';
-			}
-			continue;
-		}
-		$status = (int) wp_remote_retrieve_response_code( $response );
-		$body   = (string) wp_remote_retrieve_body( $response );
-		$broken = $status >= 500 || false !== stripos( $body, 'There has been a critical error on this website' );
-		$checks[] = array(
-			'path'   => $path,
-			'status' => $status,
-			'state'  => $broken ? 'failed' : 'ok',
-			'detail' => $broken ? ( $status >= 500 ? 'HTTP ' . $status : 'critical-error page' ) : '',
-		);
-		if ( $broken ) {
-			$state = 'failed';
-		}
+	if ( ! class_exists( 'BT_MCP_Site_Check' ) ) {
+		require_once BT_MCP_DIR . 'includes/class-bt-mcp-site-check.php';
 	}
-	return array(
-		'state'  => $state,
-		'checks' => $checks,
-	);
+	return BT_MCP_Site_Check::probe_urls( bt_mcp_snippets_probe_urls( $scope ) );
 }
 
 /**
@@ -1250,24 +1213,46 @@ function bt_mcp_handle_wp_activate_snippet( $args ) {
 		);
 	}
 
-	$pre = null;
-	if ( $health ) {
-		$pre = bt_mcp_snippets_probe( $scope );
-		if ( 'failed' === $pre['state'] ) {
+	$targets = $health ? BT_MCP_Site_Check::targets_from_urls( bt_mcp_snippets_probe_urls( $scope ) ) : null;
+	$guard   = BT_MCP_Change_Guard::begin_snippet( $id, $targets );
+	if ( is_wp_error( $guard ) ) {
+		return $guard;
+	}
+	if ( $health && is_array( $guard['before'] ) ) {
+		$pre_state  = (string) $guard['before']['state'];
+		$pre_checks = BT_MCP_Site_Check::checks_from_snapshot( $guard['before'] );
+		if ( 'failed' === $pre_state ) {
+			BT_MCP_Change_Guard::cancel_change( $guard );
 			return new WP_Error(
 				'bt_mcp_snippet_site_unhealthy',
 				'The site already fails before this snippet is switched on, so a health check could not tell whether the snippet is safe. Fix the site first, or repeat with health_check false. Nothing was changed.',
-				array( 'status' => 409, 'checks' => $pre['checks'] )
+				array( 'status' => 409, 'checks' => $pre_checks )
 			);
 		}
+		if ( 'unknown' === $pre_state ) {
+			BT_MCP_Change_Guard::cancel_change( $guard );
+			return new WP_Error(
+				'bt_mcp_snippet_site_unknown',
+				'The site could not be checked before this snippet was switched on (it may be busy or slow), so nothing was changed. Try again when the site is answering.',
+				array( 'status' => 409, 'checks' => $pre_checks )
+			);
+		}
+	}
+	$lock_ok = BT_MCP_Change_Guard::ensure_lock();
+	if ( is_wp_error( $lock_ok ) ) {
+		BT_MCP_Change_Guard::abandon_change();
+		return $lock_ok;
 	}
 
 	$result = BT_MCP_Snippets_Adapter::activate( $id );
 	if ( true !== $result ) {
+		BT_MCP_Change_Guard::cancel_change( $guard );
 		return new WP_Error( 'bt_mcp_snippet_invalid', wp_strip_all_tags( (string) $result ) . ' Nothing was changed.', array( 'status' => 409 ) );
 	}
+	BT_MCP_Change_Guard::maybe_kill( 'after_change' );
 	$read = BT_MCP_Snippets_Adapter::fresh( $id );
 	if ( ! $read || empty( $read->active ) ) {
+		BT_MCP_Change_Guard::cancel_change( $guard );
 		return new WP_Error( 'bt_mcp_write_mismatch', 'Code Snippets reported the snippet active but it reads back inactive.', array( 'status' => 500, 'id' => $id ) );
 	}
 	$fields = bt_mcp_snippets_fields( $read );
@@ -1284,32 +1269,78 @@ function bt_mcp_handle_wp_activate_snippet( $args ) {
 		'health'       => 'skipped',
 	);
 	if ( ! $health ) {
+		$out['health_note'] = 'The site check was not run for this activation.';
+		BT_MCP_Change_Guard::complete_change( $guard );
 		return $out;
 	}
 
-	$probe = bt_mcp_snippets_probe( $scope );
-	if ( 'failed' === $probe['state'] ) {
+	$after = BT_MCP_Site_Check::after( $guard['before'], $guard['targets'] );
+	$cmp   = BT_MCP_Site_Check::compare( $guard['before'], $after );
+	$lock_ok = BT_MCP_Change_Guard::ensure_lock();
+	if ( is_wp_error( $lock_ok ) ) {
+		BT_MCP_Change_Guard::abandon_change();
+		return $lock_ok;
+	}
+	$timed_out = ( 'unknown' === $cmp['state'] && ! empty( $cmp['timed_out'] ) );
+	if ( 'failed' === $cmp['state'] || $timed_out ) {
 		BT_MCP_Snippets_Adapter::deactivate( $id );
-		$back = BT_MCP_Snippets_Adapter::fresh( $id );
-		$off  = $back && empty( $back->active );
+		$back       = BT_MCP_Snippets_Adapter::fresh( $id );
+		$off        = $back && empty( $back->active );
+		$still      = false;
+		$unverified = false;
+		if ( $off ) {
+			$recheck    = BT_MCP_Site_Check::after( $guard['before'], $guard['targets'] );
+			$rc         = BT_MCP_Site_Check::compare( $guard['before'], $recheck );
+			$still      = 'failed' === $rc['state'];
+			$unverified = 'unknown' === $rc['state'];
+			BT_MCP_Change_Guard::cancel_change( $guard );
+		} else {
+			$still = true;
+			// Leave the marker open so the next request tries to switch it off.
+			BT_MCP_Change_Guard::abandon_change();
+		}
+		if ( $timed_out ) {
+			if ( ! $off ) {
+				$message = sprintf( 'Snippet %d could not be verified because pages stopped answering and could NOT be switched off. Deactivate it in the Snippets screen or with ?snippets-safe-mode=1 now.', $id );
+			} elseif ( $still ) {
+				$message = sprintf( 'Snippet %d was switched off again (verified) after pages stopped answering, and the site still fails. Fix the site by hand; do not activate the same snippet again.', $id );
+			} elseif ( $unverified ) {
+				$message = sprintf( 'Snippet %d was switched off again (verified) because the server could not be checked after activation (pages kept timing out). The server still could not be checked afterwards, so the snippet was left off as a precaution; check the site in a browser.', $id );
+			} else {
+				$message = sprintf( 'Snippet %d hung the site after activation (pages stopped answering), so it was switched off again (verified). The site loads again. Fix the code, then activate again.', $id );
+			}
+		} elseif ( ! $off ) {
+			$message = sprintf( 'Snippet %d broke the site after activation and could NOT be switched off. Deactivate it in the Snippets screen or with ?snippets-safe-mode=1 now.', $id );
+		} elseif ( $still ) {
+			$message = sprintf( 'Snippet %d broke the site after activation. It was switched off again (verified), but the site still fails. Fix the site by hand; do not activate the same snippet again.', $id );
+		} elseif ( $unverified ) {
+			$message = sprintf( 'Snippet %d broke the site after activation, so it was switched off again (verified). The site was busy or slow, so it could not be checked again; check it in a browser.', $id );
+		} else {
+			$message = sprintf( 'Snippet %d broke the site after activation, so it was switched off again (verified). Fix the code, then activate again.', $id );
+		}
 		return new WP_Error(
 			'bt_mcp_snippet_health_failed',
-			$off
-				? sprintf( 'Snippet %d broke the site after activation, so it was switched off again (verified). Fix the code, then activate again.', $id )
-				: sprintf( 'Snippet %d broke the site after activation and could NOT be switched off. Deactivate it in the Snippets screen or with ?snippets-safe-mode=1 now.', $id ),
+			$message,
 			array(
-				'status'      => 500,
-				'id'          => $id,
-				'rolled_back' => $off,
-				'checks'      => $probe['checks'],
+				'status'             => 500,
+				'id'                 => $id,
+				'rolled_back'        => $off,
+				'still_broken'       => $still,
+				'recheck_unverified' => $unverified,
+				'timed_out'          => $timed_out,
+				'checks'             => BT_MCP_Site_Check::checks_from_snapshot( $after ),
 			)
 		);
 	}
-	$out['health']        = $probe['state'];
-	$out['health_checks'] = $probe['checks'];
-	if ( 'unknown' === $probe['state'] ) {
+	$out['health']        = $cmp['state'];
+	$out['health_checks'] = BT_MCP_Site_Check::checks_from_snapshot( $after );
+	if ( $cmp['notes'] ) {
+		$out['health_notes'] = $cmp['notes'];
+	}
+	if ( 'unknown' === $cmp['state'] ) {
 		$out['health_note'] = 'The site could not be fetched from itself (loopback), so the snippet is active but unverified. Check the site in a browser.';
 	}
+	BT_MCP_Change_Guard::complete_change( $guard );
 	return $out;
 }
 

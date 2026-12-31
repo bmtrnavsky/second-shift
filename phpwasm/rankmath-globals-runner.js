@@ -13,18 +13,23 @@ const { PHP } = require('@php-wasm/universal');
 
 const PLUGIN = (process.env.BT_MCP_PLUGIN || path.resolve(__dirname, '..', 'plugin')).replace(/\\/g, '/');
 const TOOLS = path.join(PLUGIN, 'includes', 'tools');
-const STUBS = [path.join(__dirname, 'b9-stubs.php'), path.join(__dirname, 'rankmath-globals-stubs.php')];
+const STUBS = [path.join(__dirname, 'b9-stubs.php'), path.join(__dirname, 'theme-stubs.php'), path.join(__dirname, 'rankmath-globals-stubs.php')];
 const TESTS = path.join(__dirname, 'rankmath-globals-tests.php');
 
 const TOOL_SOURCES = [
   '../bt-mcp-args.php',
   '../bt-mcp-redact.php',
-  'class-bt-mcp-handlers-rankmath-globals.php',
+  '../modules/class-bt-mcp-handlers-rankmath-globals.php',
 ];
 
 const CORE_SOURCES = [
   path.join(PLUGIN, 'includes', 'bt-mcp-tool-catalog.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-capabilities.php'),
+  path.join(PLUGIN, 'includes', 'class-bt-mcp-yolo-switches.php'),
+  path.join(PLUGIN, 'includes', 'class-bt-mcp-change-lock.php'),
+  path.join(PLUGIN, 'includes', 'class-bt-mcp-site-check.php'),
+  path.join(PLUGIN, 'includes', 'class-bt-mcp-change-guard.php'),
+  path.join(PLUGIN, 'includes', 'class-bt-mcp-yolo-night.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-audit.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-risk-rules.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-undo.php'),
@@ -51,7 +56,9 @@ function walk(dir, out = []) {
 const stripOpen = (src) => src.replace(/\r\n/g, '\n').replace(/^<\?php\s*/, '');
 const stripRequire = (src) => src.replace(/^\s*require_once __DIR__ \. '[^']+';\s*$/gm, '');
 const stripLazyLoad = (src) =>
-  src.replace(/\t\trequire_once BT_MCP_DIR \. 'includes\/tools\/' \. \$map\[ \$name \];\n/g, "\t\t// lazy load stubbed: every handler source is concatenated.\n");
+  src
+    .replace(/\t\trequire_once BT_MCP_DIR \. 'includes\/tools\/' \. \$map\[ \$name \];\n/g, "\t\t// lazy load stubbed: every handler source is concatenated.\n")
+    .replace(/BT_MCP_Undo::load_tool_file\( \$name \)/g, 'true');
 
 let procId = 711;
 const makePhp = async () => {

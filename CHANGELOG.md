@@ -1,5 +1,61 @@
 # Changelog
 
+## 1.1.0 — 2026-12-29
+
+- Safe / Smart / YOLO decision order in one place: the stop list (user
+  deletion, Second Shift's own settings, money, outgoing email, owner logins)
+  waits in every mode; owner Run, Ask or Block choices for other plugins'
+  actions and one category per ability; the old full-autonomy checkbox is
+  retired. Lookups run without `untrusted_ack`, and a read-only password may
+  run read-only abilities.
+- Outgoing email is held before it is sent (customer mail waits in every mode
+  until the owner sends or declines it), and PHP snippets are scanned before
+  they run. Three extra switches skip those checks: customer email, snippet
+  email and snippet files.
+- YOLO has eight owner switches: Write and edit content, Change the design,
+  Install and update plugins, Delete plugins, Run code snippets, Permanently
+  delete content, Change site settings and regular users, and Use other
+  plugins' actions. All start on. Turning one off makes that kind of action
+  wait for approval in YOLO under rule Y1; Smart and Safe ignore the switches,
+  and an owner's Run choice for one action still beats a group switch.
+- New tool (catalog 178 -> 179): `wp_install_theme` installs one theme from
+  WordPress.org by slug, previews by default, checks a child theme's parent
+  download link, and parks in Safe and Smart (rule I3). `activate: true`
+  records the previous theme first and returns an undo id for the switch.
+- New tools (2, catalog 176 -> 178): `wp_install_plugin` installs from
+  WordPress.org by slug only, and `wp_delete_plugin` deletes an inactive
+  plugin. Both preview by default, ask the owner in Safe and Smart, and run in
+  YOLO. A delete needs a finished database and plugins backup from the last 24
+  hours when UpdraftPlus is active; YOLO refuses to delete without a backup
+  plugin. Second Shift and the MCP Adapter cannot be deleted through it.
+- Brought in from the 0.2.x line, which 1.0.0 was released without: the
+  untrusted-content check, undo copies for pages over 64 KB, Application
+  Passwords limited to a seat's scope, setup notices and the connect guide,
+  deactivation cleanup, proxy-aware audit addresses, and Rank Math writes
+  through its own REST route.
+- Overnight YOLO: a backup gate before the first risky change, a database
+  named lock so two changes never overlap, a 7 a.m. email listing what ran,
+  what waited and what was rolled back, and up-to-date refusals for the MCP
+  Adapter.
+- A shared site check before and after risky changes: updates, plugin on/off,
+  theme switches, snippets, templates, styles, CSS, permalinks and settings are
+  rolled back or shut off when the site breaks. Crash recovery finishes the
+  rollback on the next request.
+- The settings screen is rebuilt as five tabs (Overview, Approvals, Other
+  plugins, Activity, Advanced) with Dark / Light / Match device looks, one-click
+  approval, and one-click undo for what the site check can put back.
+- More than one WordPress account can connect, each with its own Application
+  Password and optional limit; roles still apply, the designated admin keeps
+  dangerous tools, and activity and waiting calls stay per account.
+- Small items and honest docs: the plugin header declares
+  `Requires Plugins: mcp-adapter`; plugin-specific tool modules live under
+  `includes/modules/` and register through the `bt_mcp_register_modules`
+  action; a "Work with me" link appears on the settings screen only; README,
+  settings copy, the connect guide and the `wp_rest_write` description match
+  the code; version 1.1.0.
+- Uninstall covers every site on a network and the option families whose names
+  end in a hash or post id.
+
 ## 1.0.2 — Plugin Check clean (2026-12-21)
 
 - Admin settings forms and the Authorization-header preflight read their

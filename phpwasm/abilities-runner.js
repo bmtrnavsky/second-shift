@@ -27,7 +27,7 @@ const { PHP } = require('@php-wasm/universal');
 const PLUGIN = (process.env.BT_MCP_PLUGIN || path.resolve(__dirname, '..', 'plugin')).replace(/\\/g, '/');
 const TOOLS = path.join(PLUGIN, 'includes', 'tools');
 const CORE = path.join(__dirname, 'wp-core-7.1.3');
-const STUBS = [path.join(__dirname, 'b9-stubs.php'), path.join(__dirname, 'abilities-stubs.php')];
+const STUBS = [path.join(__dirname, 'b9-stubs.php'), path.join(__dirname, 'theme-stubs.php'), path.join(__dirname, 'abilities-stubs.php')];
 const FIXTURE = path.join(__dirname, 'abilities-fixture.php');
 const TESTS = path.join(__dirname, 'abilities-tests.php');
 const SKIP_FAULTS = process.argv.includes('--no-faults');
@@ -54,11 +54,21 @@ const TOOL_SOURCES = [
 const PLUGIN_SOURCES = [
   path.join(PLUGIN, 'includes', 'bt-mcp-tool-catalog.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-capabilities.php'),
+  path.join(PLUGIN, 'includes', 'class-bt-mcp-yolo-switches.php'),
+  path.join(PLUGIN, 'includes', 'class-bt-mcp-change-lock.php'),
+  path.join(PLUGIN, 'includes', 'class-bt-mcp-site-check.php'),
+  path.join(PLUGIN, 'includes', 'class-bt-mcp-change-guard.php'),
+  path.join(PLUGIN, 'includes', 'class-bt-mcp-yolo-night.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-audit.php'),
+  path.join(PLUGIN, 'includes', 'class-bt-mcp-modules.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-risk-rules.php'),
+  path.join(PLUGIN, 'includes', 'class-bt-mcp-ability-policy.php'),
+  path.join(PLUGIN, 'includes', 'class-bt-mcp-ability-owner.php'),
+  path.join(PLUGIN, 'includes', 'class-bt-mcp-presets.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-undo.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-queue.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-registry.php'),
+  path.join(PLUGIN, 'includes', 'class-bt-mcp-activity.php'),
   path.join(PLUGIN, 'includes', 'admin', 'class-bt-mcp-admin.php'),
   path.join(PLUGIN, 'includes', 'admin', 'class-bt-mcp-admin-approvals.php'),
 ];
@@ -77,6 +87,11 @@ const MAIN_GROUPS = [
   'test_audit',
   'test_no_elevation',
   'test_zero_plugin_code',
+  'test_lookups_not_writes',
+  'test_bridged_read_taints_by_author',
+  'test_read_scope_abilities',
+  'test_ability_policy',
+  'test_ability_change_guard',
 ];
 
 // Seeded faults (spec section 11 asks for the first four).
@@ -109,8 +124,8 @@ const FAULTS = [
   {
     label: 'drop the shared-gate admin pin',
     file: 'includes/class-bt-mcp-capabilities.php',
-    find: "\t\tif ( ! BT_MCP_Risk::ability_bridged( $tool_name ) || ! self::is_dangerous_call( $tool_name, $args ) ) {\n",
-    replace: "\t\tif ( true ) {\n",
+    find: "\tpublic static function check_call_risk( $tool_name, $args ) {\n\t\tif ( ! BT_MCP_Risk::ability_bridged( $tool_name ) ) {\n",
+    replace: "\tpublic static function check_call_risk( $tool_name, $args ) {\n\t\tif ( true ) {\n",
   },
   {
     label: 'skip result redaction',
@@ -154,7 +169,9 @@ const stripOpen = (src) => src.replace(/^\uFEFF?<\?php\s*/, '');
 const stripDeclare = (src) => src.replace(/^declare\(\s*strict_types\s*=\s*1\s*\);\s*$/m, '');
 const stripRequire = (src) => src.replace(/^\s*require_once __DIR__ \. '[^']+';\s*$/gm, '');
 const stripLazyLoad = (src) =>
-  src.replace(/\t\trequire_once BT_MCP_DIR \. 'includes\/tools\/' \. \$map\[ \$name \];\r?\n/g, "\t\t// lazy load stubbed: every handler source is concatenated.\n");
+  src
+    .replace(/\t\trequire_once BT_MCP_DIR \. 'includes\/tools\/' \. \$map\[ \$name \];[^\n]*\n/g, "\t\t// lazy load stubbed: every handler source is concatenated.\n")
+    .replace(/BT_MCP_Undo::load_tool_file\( \$name \)/g, 'true');
 
 (async () => {
   let procId = 811;
@@ -177,8 +194,14 @@ const stripLazyLoad = (src) =>
     const tests = stripOpen(fs.readFileSync(TESTS, 'utf8'));
     const handlers = TOOL_SOURCES.map((n) => stripRequire(stripOpen(sources[path.posix.normalize('includes/tools/' + n)]))).join('\n');
     const plugin = PLUGIN_SOURCES.map((f) => stripLazyLoad(stripOpen(sources[rel(f)]))).join('\n');
+    // The shipped category table is loaded from disk in production; in the
+    // concatenated harness turn its `return array(...)` into the override the
+    // loader reads, so the real table is exercised.
+    const categoryTable = stripOpen(sources['includes/data/ability-categories.php'])
+      .replace(/\breturn\s+array\(/, "$GLOBALS['bt_mcp_ability_category_table_override'] = array(");
     const footer =
       "\n$GLOBALS['plugin_sources'] = json_decode( base64_decode('" + srcB64 + "'), true );\n" +
+      "BT_MCP_Modules::init();\n" +
       "$GLOBALS['plugin_sha_before'] = '" + shaBefore + "';\n" +
       "$GLOBALS['plugin_sha_now'] = '" + pluginSha() + "';\n" +
       (withCore
@@ -196,7 +219,7 @@ const stripLazyLoad = (src) =>
       "}\n" +
       "if ( $GLOBALS['doing_it_wrong'] ) { echo 'NOTE doing_it_wrong ' . count( $GLOBALS['doing_it_wrong'] ) . \"\\n\"; }\n" +
       "echo 'RESULT passes=' . $GLOBALS['passes'] . ' fails=' . $GLOBALS['fails'] . \"\\n\";\n";
-    return '<?php\n' + stubs + '\n' + core + '\n' + fixture + '\n' + tests + '\n' + handlers + '\n' + plugin + '\n' + footer;
+    return '<?php\n' + stubs + '\n' + core + '\n' + fixture + '\n' + tests + '\n' + handlers + '\n' + plugin + '\n' + categoryTable + '\n' + footer;
   };
 
   const runPhp = async (code) => {

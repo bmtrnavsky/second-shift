@@ -4,7 +4,7 @@
  *
  * The adapter owns transport/session/wire; we own three abilities and pass
  * exactly those three to create_server on our own route,
- * /wp-json/bt-mcp/mcp. The 176-tool catalog NEVER hits the wire.
+ * /wp-json/bt-mcp/mcp. The 179-tool catalog NEVER hits the wire.
  *
  * Exposure (Opus M-2 / A-1, A-2): the server is created on
  * `mcp_adapter_init` (the adapter refuses servers created anywhere else),
@@ -35,6 +35,13 @@ class BT_MCP_Server {
 	const DENY_LOG_CAP    = 30;
 	const DENY_LOG_WINDOW = 600;
 	const DENY_AUDIT_TOOL = 'bt-mcp/transport';
+	const DENY_CODES      = array(
+		'bt_mcp_not_logged_in',
+		'bt_mcp_no_connecting_user',
+		'bt_mcp_wrong_user',
+		'bt_mcp_app_password_required',
+		'bt_mcp_wrong_credential',
+	);
 
 	/**
 	 * Denial codes already audited in this request (one row per code per
@@ -56,6 +63,9 @@ class BT_MCP_Server {
 	 * adapter's own init action.
 	 */
 	public static function init() {
+		if ( class_exists( 'BT_MCP_Ability_Owner' ) ) {
+			BT_MCP_Ability_Owner::watch();
+		}
 		add_action( 'wp_abilities_api_init', array( __CLASS__, 'register_abilities' ) );
 		add_action( 'wp_abilities_api_categories_init', array( __CLASS__, 'register_categories' ) );
 		add_action( 'mcp_adapter_init', array( __CLASS__, 'create_server' ) );
@@ -66,9 +76,10 @@ class BT_MCP_Server {
 		if ( ! wp_next_scheduled( 'bt_mcp_prune_audit_twice_daily' ) ) {
 			wp_schedule_event( time(), 'twicedaily', 'bt_mcp_prune_audit_twice_daily' );
 		}
-		// Morning digest at 07:00 site time (count, tools, rules; never args or links).
+		// Morning report at the next local 07:00; send_digest reschedules it
+		// as a single event so DST does not move the send time.
 		if ( ! wp_next_scheduled( BT_MCP_Queue::DIGEST_HOOK ) ) {
-			wp_schedule_event( BT_MCP_Queue::next_digest_time(), 'daily', BT_MCP_Queue::DIGEST_HOOK );
+			wp_schedule_single_event( BT_MCP_Queue::next_digest_time(), BT_MCP_Queue::DIGEST_HOOK );
 		}
 	}
 
@@ -84,13 +95,25 @@ class BT_MCP_Server {
 		if ( ! is_user_logged_in() ) {
 			return self::deny( 'bt_mcp_not_logged_in', 'Authentication required (use an Application Password).', 401, $request );
 		}
-		$pinned = (int) get_option( 'bt_mcp_connecting_user', 0 );
-		if ( $pinned <= 0 ) {
-			// Fail closed: no pinned identity means nobody is allowed (N-37a).
-			return self::deny( 'bt_mcp_no_connecting_user', 'No connecting user is pinned. Set one under Settings > Second Shift MCP.', 403, $request );
-		}
-		if ( (int) get_current_user_id() !== $pinned ) {
-			return self::deny( 'bt_mcp_wrong_user', 'This MCP server is pinned to its designated connecting user.', 403, $request );
+		$uid      = (int) get_current_user_id();
+		$accounts = class_exists( 'BT_MCP_Accounts' );
+		if ( $accounts ) {
+			$list = BT_MCP_Accounts::all();
+			if ( ! $list ) {
+				return self::deny( 'bt_mcp_no_connecting_user', 'No WordPress account is allowed to connect. Add one under Settings > Second Shift.', 403, $request );
+			}
+			if ( null === BT_MCP_Accounts::entry_for_user( $uid ) ) {
+				return self::deny( 'bt_mcp_wrong_user', 'This MCP server is not allowed to accept this WordPress account.', 403, $request );
+			}
+		} else {
+			$pinned = (int) get_option( 'bt_mcp_connecting_user', 0 );
+			if ( $pinned <= 0 ) {
+				// Fail closed: no pinned identity means nobody is allowed (N-37a).
+				return self::deny( 'bt_mcp_no_connecting_user', 'No connecting user is pinned. Set one under Settings > Second Shift MCP.', 403, $request );
+			}
+			if ( $uid !== $pinned ) {
+				return self::deny( 'bt_mcp_wrong_user', 'This MCP server is pinned to its designated connecting user.', 403, $request );
+			}
 		}
 		// M-1: only an Application Password may authenticate. A cookie+nonce
 		// session or an OAuth bearer (e.g. Rank Math's mcp-oauth server) sets
@@ -99,6 +122,13 @@ class BT_MCP_Server {
 		$uuid = function_exists( 'rest_get_authenticated_app_password' ) ? rest_get_authenticated_app_password() : null;
 		if ( ! is_string( $uuid ) || '' === $uuid ) {
 			return self::deny( 'bt_mcp_app_password_required', 'Second Shift MCP accepts only Application Password authentication (no cookie session, no OAuth token).', 401, $request );
+		}
+		if ( $accounts ) {
+			$allowed = BT_MCP_Accounts::can_connect( $uid, $uuid );
+			if ( is_wp_error( $allowed ) ) {
+				return self::deny( $allowed->get_error_code(), $allowed->get_error_message(), 403, $request );
+			}
+			return true;
 		}
 		$pinned_uuid = strtolower( trim( (string) get_option( 'bt_mcp_app_password_uuid', '' ) ) );
 		if ( '' !== $pinned_uuid && ! hash_equals( $pinned_uuid, strtolower( $uuid ) ) ) {
@@ -136,7 +166,7 @@ class BT_MCP_Server {
 			return false;
 		}
 		self::$denials_logged[ $code ] = true;
-		$key = 'bt_mcp_deny_rl_' . substr( md5( $code ), 0, 12 );
+		$key = self::deny_rate_key( $code );
 		$n   = (int) get_transient( $key );
 		if ( $n >= self::DENY_LOG_CAP ) {
 			return false;
@@ -148,6 +178,16 @@ class BT_MCP_Server {
 		}
 		BT_MCP_Audit::log( self::DENY_AUDIT_TOOL, $args, 'denied', $code );
 		return true;
+	}
+
+	/**
+	 * Transient key for one transport denial code's rate-limit counter.
+	 *
+	 * @param string $code Denial code.
+	 * @return string
+	 */
+	public static function deny_rate_key( $code ) {
+		return 'bt_mcp_deny_rl_' . substr( md5( (string) $code ), 0, 12 );
 	}
 
 	/**
@@ -202,7 +242,7 @@ class BT_MCP_Server {
 			'bt-mcp/search-tools',
 			array(
 				'label'               => 'Search Second Shift MCP tools',
-				'description'         => 'Search the 176-tool catalog by keyword and/or domain. Dangerous tools are hidden unless include_dangerous is true. A keyword search also returns matching WordPress Abilities from any plugin (abilities: name, via wp_run_ability, risk).',
+				'description'         => 'Search the 179-tool catalog by keyword and/or domain. Dangerous tools are hidden unless include_dangerous is true. A keyword search also returns matching WordPress Abilities from any plugin (abilities: name, via wp_run_ability, risk).',
 				'input_schema'        => array(
 					'type'       => 'object',
 					'properties' => array(
@@ -302,7 +342,7 @@ class BT_MCP_Server {
 			self::ROUTE_NAMESPACE,
 			self::ROUTE,
 			'Second Shift MCP',
-			'Second Shift on-demand MCP toolset (3 meta tools; 176-tool catalog behind execute).',
+			'Second Shift on-demand MCP toolset (3 meta tools; 179-tool catalog behind execute).',
 			BT_MCP_VERSION,
 			array( 'WP\\MCP\\Transport\\HttpTransport' ),
 			'WP\\MCP\\Infrastructure\\ErrorHandling\\ErrorLogMcpErrorHandler',

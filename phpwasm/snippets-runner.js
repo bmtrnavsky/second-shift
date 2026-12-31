@@ -14,7 +14,7 @@ const { PHP } = require('@php-wasm/universal');
 
 const PLUGIN = (process.env.BT_MCP_PLUGIN || path.resolve(__dirname, '..', 'plugin')).replace(/\\/g, '/');
 const TOOLS = path.join(PLUGIN, 'includes', 'tools');
-const STUBS = [path.join(__dirname, 'b9-stubs.php'), path.join(__dirname, 'snippets-stubs.php')]
+const STUBS = [path.join(__dirname, 'b9-stubs.php'), path.join(__dirname, 'theme-stubs.php'), path.join(__dirname, 'snippets-stubs.php')]
 const FAKE = path.join(__dirname, 'snippets-fake-plugin.php');
 const TESTS = path.join(__dirname, 'snippets-tests.php');
 
@@ -22,17 +22,27 @@ const TOOL_SOURCES = [
   '../bt-mcp-args.php', // shared unknown-arg validator, always loaded by bt-mcp.php
   '../bt-mcp-redact.php', // shared secret-key test, always loaded by bt-mcp.php
   'class-bt-mcp-handlers-system-base.php',
-  'class-bt-mcp-handlers-snippets.php',
+  '../modules/class-bt-mcp-handlers-snippets.php',
 ];
 
 const CORE_SOURCES = [
   path.join(PLUGIN, 'includes', 'bt-mcp-tool-catalog.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-capabilities.php'),
+  path.join(PLUGIN, 'includes', 'class-bt-mcp-yolo-switches.php'),
+  path.join(PLUGIN, 'includes', 'class-bt-mcp-change-lock.php'),
+  path.join(PLUGIN, 'includes', 'class-bt-mcp-site-check.php'),
+  path.join(PLUGIN, 'includes', 'class-bt-mcp-change-guard.php'),
+  path.join(PLUGIN, 'includes', 'class-bt-mcp-yolo-night.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-audit.php'),
+  path.join(PLUGIN, 'includes', 'class-bt-mcp-modules.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-risk-rules.php'),
+  path.join(PLUGIN, 'includes', 'class-bt-mcp-ability-policy.php'),
+  path.join(PLUGIN, 'includes', 'class-bt-mcp-mail-file-switches.php'),
+  path.join(PLUGIN, 'includes', 'class-bt-mcp-snippet-check.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-undo.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-queue.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-registry.php'),
+  path.join(PLUGIN, 'includes', 'class-bt-mcp-lifecycle.php'),
   path.join(PLUGIN, 'includes', 'admin', 'class-bt-mcp-admin-approvals.php'),
 ];
 
@@ -49,6 +59,11 @@ const GROUPS = [
   'test_safe_mode',
   'test_no_execution',
   'test_comment_stripping',
+  'test_change_guard',
+  'test_sentinel_snippet_lock',
+  'test_code_rules_and_switch',
+  'test_safe_html_attribute_order',
+  'test_snippet_tools_off',
 ];
 
 function walk(dir, out = []) {
@@ -66,7 +81,9 @@ function walk(dir, out = []) {
 const stripOpen = (src) => src.replace(/\r\n/g, '\n').replace(/^<\?php\s*/, '');
 const stripRequire = (src) => src.replace(/^\s*require_once __DIR__ \. '[^']+';\s*$/gm, '');
 const stripLazyLoad = (src) =>
-  src.replace(/\t\trequire_once BT_MCP_DIR \. 'includes\/tools\/' \. \$map\[ \$name \];\n/g, "\t\t// lazy load stubbed: every handler source is concatenated.\n");
+  src
+    .replace(/\t\trequire_once BT_MCP_DIR \. 'includes\/tools\/' \. \$map\[ \$name \];\n/g, "\t\t// lazy load stubbed: every handler source is concatenated.\n")
+    .replace(/BT_MCP_Undo::load_tool_file\( \$name \)/g, 'true');
 
 let procId = 711;
 const makePhp = async () => {
@@ -98,9 +115,10 @@ const makePhp = async () => {
   // Real source files inside the wasm FS, for the source-shape assertions.
   php.mkdir('/src/includes/tools');
   php.mkdir('/src/includes/admin');
+  php.mkdir('/src/includes/modules');
   for (const f of files) {
     const rel = path.relative(PLUGIN, f).replace(/\\/g, '/');
-    if (rel.startsWith('includes/tools/') || rel.startsWith('includes/admin/') || rel === 'uninstall.php') {
+    if (rel.startsWith('includes/tools/') || rel.startsWith('includes/modules/') || rel.startsWith('includes/admin/') || rel === 'uninstall.php') {
       php.writeFile('/src/' + rel, fs.readFileSync(f, 'utf8'));
     }
   }
@@ -116,7 +134,8 @@ const makePhp = async () => {
   const core = CORE_SOURCES.map((f) => stripLazyLoad(stripOpen(fs.readFileSync(f, 'utf8')))).join('\n');
 
   const footer =
-    "\n$GLOBALS['plugin_root'] = '/src'; $GLOBALS['plugin_tools'] = '/src/includes/tools';\n" +
+    "\n$GLOBALS['plugin_root'] = '/src'; $GLOBALS['plugin_tools'] = '/src/includes/tools'; $GLOBALS['plugin_modules'] = '/src/includes/modules';\n" +
+    "BT_MCP_Modules::init();\n" +
     "$groups = array('" + GROUPS.join("','") + "');\n" +
     "foreach ($groups as $t) {\n" +
     "  $p0 = $GLOBALS['passes']; $f0 = $GLOBALS['fails'];\n" +

@@ -24,6 +24,7 @@ define( 'BT_MCP_VERSION', '0.1.0' );
 define( 'BT_MCP_DIR', WP_PLUGIN_DIR . '/bt-mcp/' );
 define( 'BT_MCP_FILE', WP_PLUGIN_DIR . '/bt-mcp/bt-mcp.php' );
 define( 'HOUR_IN_SECONDS', 3600 );
+define( 'MINUTE_IN_SECONDS', 60 );
 define( 'DAY_IN_SECONDS', 86400 );
 define( 'ARRAY_A', 'ARRAY_A' );
 
@@ -63,6 +64,16 @@ function apply_filters( $tag, $value, ...$rest ) {
 	if ( isset( $GLOBALS['filters'][ $tag ] ) && is_callable( $GLOBALS['filters'][ $tag ] ) ) {
 		return call_user_func( $GLOBALS['filters'][ $tag ], $value, ...$rest );
 	}
+	// Card 2 runner: a real callback stack (multiple priorities, removal).
+	if ( ! empty( $GLOBALS['stub_filter_hooks'] ) && function_exists( 'bt_mcp_stub_apply_filters' ) ) {
+		return bt_mcp_stub_apply_filters( $tag, $value, $rest );
+	}
+	$list = isset( $GLOBALS['bt_mcp_filters'][ $tag ] ) ? $GLOBALS['bt_mcp_filters'][ $tag ] : array();
+	usort( $list, static function ( $a, $b ) { return $a[1] <=> $b[1]; } );
+	foreach ( $list as $f ) {
+		$args  = array_slice( array_merge( array( $value ), $rest ), 0, max( 1, (int) $f[2] ) );
+		$value = call_user_func_array( $f[0], $args );
+	}
 	return $value;
 }
 
@@ -82,10 +93,25 @@ function add_action( $tag, $callback, $priority = 10, $args = 1 ) {
 }
 
 function add_filter( $tag, $callback, $priority = 10, $args = 1 ) {
+	if ( ! empty( $GLOBALS['stub_filter_hooks'] ) && function_exists( 'bt_mcp_stub_add_filter' ) ) {
+		return bt_mcp_stub_add_filter( $tag, $callback, $priority, $args );
+	}
+	$GLOBALS['bt_mcp_filters'][ $tag ][] = array( $callback, $priority, $args );
 	return true;
 }
 
 function remove_filter( $tag, $callback, $priority = 10 ) {
+	if ( ! empty( $GLOBALS['stub_filter_hooks'] ) && function_exists( 'bt_mcp_stub_remove_filter' ) ) {
+		return bt_mcp_stub_remove_filter( $tag, $callback, $priority );
+	}
+	if ( empty( $GLOBALS['bt_mcp_filters'][ $tag ] ) ) {
+		return false;
+	}
+	foreach ( $GLOBALS['bt_mcp_filters'][ $tag ] as $i => $f ) {
+		if ( $f[0] === $callback && (int) $f[1] === (int) $priority ) {
+			unset( $GLOBALS['bt_mcp_filters'][ $tag ][ $i ] );
+		}
+	}
 	return true;
 }
 
@@ -102,6 +128,7 @@ function bt_mcp_test_reset() {
 	$GLOBALS['transients']    = array();
 	$GLOBALS['users']         = array();
 	$GLOBALS['user_meta']     = array();
+	$GLOBALS['post_meta']     = array();
 	$GLOBALS['caps']          = array(
 		'read'              => true,
 		'edit_posts'        => true,
@@ -115,6 +142,8 @@ function bt_mcp_test_reset() {
 		'activate_plugins'  => true,
 		'update_plugins'    => true,
 		'install_plugins'   => true,
+		'install_themes'    => true,
+		'switch_themes'     => true,
 		'edit_theme_options' => true,
 		'manage_categories' => true,
 		'unfiltered_html'   => true,
@@ -129,6 +158,8 @@ function bt_mcp_test_reset() {
 	$GLOBALS['table_insert_fail'] = array();
 	$GLOBALS['table_mangle']   = array();
 	$GLOBALS['audit_insert_fail'] = false;
+	$GLOBALS['query_fail_pattern'] = '';
+	$GLOBALS['audit_global_max_bump'] = 0;
 	$GLOBALS['next_user_id']   = 10;
 	$GLOBALS['next_post_id']   = 100;
 	$GLOBALS['plugin_updates'] = array();
@@ -156,6 +187,26 @@ function bt_mcp_test_reset() {
 		'woocommerce/woocommerce.php' => array( 'Name' => 'WooCommerce', 'Version' => '9.1.0', 'RequiresPlugins' => '' ),
 	);
 	$GLOBALS['active_plugins'] = array( 'akismet/akismet.php' );
+	$GLOBALS['themes']         = array();
+	$GLOBALS['wporg_themes']   = array();
+	$GLOBALS['theme_install_calls'] = array();
+	$GLOBALS['theme_install_fails'] = false;
+	$GLOBALS['theme_install_noop']  = false;
+	$GLOBALS['theme_install_fail_slug'] = '';
+	$GLOBALS['theme_delete_fails'] = false;
+	$GLOBALS['theme_archive_template'] = array();
+	$GLOBALS['themes_api_calls'] = array();
+	$GLOBALS['themes_api_second'] = array();
+	$GLOBALS['bt_mcp_filters'] = array();
+	$GLOBALS['lock_busy']      = false;
+	$GLOBALS['lock_owner']     = 0;
+	$GLOBALS['db_connection_id'] = 1;
+	$GLOBALS['no_named_lock']  = false;
+	unset( $GLOBALS['remote_get_handler'], $GLOBALS['upgrade_writer'] );
+	@mkdir( WP_PLUGIN_DIR . '/hello-dolly', 0777, true );
+	@file_put_contents( WP_PLUGIN_DIR . '/hello-dolly/hello.php', "<?php\n/* Plugin Name: Hello Dolly */\n// Version: 1.7.2\n" );
+	@mkdir( WP_PLUGIN_DIR . '/akismet', 0777, true );
+	@file_put_contents( WP_PLUGIN_DIR . '/akismet/akismet.php', "<?php\n/* Plugin Name: Akismet Anti-spam */\n// Version: 5.3\n" );
 
 	$GLOBALS['options']['permalink_structure'] = '/%postname%/';
 	$GLOBALS['options']['blogname']            = 'Test Site';
@@ -252,7 +303,31 @@ class WP_User {
 		return $this->ID > 0;
 	}
 	public function has_cap( $cap ) {
-		return ! empty( $GLOBALS['caps'][ $cap ] );
+		if ( ! empty( $this->allcaps[ $cap ] ) ) {
+			return true;
+		}
+		foreach ( (array) $this->roles as $role ) {
+			$r = get_role( $role );
+			if ( $r && ! empty( $r->capabilities[ $cap ] ) ) {
+				return true;
+			}
+		}
+		$meta = isset( $GLOBALS['user_meta'][ $this->ID ]['wp_capabilities'][0] ) ? $GLOBALS['user_meta'][ $this->ID ]['wp_capabilities'][0] : array();
+		if ( is_array( $meta ) ) {
+			if ( ! empty( $meta[ $cap ] ) ) {
+				return true;
+			}
+			foreach ( $meta as $role => $on ) {
+				if ( ! $on ) {
+					continue;
+				}
+				$r = get_role( $role );
+				if ( $r && ! empty( $r->capabilities[ $cap ] ) ) {
+					return true;
+				}
+			}
+		}
+		return false;
 	}
 	public function set_role( $role ) {
 		$this->roles = array( $role );
@@ -368,6 +443,28 @@ class WP_Application_Passwords {
 		$meta = isset( $GLOBALS['user_meta'][ (int) $user_id ]['_application_passwords'] ) ? $GLOBALS['user_meta'][ (int) $user_id ]['_application_passwords'][0] : array();
 		return is_array( $meta ) ? $meta : array();
 	}
+
+	/**
+	 * Current core name (5.7+). Fixture rows live in $GLOBALS['app_passwords'].
+	 *
+	 * @param int $user_id User ID.
+	 * @return array
+	 */
+	public static function get_user_application_passwords( $user_id ) {
+		if ( isset( $GLOBALS['app_passwords'][ (int) $user_id ] ) ) {
+			return array_values( (array) $GLOBALS['app_passwords'][ (int) $user_id ] );
+		}
+		return self::get_user_applications( $user_id );
+	}
+
+	public static function get_user_application_password( $user_id, $uuid ) {
+		foreach ( self::get_user_application_passwords( $user_id ) as $item ) {
+			if ( isset( $item['uuid'] ) && strtolower( (string) $item['uuid'] ) === strtolower( (string) $uuid ) ) {
+				return $item;
+			}
+		}
+		return null;
+	}
 }
 
 function wp_new_user_notification( $user_id, $deprecated = null, $notify = '' ) {
@@ -383,11 +480,23 @@ function get_locale() {
 	return 'en_US';
 }
 
+function wp_cache_delete( $key, $group = '' ) {
+	return true;
+}
+
 function get_option( $name, $default = false ) {
+	if ( ! empty( $GLOBALS['throw_in_get_option'] ) && $GLOBALS['throw_in_get_option'] === $name ) {
+		$GLOBALS['throw_in_get_option'] = '';
+		throw new RuntimeException( 'boom' );
+	}
+	if ( 'active_plugins' === $name && ! array_key_exists( $name, $GLOBALS['options'] ) ) {
+		return isset( $GLOBALS['active_plugins'] ) ? $GLOBALS['active_plugins'] : $default;
+	}
 	return array_key_exists( $name, $GLOBALS['options'] ) ? $GLOBALS['options'][ $name ] : $default;
 }
 
 function update_option( $name, $value, $autoload = null ) {
+	$value = apply_filters( 'pre_update_option_' . $name, $value );
 	if ( isset( $GLOBALS['mangle_option'][ $name ] ) ) {
 		// Single shot: the restore write that follows a mismatch must succeed.
 		$value = $GLOBALS['mangle_option'][ $name ];
@@ -397,6 +506,13 @@ function update_option( $name, $value, $autoload = null ) {
 		$value = htmlspecialchars( (string) $value, ENT_QUOTES, 'UTF-8' );
 	}
 	$GLOBALS['options'][ $name ] = $value;
+	if ( 'active_plugins' === $name ) {
+		$GLOBALS['active_plugins'] = array_values( (array) $value );
+	}
+	if ( ! isset( $GLOBALS['option_autoload'] ) ) {
+		$GLOBALS['option_autoload'] = array();
+	}
+	$GLOBALS['option_autoload'][ $name ] = $autoload;
 	return true;
 }
 
@@ -407,11 +523,18 @@ function add_option( $name, $value = '', $deprecated = '', $autoload = 'yes' ) {
 		return false;
 	}
 	$GLOBALS['options'][ $name ] = $value;
+	if ( ! isset( $GLOBALS['option_autoload'] ) ) {
+		$GLOBALS['option_autoload'] = array();
+	}
+	$GLOBALS['option_autoload'][ $name ] = $autoload;
 	return true;
 }
 
 function delete_option( $name ) {
 	unset( $GLOBALS['options'][ $name ] );
+	if ( isset( $GLOBALS['option_autoload'][ $name ] ) ) {
+		unset( $GLOBALS['option_autoload'][ $name ] );
+	}
 	return true;
 }
 
@@ -455,6 +578,10 @@ function is_user_logged_in() {
 }
 
 function is_super_admin( $id = false ) {
+	if ( ! empty( $GLOBALS['is_multisite'] ) && isset( $GLOBALS['super_admins'] ) ) {
+		$uid = $id ? (int) $id : (int) $GLOBALS['user_id'];
+		return ! empty( $GLOBALS['super_admins'][ $uid ] );
+	}
 	return (int) $GLOBALS['user_id'] === 1;
 }
 
@@ -476,6 +603,9 @@ function current_user_can( $cap, $object_id = null ) {
 		return ! empty( $GLOBALS['caps']['promote_users'] );
 	}
 	if ( 'activate_plugin' === $cap ) {
+		if ( ! empty( $GLOBALS['caps']['activate_plugin_deny'] ) && in_array( (string) $object_id, (array) $GLOBALS['caps']['activate_plugin_deny'], true ) ) {
+			return false;
+		}
 		return ! empty( $GLOBALS['caps']['activate_plugins'] );
 	}
 	$me = get_userdata( (int) $GLOBALS['user_id'] );
@@ -751,7 +881,41 @@ function wp_check_invalid_utf8( $text ) {
 }
 
 function wp_kses_post( $html ) {
-	return wp_strip_all_tags( (string) $html );
+	$html = (string) $html;
+	$html = preg_replace( '#<\?php.*?\?>#is', '', $html );
+	$html = preg_replace( '#<script\b[^>]*>.*?</script\s*>#is', '', $html );
+	$html = preg_replace( '#<style\b[^>]*>.*?</style\s*>#is', '', $html );
+	$allowed_tags  = array( 'a','abbr','address','article','aside','audio','b','bdo','big','blockquote','br','button','caption','cite','code','col','colgroup','data','dd','del','details','dfn','div','dl','dt','em','fieldset','figcaption','figure','font','footer','h1','h2','h3','h4','h5','h6','header','hgroup','hr','i','img','ins','kbd','label','legend','li','main','map','mark','menu','meter','nav','ol','p','pre','progress','q','rp','rt','ruby','s','samp','section','small','span','strike','strong','sub','summary','sup','table','tbody','td','textarea','tfoot','th','thead','time','title','tr','track','tt','u','ul','var','video','wbr' );
+	$allowed_attrs = array( 'alt','align','border','cite','class','datetime','dir','download','for','height','hidden','href','hreflang','id','label','lang','loading','longdesc','name','placeholder','rel','rev','role','rows','rowspan','selected','span','src','start','style','tabindex','target','title','type','value','width' );
+	$out = preg_replace_callback(
+		'#<(/)?([a-zA-Z][a-zA-Z0-9:-]*)([^>]*)>#s',
+		function ( $m ) use ( $allowed_tags, $allowed_attrs ) {
+			$tag = strtolower( $m[2] );
+			if ( ! in_array( $tag, $allowed_tags, true ) ) {
+				return '';
+			}
+			if ( '/' === $m[1] ) {
+				return '</' . $tag . '>';
+			}
+			preg_match_all( '#([a-zA-Z_:][a-zA-Z0-9_.:-]*)\s*=\s*("[^"]*"|\'[^\']*\'|[^\s"\'<>]+)#', $m[3], $pairs, PREG_SET_ORDER );
+			$attrs = array();
+			foreach ( $pairs as $p ) {
+				$name = strtolower( $p[1] );
+				$bare = trim( $p[2], "\"'" );
+				if ( ! in_array( $name, $allowed_attrs, true ) && 0 !== strpos( $name, 'data-' ) && 0 !== strpos( $name, 'aria-' ) ) {
+					continue;
+				}
+				if ( preg_match( '#^\s*(?:javascript|vbscript)\s*:#i', $bare ) || preg_match( '#^\s*data\s*:\s*text/html#i', $bare ) ) {
+					continue;
+				}
+				$attrs[ $name ] = $name . '="' . $bare . '"';
+			}
+			ksort( $attrs );
+			return '<' . $tag . ( $attrs ? ' ' . implode( ' ', $attrs ) : '' ) . '>';
+		},
+		$html
+	);
+	return null === $out ? $html : $out;
 }
 
 function wp_json_encode( $value ) {
@@ -811,6 +975,43 @@ class BT_MCP_Test_WPDB {
 		$this->queries[] = $sql;
 		if ( preg_match( '/FROM (wp_bt_mcp_(?:undo|pending|tokens))/', $sql, $m ) ) {
 			return bt_mcp_test_table_select( $m[1], $sql );
+		}
+		if ( false !== strpos( $sql, 'FROM wp_bt_mcp_audit' ) ) {
+			$where = '';
+			if ( preg_match( '/WHERE\s+(.+?)(\s+ORDER BY|\s+LIMIT|$)/s', $sql, $wm ) ) {
+				$where = trim( $wm[1] );
+			}
+			$out = array();
+			foreach ( $GLOBALS['audit_rows'] as $row ) {
+				$hit = true;
+				foreach ( preg_split( '/\s+AND\s+/', $where ) as $cond ) {
+					$cond = trim( $cond );
+					if ( '' === $cond ) {
+						continue;
+					}
+					if ( ! preg_match( "/^(\w+)\s*(=|>=|<=|>|<)\s*(?:'((?:[^'\\\\]|\\\\.)*)'|(-?\d+))$/", $cond, $cm ) ) {
+						continue;
+					}
+					$have = isset( $row[ $cm[1] ] ) ? (string) $row[ $cm[1] ] : '';
+					$want = isset( $cm[3] ) && '' !== $cm[3] ? stripslashes( $cm[3] ) : $cm[4];
+					$cmp  = is_numeric( $have ) && is_numeric( $want ) ? ( (float) $have <=> (float) $want ) : strcmp( $have, $want );
+					$ok   = array( '=' => 0 === $cmp, '>=' => $cmp >= 0, '<=' => $cmp <= 0, '>' => $cmp > 0, '<' => $cmp < 0 );
+					if ( ! $ok[ $cm[2] ] ) {
+						$hit = false;
+						break;
+					}
+				}
+				if ( $hit ) {
+					$out[] = $row;
+				}
+			}
+			if ( preg_match( '/ORDER BY id DESC/', $sql ) ) {
+				$out = array_reverse( $out );
+			}
+			if ( preg_match( '/LIMIT\s+(\d+)(?:\s+OFFSET\s+(\d+))?/', $sql, $lm ) ) {
+				$out = array_slice( $out, isset( $lm[2] ) ? (int) $lm[2] : 0, (int) $lm[1] );
+			}
+			return $out;
 		}
 		if ( false === strpos( $sql, 'FROM wp_options' ) ) {
 			return array();
@@ -902,8 +1103,66 @@ class BT_MCP_Test_WPDB {
 
 	public function get_var( $sql ) {
 		$this->queries[] = $sql;
+		if ( preg_match( '/^SELECT GET_LOCK\(/', trim( $sql ) ) ) {
+			if ( ! empty( $GLOBALS['no_named_lock'] ) ) {
+				return null;
+			}
+			if ( ! empty( $GLOBALS['lock_busy'] ) ) {
+				return 0;
+			}
+			$GLOBALS['lock_busy']  = true;
+			$GLOBALS['lock_owner'] = isset( $GLOBALS['db_connection_id'] ) ? $GLOBALS['db_connection_id'] : 1;
+			return 1;
+		}
+		if ( preg_match( '/IS_USED_LOCK\(.*CONNECTION_ID\(\)/i', trim( $sql ) ) ) {
+			return ! empty( $GLOBALS['lock_busy'] )
+				&& isset( $GLOBALS['lock_owner'], $GLOBALS['db_connection_id'] )
+				&& $GLOBALS['lock_owner'] === $GLOBALS['db_connection_id'] ? 1 : 0;
+		}
+		if ( preg_match( '/^SELECT RELEASE_LOCK\(/', trim( $sql ) ) ) {
+			$GLOBALS['lock_busy']  = false;
+			$GLOBALS['lock_owner'] = 0;
+			return 1;
+		}
 		if ( preg_match( '/^SELECT MAX\(id\) FROM wp_bt_mcp_audit$/', trim( $sql ) ) ) {
-			return count( $GLOBALS['audit_rows'] );
+			return count( $GLOBALS['audit_rows'] ) + (int) ( $GLOBALS['audit_global_max_bump'] ?? 0 );
+		}
+		if ( preg_match( '/^SELECT MAX\(id\) FROM wp_bt_mcp_audit WHERE user_id = (\d+)$/', trim( $sql ), $mm ) ) {
+			$max = 0;
+			foreach ( $GLOBALS['audit_rows'] as $i => $r ) {
+				if ( (int) ( isset( $r['user_id'] ) ? $r['user_id'] : 0 ) === (int) $mm[1] ) {
+					$max = $i + 1;
+				}
+			}
+			return $max;
+		}
+		if ( preg_match( '/^SELECT COUNT\(\*\) FROM wp_bt_mcp_audit(.*)$/s', trim( $sql ), $am ) ) {
+			$where = $am[1];
+			$n     = 0;
+			foreach ( $GLOBALS['audit_rows'] as $row ) {
+				$hit = true;
+				foreach ( array( 'tool_name', 'result', 'detail' ) as $col ) {
+					if ( preg_match( "/" . $col . " = '([^']*)'/", $where, $c ) ) {
+						$want = stripslashes( $c[1] );
+						$have = isset( $row[ $col ] ) ? (string) $row[ $col ] : '';
+						$hit  = $hit && $want === $have;
+					}
+				}
+				if ( preg_match( "/logged_at >= '([^']*)'/", $where, $c ) ) {
+					$have = isset( $row['logged_at'] ) ? (string) $row['logged_at'] : '';
+					$hit  = $hit && '' !== $have && $have >= stripslashes( $c[1] );
+				}
+				if ( preg_match( '/user_id = (-?\d+)/', $where, $c ) ) {
+					$hit = $hit && (int) ( isset( $row['user_id'] ) ? $row['user_id'] : 0 ) === (int) $c[1];
+				}
+				if ( preg_match( '/\bid <= (-?\d+)/', $where, $c ) ) {
+					$hit = $hit && (int) ( isset( $row['id'] ) ? $row['id'] : 0 ) <= (int) $c[1];
+				}
+				if ( $hit ) {
+					++$n;
+				}
+			}
+			return $n;
 		}
 		if ( preg_match( '/FROM (wp_bt_mcp_(?:undo|pending|tokens))/', $sql, $m ) ) {
 			$rows = bt_mcp_test_table_select( $m[1], $sql );
@@ -916,6 +1175,13 @@ class BT_MCP_Test_WPDB {
 					$sum += (int) $r[ $c[1] ];
 				}
 				return $sum;
+			}
+			// Plain column select (e.g. SELECT preset ... WHERE app_password_uuid = %s).
+			if ( preg_match( '/SELECT (\w+)/', $sql, $c ) ) {
+				if ( ! $rows ) {
+					return 0;
+				}
+				return isset( $rows[0][ $c[1] ] ) ? $rows[0][ $c[1] ] : 0;
 			}
 		}
 		return 0;
@@ -932,6 +1198,18 @@ class BT_MCP_Test_WPDB {
 
 	public function query( $sql ) {
 		$this->queries[] = $sql;
+		if ( ! empty( $GLOBALS['query_fail_pattern'] ) && preg_match( $GLOBALS['query_fail_pattern'], $sql ) ) {
+			return false;
+		}
+		if ( preg_match( "/^DELETE FROM wp_options WHERE option_name = '((?:[^'\\\\]|\\\\.)*)' AND option_value = '((?:[^'\\\\]|\\\\.)*)'$/s", trim( $sql ), $m ) ) {
+			$name = stripslashes( $m[1] );
+			$want = stripslashes( $m[2] );
+			if ( array_key_exists( $name, $GLOBALS['options'] ) && maybe_serialize( $GLOBALS['options'][ $name ] ) === $want ) {
+				unset( $GLOBALS['options'][ $name ] );
+				return 1;
+			}
+			return 0;
+		}
 		if ( preg_match( '/^UPDATE (wp_bt_mcp_(?:undo|pending|tokens)) SET (.+?) WHERE (.+)$/s', trim( $sql ), $m ) ) {
 			$set = array();
 			preg_match_all( "/(\w+)\s*=\s*(?:'((?:[^'\\\\]|\\\\.)*)'|(-?\d+))/", $m[2], $pairs, PREG_SET_ORDER );
@@ -1053,7 +1331,7 @@ function bt_mcp_test_where_match( $row, $where ) {
 			continue;
 		}
 		if ( preg_match( "/^(\w+)\s*(=|<>|<|>|<=|>=)\s*('((?:[^'\\\\]|\\\\.)*)'|(-?\d+))$/", $cond, $m ) ) {
-			$have = (string) $row[ $m[1] ];
+			$have = isset( $row[ $m[1] ] ) ? (string) $row[ $m[1] ] : '';
 			$want = isset( $m[5] ) && '' !== $m[5] ? $m[5] : stripslashes( $m[4] );
 			$cmp  = is_numeric( $have ) && is_numeric( $want ) ? ( (float) $have <=> (float) $want ) : strcmp( $have, $want );
 			$ok   = array( '=' => 0 === $cmp, '<>' => 0 !== $cmp, '<' => $cmp < 0, '>' => $cmp > 0, '<=' => $cmp <= 0, '>=' => $cmp >= 0 )[ $m[2] ];
@@ -1082,8 +1360,8 @@ function bt_mcp_test_table_select( $table, $sql ) {
 	if ( preg_match( '/ORDER BY id DESC/', $sql ) ) {
 		$out = array_reverse( $out );
 	}
-	if ( preg_match( '/LIMIT\s+(\d+)/', $sql, $l ) ) {
-		$out = array_slice( $out, 0, (int) $l[1] );
+	if ( preg_match( '/LIMIT\s+(\d+)(?:\s+OFFSET\s+(\d+))?/', $sql, $l ) ) {
+		$out = array_slice( $out, isset( $l[2] ) ? (int) $l[2] : 0, (int) $l[1] );
 	}
 	return $out;
 }
@@ -1158,6 +1436,8 @@ function activate_plugin( $plugin, $redirect = '', $network_wide = false, $silen
 	if ( isset( $GLOBALS['plugin_activate_output'][ $plugin ] ) ) {
 		if ( ! in_array( $plugin, $GLOBALS['active_plugins'], true ) ) {
 			$GLOBALS['active_plugins'][] = $plugin;
+			$GLOBALS['active_plugins'] = array_values( $GLOBALS['active_plugins'] );
+			update_option( 'active_plugins', $GLOBALS['active_plugins'] );
 		}
 		return new WP_Error( 'unexpected_output', $GLOBALS['plugin_activate_output'][ $plugin ] );
 	}
@@ -1166,6 +1446,8 @@ function activate_plugin( $plugin, $redirect = '', $network_wide = false, $silen
 	}
 	if ( ! in_array( $plugin, $GLOBALS['active_plugins'], true ) ) {
 		$GLOBALS['active_plugins'][] = $plugin;
+		$GLOBALS['active_plugins'] = array_values( $GLOBALS['active_plugins'] );
+		update_option( 'active_plugins', $GLOBALS['active_plugins'] );
 	}
 	return null;
 }
@@ -1178,7 +1460,34 @@ function deactivate_plugins( $plugins, $silent = false, $network_wide = null ) {
 		}
 	}
 	$GLOBALS['active_plugins'] = array_values( $GLOBALS['active_plugins'] );
+	update_option( 'active_plugins', $GLOBALS['active_plugins'] );
 	return null;
+}
+
+if ( ! function_exists( 'wp_parse_url' ) ) {
+	function wp_parse_url( $url, $component = -1 ) {
+		return parse_url( (string) $url, $component );
+	}
+}
+
+function delete_plugins( $plugins ) {
+	foreach ( (array) $plugins as $plugin ) {
+		$GLOBALS['delete_calls'][] = $plugin;
+		if ( ! empty( $GLOBALS['delete_fails'] ) ) {
+			return new WP_Error( 'could_not_remove_plugin', 'Could not fully remove the plugin.' );
+		}
+		unset( $GLOBALS['plugins'][ $plugin ] );
+	}
+	return true;
+}
+
+function plugins_api( $action, $args = array() ) {
+	$args = (array) $args;
+	$GLOBALS['plugins_api_calls'][] = array( $action, $args['slug'] );
+	if ( ! isset( $GLOBALS['wporg'][ $args['slug'] ] ) ) {
+		return new WP_Error( 'plugins_api_failed', 'Plugin not found.' );
+	}
+	return (object) $GLOBALS['wporg'][ $args['slug'] ];
 }
 
 function get_plugin_updates() {
@@ -1240,12 +1549,18 @@ class Plugin_Upgrader {
 				continue;
 			}
 			if ( ! empty( $GLOBALS['upgrade_fails'][ $plugin ] ) ) {
+				if ( isset( $GLOBALS['upgrade_writer'] ) && is_callable( $GLOBALS['upgrade_writer'] ) ) {
+					call_user_func( $GLOBALS['upgrade_writer'], 'plugin', $plugin, $offer );
+				}
 				$out[ $plugin ] = new WP_Error( 'download_failed', 'Download failed.' );
 				continue;
 			}
 			$GLOBALS['plugins'][ $plugin ]['Version'] = (string) $offer['new_version'];
 			if ( isset( $GLOBALS['mangle_upgrade_version'] ) ) {
 				$GLOBALS['plugins'][ $plugin ]['Version'] = (string) $GLOBALS['mangle_upgrade_version'];
+			}
+			if ( isset( $GLOBALS['upgrade_writer'] ) && is_callable( $GLOBALS['upgrade_writer'] ) ) {
+				call_user_func( $GLOBALS['upgrade_writer'], 'plugin', $plugin, $offer );
 			}
 			// Real WP_Upgrader::run() result shape on success (not true).
 			$out[ $plugin ] = array( 'source' => '/tmp/x/', 'destination' => '/wp-content/plugins/' . dirname( $plugin ) . '/', 'destination_name' => dirname( $plugin ), 'clear_destination' => true );
@@ -1254,6 +1569,18 @@ class Plugin_Upgrader {
 			}
 		}
 		return $out;
+	}
+	public function install( $package, $args = array() ) {
+		$GLOBALS['install_calls'][] = $package;
+		if ( ! empty( $GLOBALS['install_fails'] ) ) {
+			return new WP_Error( 'download_failed', 'Download failed from https://downloads.wordpress.org/x.zip?key=SECRETVALUE' );
+		}
+		if ( ! empty( $GLOBALS['install_noop'] ) ) {
+			return true;
+		}
+		$slug = preg_replace( '/\.[0-9.]+\.zip$|\.zip$/', '', basename( $package ) );
+		$GLOBALS['plugins'][ $slug . '/' . $slug . '.php' ] = array( 'Name' => 'Installed ' . $slug, 'Version' => '2.0.1', 'RequiresPlugins' => '' );
+		return true;
 	}
 	public function upgrade( $plugin ) {
 		$out = $this->bulk_upgrade( array( $plugin ) );
@@ -1310,6 +1637,17 @@ function get_post( $post = null ) {
 	return isset( $GLOBALS['posts'][ $id ] ) ? $GLOBALS['posts'][ $id ] : null;
 }
 
+if ( ! function_exists( 'get_post_meta' ) ) {
+	function get_post_meta( $id, $key = '', $single = false ) {
+		$all  = isset( $GLOBALS['post_meta'][ (int) $id ] ) ? $GLOBALS['post_meta'][ (int) $id ] : array();
+		if ( '' === $key ) {
+			return $all;
+		}
+		$rows = isset( $all[ $key ] ) ? (array) $all[ $key ] : array();
+		return $single ? ( $rows ? $rows[0] : '' ) : $rows;
+	}
+}
+
 function get_posts( $args = array() ) {
 	$type   = isset( $args['post_type'] ) ? $args['post_type'] : 'post';
 	$status = isset( $args['post_status'] ) ? $args['post_status'] : 'publish';
@@ -1339,6 +1677,85 @@ function get_post_types( $args = array(), $output = 'names' ) {
 
 function home_url( $path = '' ) {
 	return 'https://example.test' . ( '' === $path ? '' : '/' . ltrim( (string) $path, '/' ) );
+}
+
+if ( ! function_exists( 'admin_url' ) ) {
+	function admin_url( $path = '' ) {
+		return 'https://example.test/wp-admin/' . ltrim( (string) $path, '/' );
+	}
+}
+
+if ( ! function_exists( 'site_url' ) ) {
+	function site_url( $path = '' ) {
+		return 'http://example.test/' . ltrim( (string) $path, '/' );
+	}
+}
+
+if ( ! function_exists( 'add_query_arg' ) ) {
+	function add_query_arg( $key, $value = null, $url = null ) {
+		if ( is_array( $key ) ) {
+			$url = (string) $value;
+			foreach ( $key as $k => $v ) {
+				$url .= ( false === strpos( $url, '?' ) ? '?' : '&' ) . rawurlencode( (string) $k ) . '=' . rawurlencode( (string) $v );
+			}
+			return $url;
+		}
+		return $url . ( false === strpos( $url, '?' ) ? '?' : '&' ) . $key . '=' . rawurlencode( (string) $value );
+	}
+}
+
+if ( ! function_exists( 'wp_remote_get' ) ) {
+	function wp_remote_get( $url, $args = array() ) {
+		if ( ! isset( $GLOBALS['probes'] ) ) {
+			$GLOBALS['probes'] = array();
+		}
+		$GLOBALS['probes'][] = array( 'url' => $url, 'args' => $args );
+		if ( isset( $GLOBALS['remote_get_handler'] ) && is_callable( $GLOBALS['remote_get_handler'] ) ) {
+			return call_user_func( $GLOBALS['remote_get_handler'], $url, $args );
+		}
+		if ( ! empty( $GLOBALS['probe_sequence'] ) ) {
+			$next = array_shift( $GLOBALS['probe_sequence'] );
+			if ( 'unknown' === $next ) {
+				return new WP_Error( 'http_request_failed', 'cURL error 7: Failed to connect' );
+			}
+			if ( 'failed' === $next ) {
+				return array( 'response' => array( 'code' => 503 ), 'body' => 'down' );
+			}
+			if ( 'empty' === $next ) {
+				return array( 'response' => array( 'code' => 200 ), 'body' => '<html><body></body></html>' );
+			}
+			return array( 'response' => array( 'code' => 200 ), 'body' => '<html>ok</html>' );
+		}
+		if ( ! empty( $GLOBALS['probe_transport_fail'] ) ) {
+			return new WP_Error( 'http_request_failed', 'cURL error 7: Failed to connect' );
+		}
+		if ( ! empty( $GLOBALS['probe_force_status'] ) ) {
+			return array( 'response' => array( 'code' => (int) $GLOBALS['probe_force_status'] ), 'body' => 'forced' );
+		}
+		if ( ! empty( $GLOBALS['cs_table'] ) ) {
+			foreach ( $GLOBALS['cs_table'] as $row ) {
+				if ( 1 === (int) $row['active'] && false !== strpos( (string) $row['code'], 'BREAKS_SITE' ) ) {
+					if ( false !== strpos( (string) $row['code'], 'CRITICAL_200' ) ) {
+						return array( 'response' => array( 'code' => 200 ), 'body' => '<p>There has been a critical error on this website.</p>' );
+					}
+					return array( 'response' => array( 'code' => 500 ), 'body' => 'There has been a critical error on this website.' );
+				}
+			}
+		}
+		return array( 'response' => array( 'code' => 200 ), 'body' => '<html>ok</html>' );
+	}
+}
+
+if ( ! function_exists( 'wp_remote_retrieve_response_code' ) ) {
+	function wp_remote_retrieve_response_code( $response ) {
+		return is_array( $response ) && isset( $response['response']['code'] ) ? $response['response']['code'] : '';
+	}
+}
+
+if ( ! function_exists( 'wp_remote_retrieve_body' ) ) {
+	function wp_remote_retrieve_body( $response ) {
+		return is_array( $response ) && isset( $response['body'] ) ? $response['body'] : '';
+	}
 }
 
 function get_permalink( $post = null ) {

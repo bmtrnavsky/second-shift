@@ -38,45 +38,20 @@ function wp_parse_url( $url, $component = -1 ) {
 	return parse_url( $url, $component );
 }
 
-function admin_url( $path = '' ) {
-	return 'https://example.test/wp-admin/' . ltrim( (string) $path, '/' );
-}
-
-function add_query_arg( $key, $value, $url ) {
-	return $url . ( false === strpos( $url, '?' ) ? '?' : '&' ) . $key . '=' . rawurlencode( (string) $value );
-}
-
-/**
- * Loopback model: the site is broken while an active snippet carries
- * BREAKS_SITE (a hooked fatal that passes every static check), or when the
- * test forces it.
- */
-function wp_remote_get( $url, $args = array() ) {
-	$GLOBALS['probes'][] = array( 'url' => $url, 'args' => $args );
-	if ( ! empty( $GLOBALS['probe_transport_fail'] ) ) {
-		return new WP_Error( 'http_request_failed', 'cURL error 7: Failed to connect' );
+if ( ! function_exists( 'admin_url' ) ) {
+	function admin_url( $path = '' ) {
+		return 'https://example.test/wp-admin/' . ltrim( (string) $path, '/' );
 	}
-	if ( ! empty( $GLOBALS['probe_force_status'] ) ) {
-		return array( 'response' => array( 'code' => (int) $GLOBALS['probe_force_status'] ), 'body' => 'forced' );
-	}
-	foreach ( $GLOBALS['cs_table'] as $row ) {
-		if ( 1 === (int) $row['active'] && false !== strpos( (string) $row['code'], 'BREAKS_SITE' ) ) {
-			if ( false !== strpos( (string) $row['code'], 'CRITICAL_200' ) ) {
-				return array( 'response' => array( 'code' => 200 ), 'body' => '<p>There has been a critical error on this website.</p>' );
-			}
-			return array( 'response' => array( 'code' => 500 ), 'body' => 'There has been a critical error on this website.' );
-		}
-	}
-	return array( 'response' => array( 'code' => 200 ), 'body' => '<html>ok</html>' );
 }
 
-function wp_remote_retrieve_response_code( $response ) {
-	return is_array( $response ) && isset( $response['response']['code'] ) ? $response['response']['code'] : '';
+if ( ! function_exists( 'add_query_arg' ) ) {
+	function add_query_arg( $key, $value, $url ) {
+		return $url . ( false === strpos( $url, '?' ) ? '?' : '&' ) . $key . '=' . rawurlencode( (string) $value );
+	}
 }
 
-function wp_remote_retrieve_body( $response ) {
-	return is_array( $response ) && isset( $response['body'] ) ? $response['body'] : '';
-}
+// The loopback model (wp_remote_get) lives in b9-stubs.php so every runner
+// uses one definition; it answers the snippet fixtures here too.
 
 /**
  * Fixture: b9 base (brad = user 1, administrator, pinned admin) plus a
@@ -89,6 +64,7 @@ function bt_mcp_snip_reset() {
 	$GLOBALS['probes']               = array();
 	$GLOBALS['probe_transport_fail'] = false;
 	$GLOBALS['probe_force_status']   = 0;
+	$GLOBALS['probe_sequence']       = array();
 	$GLOBALS['cs_db_updates']        = array();
 	$GLOBALS['cs_update_fail']       = 0;
 	$GLOBALS['cs_mangle_update']     = false;

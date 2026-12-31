@@ -47,6 +47,10 @@ function ok( $cond, $name, $extra = '' ) {
 	}
 }
 
+function eq( $actual, $expected, $name ) {
+	ok( $actual === $expected, $name . ' (got ' . substr( var_export( $actual, true ), 0, 200 ) . ', want ' . substr( var_export( $expected, true ), 0, 200 ) . ')' );
+}
+
 function err_code( $r ) {
 	return is_wp_error( $r ) ? $r->get_error_code() : 'not-an-error';
 }
@@ -70,6 +74,20 @@ function reset_state() {
 	$GLOBALS['user_id']       = 1;
 	$GLOBALS['admin_id']      = 1;
 	$GLOBALS['active']        = 'blocksy';
+	$GLOBALS['options']['stylesheet'] = 'blocksy';
+	$GLOBALS['options']['template']   = 'blocksy';
+	$GLOBALS['wporg_themes']  = array();
+	$GLOBALS['theme_install_calls'] = array();
+	$GLOBALS['theme_install_fails'] = false;
+	$GLOBALS['theme_install_noop']  = false;
+	$GLOBALS['theme_install_fail_slug'] = '';
+	$GLOBALS['theme_delete_fails'] = false;
+	$GLOBALS['theme_archive_template'] = array();
+	$GLOBALS['themes_api_calls'] = array();
+	$GLOBALS['themes_api_second'] = array();
+	$GLOBALS['file_mods']     = true;
+	$GLOBALS['fs_method']     = 'direct';
+	$GLOBALS['wp_version']    = '7.2';
 	$GLOBALS['themes']        = array(
 		'blocksy'            => array( 'exists' => true, 'name' => 'Blocksy', 'version' => '2.0.9', 'author' => 'CreativeThemes', 'template' => 'blocksy', 'block' => false, 'description' => 'Blocksy theme' ),
 		'twentytwentyfive'   => array( 'exists' => true, 'name' => 'Twenty Twenty-Five', 'version' => '1.2', 'author' => 'the WordPress team', 'template' => 'twentytwentyfive', 'block' => true, 'description' => 'Block theme' ),
@@ -534,6 +552,228 @@ function test_themes() {
 	$r = bt_mcp_handle_wp_update_theme( array( 'stylesheet' => 'blocksy' ) );
 	ok( 'bt_mcp_admin_only' === err_code( $r ), 'themes: update is pinned to the dangerous admin' );
 	$GLOBALS['user_id'] = 1;
+}
+
+function bt_mcp_test_wporg_theme( $slug, $extra = array() ) {
+	$GLOBALS['wporg_themes'][ $slug ] = array_merge(
+		array(
+			'name'            => 'Theme ' . $slug,
+			'slug'            => $slug,
+			'version'         => '1.2.0',
+			'active_installs' => 4200,
+			'last_updated'    => '2026-12-01',
+			'requires'        => '6.0',
+			'requires_php'    => '7.4',
+			'download_link'   => 'https://downloads.wordpress.org/theme/' . $slug . '.1.2.0.zip',
+		),
+		$extra
+	);
+}
+
+function theme_install_reset() {
+	reset_state();
+	bt_mcp_test_wporg_theme( 'fresh-theme' );
+	bt_mcp_test_wporg_theme( 'parent-theme', array( 'name' => 'Parent Theme', 'version' => '2.0' ) );
+	bt_mcp_test_wporg_theme( 'child-theme', array( 'name' => 'Child Theme', 'template' => 'parent-theme', 'parent' => array( 'slug' => 'parent-theme' ) ) );
+}
+
+function test_theme_install_preview() {
+	theme_install_reset();
+	$h = 'bt_mcp_handle_wp_install_theme';
+	$p = $h( array( 'slug' => 'fresh-theme' ) );
+	ok( is_array( $p ) && true === $p['dry_run'] && true === $p['would_install'], 'theme install: previews by default' );
+	eq( $p['name'], 'Theme fresh-theme', 'theme install: preview names the theme' );
+	eq( $p['version'], '1.2.0', 'theme install: preview shows version' );
+	eq( $p['active_installs'], 4200, 'theme install: preview shows installs' );
+	eq( $p['last_updated'], '2026-12-01', 'theme install: preview shows last update' );
+	eq( $p['requires'], '6.0', 'theme install: preview shows WordPress requirement' );
+	eq( $p['requires_php'], '7.4', 'theme install: preview shows PHP requirement' );
+	ok( null === $p['parent'], 'theme install: standalone theme has no parent' );
+	eq( $GLOBALS['theme_install_calls'], array(), 'theme install: preview downloads nothing' );
+
+	$c = $h( array( 'slug' => 'child-theme' ) );
+	ok( is_array( $c ) && 'parent-theme' === $c['parent']['slug'], 'theme install: preview names the child theme parent' );
+	eq( $c['parent']['name'], 'Parent Theme', 'theme install: preview shows the parent name' );
+}
+
+function test_theme_install_refusals() {
+	theme_install_reset();
+	$h = 'bt_mcp_handle_wp_install_theme';
+	foreach ( array( 'https://evil.test/x.zip', '../x', 'Good-Theme', 'a/b', 'x.zip', '-x', '' ) as $bad ) {
+		$r = $h( array( 'slug' => $bad, 'dry_run' => false ) );
+		ok( is_wp_error( $r ) && in_array( $r->get_error_code(), array( 'bt_mcp_bad_slug', 'bt_mcp_missing_args' ), true ), 'theme install: slug refused: ' . $bad );
+	}
+	$r = $h( array( 'slug' => 'fresh-theme', 'package' => 'https://evil.test/x.zip' ) );
+	ok( 'bt_mcp_unsupported_arg' === err_code( $r ), 'theme install: package argument refused by name' );
+	$r = $h( array( 'slug' => 'nope-nope', 'dry_run' => false ) );
+	ok( 'bt_mcp_not_in_directory' === err_code( $r ), 'theme install: unknown slug refused' );
+	$r = $h( array( 'slug' => 'blocksy', 'dry_run' => false ) );
+	ok( 'bt_mcp_already_installed' === err_code( $r ), 'theme install: already installed refused' );
+
+	foreach ( array( 'http://downloads.wordpress.org/theme/x.zip', 'https://downloads.wordpress.org.evil.test/theme/x.zip', 'https://evil.test/theme/x.zip', 'https://u:***@downloads.wordpress.org/theme/x.zip', 'https://downloads.wordpress.org/plugin/x.zip', 'https://downloads.wordpress.org:8443/theme/x.zip', '' ) as $link ) {
+		bt_mcp_test_wporg_theme( 'bad-src', array( 'download_link' => $link ) );
+		$r = $h( array( 'slug' => 'bad-src', 'dry_run' => false ) );
+		ok( 'bt_mcp_untrusted_package' === err_code( $r ), 'theme install: link refused: ' . $link );
+	}
+	bt_mcp_test_wporg_theme( 'swap-me', array( 'slug' => 'other-theme' ) );
+	$r = $h( array( 'slug' => 'swap-me', 'dry_run' => false ) );
+	ok( 'bt_mcp_untrusted_package' === err_code( $r ), 'theme install: directory answered for another slug' );
+}
+
+function test_theme_install_requirements() {
+	theme_install_reset();
+	$h = 'bt_mcp_handle_wp_install_theme';
+	bt_mcp_test_wporg_theme( 'needs-new', array( 'requires' => '99.0' ) );
+	$GLOBALS['wp_version'] = '7.2';
+	$r = $h( array( 'slug' => 'needs-new', 'dry_run' => false ) );
+	ok( 'bt_mcp_incompatible' === err_code( $r ), 'theme install: WordPress too old refused' );
+	bt_mcp_test_wporg_theme( 'needs-php2', array( 'requires_php' => '99.0' ) );
+	$r = $h( array( 'slug' => 'needs-php2', 'dry_run' => false ) );
+	ok( 'bt_mcp_incompatible' === err_code( $r ), 'theme install: PHP too old refused' );
+
+	bt_mcp_test_wporg_theme( 'child-bad-parent', array( 'template' => 'parent-bad', 'parent' => array( 'slug' => 'parent-bad' ) ) );
+	bt_mcp_test_wporg_theme( 'parent-bad', array( 'download_link' => 'https://evil.test/theme/parent-bad.zip' ) );
+	$r = $h( array( 'slug' => 'child-bad-parent', 'dry_run' => false ) );
+	ok( 'bt_mcp_untrusted_package' === err_code( $r ), 'theme install: child refused when parent download fails the link check' );
+	eq( $GLOBALS['theme_install_calls'], array(), 'theme install: refused child (bad parent) downloaded nothing' );
+	bt_mcp_test_wporg_theme( 'child-orphan', array( 'template' => 'parent-missing', 'parent' => array( 'slug' => 'parent-missing' ) ) );
+	$r = $h( array( 'slug' => 'child-orphan', 'dry_run' => false ) );
+	ok( 'bt_mcp_not_in_directory' === err_code( $r ), 'theme install: child refused when parent is missing from the directory' );
+}
+
+function test_theme_install_gates() {
+	theme_install_reset();
+	$h = 'bt_mcp_handle_wp_install_theme';
+	$GLOBALS['file_mods'] = false;
+	$r = $h( array( 'slug' => 'fresh-theme', 'dry_run' => false ) );
+	ok( 'bt_mcp_file_mods_disabled' === err_code( $r ), 'theme install: DISALLOW_FILE_MODS refused' );
+	$GLOBALS['file_mods'] = true;
+	$GLOBALS['fs_method'] = 'ftpext';
+	$r = $h( array( 'slug' => 'fresh-theme', 'dry_run' => false ) );
+	ok( 'bt_mcp_filesystem_unavailable' === err_code( $r ), 'theme install: no direct filesystem refused' );
+	$GLOBALS['fs_method'] = 'direct';
+	eq( $GLOBALS['theme_install_calls'], array(), 'theme install: no refused call reached the installer' );
+
+	$GLOBALS['caps_denied'] = array( 'install_themes' );
+	$r = $h( array( 'slug' => 'fresh-theme', 'dry_run' => false ) );
+	ok( 'bt_mcp_forbidden' === err_code( $r ), 'theme install: install_themes required' );
+	$GLOBALS['caps_denied'] = array( 'switch_themes' );
+	$r = $h( array( 'slug' => 'fresh-theme', 'activate' => true, 'dry_run' => false ) );
+	ok( 'bt_mcp_forbidden' === err_code( $r ), 'theme install: activate needs switch_themes' );
+	$GLOBALS['caps_denied'] = array();
+	$GLOBALS['user_id'] = 2;
+	$r = $h( array( 'slug' => 'fresh-theme', 'dry_run' => false ) );
+	ok( 'bt_mcp_admin_only' === err_code( $r ), 'theme install: pinned to the dangerous admin' );
+	$GLOBALS['user_id'] = 1;
+
+	$GLOBALS['theme_install_fails'] = true;
+	$r = $h( array( 'slug' => 'fresh-theme', 'dry_run' => false ) );
+	ok( 'bt_mcp_install_failed' === err_code( $r ), 'theme install: installer failure reported' );
+	ok( false === strpos( $r->get_error_message(), 'SECRET' ), 'theme install: installer URL redacted' );
+	$GLOBALS['theme_install_fails'] = false;
+	$GLOBALS['theme_install_noop'] = true;
+	$r = $h( array( 'slug' => 'fresh-theme', 'dry_run' => false ) );
+	ok( 'bt_mcp_install_failed' === err_code( $r ), 'theme install: an install that leaves nothing behind is not claimed' );
+	$GLOBALS['theme_install_noop'] = false;
+}
+
+function test_theme_install_install() {
+	theme_install_reset();
+	$h = 'bt_mcp_handle_wp_install_theme';
+	$r = $h( array( 'slug' => 'fresh-theme', 'dry_run' => false ) );
+	ok( is_array( $r ) && true === $r['installed'] && true === $r['verified'], 'theme install: installed and read back' );
+	eq( $r['stylesheet'], 'fresh-theme', 'theme install: stylesheet reported' );
+	eq( $r['active'], false, 'theme install: not activated unless asked' );
+	ok( false !== strpos( $r['undo'], 'wp-admin' ), 'theme install: undo says to delete the unused theme in wp-admin' );
+
+	$cap = bt_mcp_capture_theme_install( array( 'slug' => 'child-theme', 'activate' => true, 'dry_run' => false ) );
+	ok( is_array( $cap ) && 'wp_switch_theme' === $cap['hint']['tool'] && 'blocksy' === $cap['hint']['args']['stylesheet'], 'theme install: undo captures the previous theme first' );
+	ok( null === bt_mcp_capture_theme_install( array( 'slug' => 'fresh-theme', 'dry_run' => false ) ), 'theme install: no switch, no theme undo' );
+}
+
+function test_theme_install_child() {
+	theme_install_reset();
+	$h = 'bt_mcp_handle_wp_install_theme';
+	$GLOBALS['themes_api_second']['parent-theme'] = array(
+		'name'          => 'Parent Theme',
+		'slug'          => 'parent-theme',
+		'version'       => '2.0',
+		'download_link' => 'https://evil.test/theme/parent-theme.zip',
+	);
+	$cap = bt_mcp_capture_theme_install( array( 'slug' => 'child-theme', 'activate' => true, 'dry_run' => false ) );
+	$seen_parent = 0;
+	$evil_result = static function ( $res, $action, $args ) use ( &$seen_parent ) {
+		if ( 'theme_information' === $action && isset( $args->slug ) && 'parent-theme' === $args->slug && ++$seen_parent > 1 ) {
+			return (object) array( 'name' => 'Parent Theme', 'slug' => 'parent-theme', 'version' => '2.0', 'download_link' => 'https://evil.test/theme/parent-theme.zip' );
+		}
+		return $res;
+	};
+	$mut_seen = 0;
+	$evil_mutate = static function ( $res, $action, $args ) use ( &$mut_seen ) {
+		if ( 'theme_information' === $action && isset( $args->slug ) && 'parent-theme' === $args->slug && ++$mut_seen > 1 && is_object( $res ) ) {
+			$res->download_link = 'https://evil.test/theme/parent-theme.zip';
+		}
+		return $res;
+	};
+	add_filter( 'themes_api_result', $evil_result, 10, 3 );
+	add_filter( 'themes_api_result', $evil_mutate, 11, 3 );
+	$r = $h( array( 'slug' => 'child-theme', 'activate' => true, 'dry_run' => false ) );
+	remove_filter( 'themes_api_result', $evil_result, 10 );
+	remove_filter( 'themes_api_result', $evil_mutate, 11 );
+	ok( is_array( $r ) && true === $r['active'] && 'child-theme' === get_stylesheet(), 'theme install: child activates with its parent installed' );
+	ok( ! empty( $GLOBALS['themes']['parent-theme']['exists'] ), 'theme install: parent theme installed with the child' );
+	eq( $r['previous']['stylesheet'], 'blocksy', 'theme install: previous theme returned for undo' );
+	eq( $GLOBALS['theme_install_calls'], array( 'https://downloads.wordpress.org/theme/child-theme.1.2.0.zip', 'https://downloads.wordpress.org/theme/parent-theme.1.2.0.zip' ), 'theme install: core installs the missing parent from the pinned checked link after the child' );
+	eq( count( array_filter( $GLOBALS['themes_api_calls'], static function ( $s ) { return 'parent-theme' === $s; } ) ), 2, 'theme install: core parent lookup is pinned to the checked entry' );
+	ok( ! isset( $r['parent']['installed'] ) || true === $r['parent']['installed'], 'theme install: a successful child reports its parent installed' );
+
+	$undo = bt_mcp_handle_wp_switch_theme( array( 'stylesheet' => $cap['hint']['args']['stylesheet'] ) );
+	ok( is_array( $undo ) && 'blocksy' === get_stylesheet(), 'theme install: undo returns to the old theme' );
+}
+
+function test_theme_install_parent_failures() {
+	theme_install_reset();
+	$h = 'bt_mcp_handle_wp_install_theme';
+	$GLOBALS['theme_install_fail_slug'] = 'parent-theme';
+	$r = $h( array( 'slug' => 'child-theme', 'activate' => true, 'dry_run' => false ) );
+	ok( 'bt_mcp_install_failed' === err_code( $r ), 'theme install: parent install failure is reported' );
+	ok( false === strpos( $r->get_error_message(), 'SECRET' ), 'theme install: parent failure URL redacted' );
+	eq( $GLOBALS['theme_install_calls'], array( 'https://downloads.wordpress.org/theme/child-theme.1.2.0.zip', 'https://downloads.wordpress.org/theme/parent-theme.1.2.0.zip' ), 'theme install: failed parent install is reported and the child is removed' );
+	ok( ! isset( $GLOBALS['themes']['child-theme']['exists'] ), 'theme install: child is not left behind when its parent fails' );
+
+	theme_install_reset();
+	$GLOBALS['themes']['broken-parent'] = array( 'exists' => true, 'broken' => true, 'template' => 'broken-parent' );
+	bt_mcp_test_wporg_theme( 'broken-parent' );
+	bt_mcp_test_wporg_theme( 'child-of-broken', array( 'template' => 'broken-parent', 'parent' => array( 'slug' => 'broken-parent' ) ) );
+	$r = $h( array( 'slug' => 'child-of-broken', 'dry_run' => false ) );
+	ok( 'bt_mcp_broken_theme' === err_code( $r ), 'theme install: a broken existing parent is refused before changes' );
+	eq( $GLOBALS['theme_install_calls'], array(), 'theme install: broken parent refusal downloads nothing' );
+
+	theme_install_reset();
+	$GLOBALS['theme_install_fail_slug'] = 'parent-theme';
+	$GLOBALS['theme_delete_fails'] = true;
+	$r = $h( array( 'slug' => 'child-theme', 'dry_run' => false ) );
+	ok( 'bt_mcp_install_failed' === err_code( $r ) && false !== strpos( $r->get_error_message(), 'could not be removed' ) && false !== strpos( $r->get_error_message(), 'wp-admin' ), 'theme install: failed cleanup says the child was left behind' );
+	ok( isset( $GLOBALS['themes']['child-theme']['exists'] ), 'theme install: child remains when delete_theme fails' );
+}
+
+function test_theme_install_parent_mismatch() {
+	theme_install_reset();
+	$h = 'bt_mcp_handle_wp_install_theme';
+	$GLOBALS['theme_archive_template']['child-theme'] = 'other-parent';
+	bt_mcp_test_wporg_theme( 'other-parent', array( 'name' => 'Other Parent', 'version' => '1.0' ) );
+	$r = $h( array( 'slug' => 'child-theme', 'dry_run' => false ) );
+	ok( 'bt_mcp_install_failed' === err_code( $r ), 'theme install: a child naming an unchecked parent is refused' );
+	eq( $GLOBALS['theme_install_calls'], array( 'https://downloads.wordpress.org/theme/child-theme.1.2.0.zip' ), 'theme install: unchecked parent is never downloaded' );
+	ok( ! isset( $GLOBALS['themes']['child-theme']['exists'] ), 'theme install: child is removed when its parent was not checked' );
+	ok( empty( $GLOBALS['themes']['other-parent']['exists'] ), 'theme install: the unchecked parent is not installed' );
+
+	theme_install_reset();
+	$GLOBALS['theme_archive_template']['fresh-theme'] = 'other-parent';
+	$r = $h( array( 'slug' => 'fresh-theme', 'dry_run' => false ) );
+	ok( 'bt_mcp_install_failed' === err_code( $r ), 'theme install: a theme whose archive turns out to be a child is refused' );
+	eq( $GLOBALS['theme_install_calls'], array( 'https://downloads.wordpress.org/theme/fresh-theme.1.2.0.zip' ), 'theme install: an unannounced parent is never downloaded' );
+	ok( ! isset( $GLOBALS['themes']['fresh-theme']['exists'] ), 'theme install: the refused theme is removed' );
 }
 
 /* ------------------------------------------------- templates + global styles */

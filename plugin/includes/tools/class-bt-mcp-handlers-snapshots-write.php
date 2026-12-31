@@ -37,10 +37,59 @@ require_once __DIR__ . '/class-bt-mcp-handlers-snapshots.php';
  * @return array|WP_Error row and write (sha256, verified).
  */
 function bt_mcp_snapshot_start( $provider, $entities, $label, $purpose, $for_update, $extra = array() ) {
-	$busy = bt_mcp_snapshot_busy( $provider );
-	if ( '' !== $busy ) {
-		return bt_mcp_snapshot_busy_error( $busy );
+	$lock_owned = false;
+	$ensure     = static function () use ( &$lock_owned ) {
+		if ( ! class_exists( 'BT_MCP_Change_Lock' ) || BT_MCP_Change_Lock::held() ) {
+			return true;
+		}
+		$lock = BT_MCP_Change_Lock::acquire();
+		if ( is_wp_error( $lock ) ) {
+			return $lock;
+		}
+		$lock_owned = true;
+		return true;
+	};
+	$ok = $ensure();
+	if ( is_wp_error( $ok ) ) {
+		return $ok;
 	}
+	try {
+		$busy = bt_mcp_snapshot_busy( $provider );
+		if ( '' !== $busy ) {
+			return bt_mcp_snapshot_busy_error( $busy );
+		}
+		if ( class_exists( 'BT_MCP_Change_Lock' ) && ! BT_MCP_Change_Lock::held() ) {
+			// The lock was lost after the idle check: retake it and recheck.
+			$ok = $ensure();
+			if ( is_wp_error( $ok ) ) {
+				return $ok;
+			}
+			$busy = bt_mcp_snapshot_busy( $provider );
+			if ( '' !== $busy ) {
+				return bt_mcp_snapshot_busy_error( $busy );
+			}
+		}
+		return bt_mcp_snapshot_start_unlocked( $provider, $entities, $label, $purpose, $for_update, $extra );
+	} finally {
+		if ( $lock_owned ) {
+			BT_MCP_Change_Lock::release();
+		}
+	}
+}
+
+/**
+ * Start a provider backup and prepend its ledger row. The caller holds the
+ * lock and has checked the provider is idle.
+ *
+ * @param BT_MCP_Snapshot_Provider $provider   Provider.
+ * @param string[]                 $entities   Entities.
+ * @param string                   $label      Label.
+ * @param string                   $purpose    on_demand, before_update or pre_restore.
+ * @param array|null               $for_update {kind, target} or null.
+ * @param array                    $extra      Extra ledger fields.
+ * @return array|WP_Error row and write (sha256, verified).
+ */
+function bt_mcp_snapshot_start_unlocked( $provider, $entities, $label, $purpose, $for_update, $extra = array() ) {
 	$started = $provider->start_backup( $entities, $label );
 	if ( is_wp_error( $started ) ) {
 		return $started;
@@ -448,18 +497,42 @@ function bt_mcp_snapshot_maintenance( $on ) {
 function bt_mcp_snapshot_kept_options() {
 	return array(
 		'bt_mcp_connecting_user',
+		'bt_mcp_connecting_users',
 		'bt_mcp_admin_user',
 		'bt_mcp_app_password_uuid',
 		'bt_mcp_db_version',
+		'bt_mcp_upgraded_from_legacy',
 		'bt_mcp_mode',
-		'bt_mcp_admin_autonomy',
 		'bt_mcp_approvals',
 		'bt_mcp_yolo_ack',
 		'bt_mcp_queue_expiry_hours',
 		'bt_mcp_abilities_bridge',
+		'bt_mcp_ability_policy',
+		'bt_mcp_extra_switches',
+		'bt_mcp_yolo_switches',
+		'bt_mcp_yolo_backup',
+		'bt_mcp_yolo_backup_used',
+		'bt_mcp_last_morning_report',
+		'bt_mcp_change_lock',
 		BT_MCP_SNAPSHOT_LEDGER_OPTION,
 		BT_MCP_SNAPSHOT_GATE_OPTION,
 	);
+}
+
+/**
+ * Put back the plugin's own options after a restore, by the names the
+ * restore must not bring back from the backup.
+ *
+ * @param array $kept Option name => saved value (null deletes).
+ */
+function bt_mcp_snapshot_restore_kept( $kept ) {
+	foreach ( (array) $kept as $name => $value ) {
+		if ( null === $value ) {
+			delete_option( $name );
+		} else {
+			update_option( $name, $value, false );
+		}
+	}
 }
 
 /**
@@ -481,6 +554,23 @@ function bt_mcp_snapshot_restore_once( $provider, $nonce, $entities, $skip ) {
 		return true;
 	}
 	return is_wp_error( $result ) ? $result : new WP_Error( 'bt_mcp_restore_failed', 'The provider did not report success.' );
+}
+
+/**
+ * Unprotect the source snapshot after a restore, catching anything the
+ * provider throws so cleanup and the ledger row still finish.
+ *
+ * @param BT_MCP_Snapshot_Provider $provider Provider.
+ * @param string                   $nonce    Source snapshot nonce.
+ * @return Throwable|null
+ */
+function bt_mcp_snapshot_restore_unprotect( $provider, $nonce ) {
+	try {
+		$provider->protect( $nonce, false );
+		return null;
+	} catch ( Throwable $e ) {
+		return $e;
+	}
 }
 
 /**
@@ -518,6 +608,7 @@ function bt_mcp_snapshot_run_restore( $pre_nonce ) {
 	foreach ( bt_mcp_snapshot_kept_options() as $name ) {
 		$kept[ $name ] = get_option( $name, null );
 	}
+	$GLOBALS['bt_mcp_restore_kept'] = $kept;
 
 	$provider = bt_mcp_snapshot_provider();
 	$skip     = array( BT_MCP_Audit::table(), BT_MCP_Undo::table(), BT_MCP_Queue::table() );
@@ -531,19 +622,16 @@ function bt_mcp_snapshot_run_restore( $pre_nonce ) {
 	if ( true !== $result ) {
 		$rollback = bt_mcp_snapshot_restore_once( $provider, $pre_nonce, $pre_ents, $skip );
 	}
+	// Put our own options back before unprotecting the backup; an exception
+	// there must not leave the backup's choice active.
+	bt_mcp_snapshot_restore_kept( $kept );
 	bt_mcp_snapshot_maintenance( false );
-	unset( $GLOBALS['bt_mcp_restore_running'] );
+	$unprotect_error = null;
 	if ( ! empty( $job['unprotect'] ) ) {
-		$provider->protect( $source, false );
+		$unprotect_error = bt_mcp_snapshot_restore_unprotect( $provider, $source );
 	}
-
-	foreach ( $kept as $name => $value ) {
-		if ( null === $value ) {
-			delete_option( $name );
-		} else {
-			update_option( $name, $value, false );
-		}
-	}
+	unset( $GLOBALS['bt_mcp_restore_running'] );
+	unset( $GLOBALS['bt_mcp_restore_kept'] );
 
 	if ( true === $result ) {
 		$state  = 'done';
@@ -554,6 +642,9 @@ function bt_mcp_snapshot_run_restore( $pre_nonce ) {
 	} else {
 		$state  = 'rollback_failed';
 		$detail = $result->get_error_code() . '; rollback ' . $rollback->get_error_code();
+	}
+	if ( null !== $unprotect_error ) {
+		$detail .= '; backup unpin failed: ' . get_class( $unprotect_error );
 	}
 	$ledger = bt_mcp_snapshot_ledger();
 	$i      = bt_mcp_snapshot_ledger_index( $ledger, $pre_nonce );
@@ -587,13 +678,20 @@ function bt_mcp_snapshot_restore_shutdown( $pre_nonce, $attempt, $audit_args ) {
 	bt_mcp_snapshot_maintenance( false );
 	$provider = bt_mcp_snapshot_provider();
 	$provider->clear_restore();
+	if ( ! empty( $GLOBALS['bt_mcp_restore_kept'] ) && is_array( $GLOBALS['bt_mcp_restore_kept'] ) ) {
+		bt_mcp_snapshot_restore_kept( $GLOBALS['bt_mcp_restore_kept'] );
+		unset( $GLOBALS['bt_mcp_restore_kept'] );
+	}
 	$err    = error_get_last();
 	$detail = 'interrupted: the restorer ended the request' . ( $err ? ' (' . bt_mcp_system_plain_text( (string) $err['message'], 120 ) . ')' : '' ) . '; the site may be partly restored. Run wp_restore_snapshot with nonce ' . $pre_nonce . ' to go back.';
 	$ledger = bt_mcp_snapshot_ledger();
 	$i      = bt_mcp_snapshot_ledger_index( $ledger, $pre_nonce );
 	if ( $i >= 0 && ! empty( $ledger[ $i ]['restore'] ) ) {
 		if ( ! empty( $ledger[ $i ]['restore']['unprotect'] ) ) {
-			$provider->protect( (string) $ledger[ $i ]['restore']['source_nonce'], false );
+			$unprotect = bt_mcp_snapshot_restore_unprotect( $provider, (string) $ledger[ $i ]['restore']['source_nonce'] );
+			if ( null !== $unprotect ) {
+				$detail .= '; backup unpin failed: ' . get_class( $unprotect );
+			}
 		}
 		$ledger[ $i ]['restore']['state']   = 'interrupted';
 		$ledger[ $i ]['restore']['updated'] = time();

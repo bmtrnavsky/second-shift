@@ -163,10 +163,25 @@ function bt_mcp_handle_wp_update_custom_css( $args ) {
 		return new WP_Error( 'bt_mcp_css_too_large', 'The stored Additional CSS would grow to ' . strlen( $target ) . ' bytes; the limit is ' . BT_MCP_APPEARANCE_MAX_CSS_BYTES . '. Shorten it or use mode "replace".', array( 'status' => 413 ) );
 	}
 
+	$guard = BT_MCP_Change_Guard::begin_change(
+		'wp_update_custom_css',
+		array(
+			'action'     => 'custom_css_restore',
+			'stylesheet' => $active,
+			'css'        => $before,
+		),
+		array( 'target' => $active, 'needs_second' => true )
+	);
+	if ( is_wp_error( $guard ) ) {
+		return $guard;
+	}
+
 	$saved = wp_update_custom_css_post( $target, array( 'stylesheet' => $active ) );
 	if ( is_wp_error( $saved ) ) {
+		BT_MCP_Change_Guard::cancel_change( $guard );
 		return $saved;
 	}
+	BT_MCP_Change_Guard::maybe_kill( 'after_change' );
 
 	$stored      = bt_mcp_appearance_css_raw( $active );
 	$revision_id = null;
@@ -176,19 +191,26 @@ function bt_mcp_handle_wp_update_custom_css( $args ) {
 			$revision_id = (int) $revisions['latest_id'];
 		}
 	}
+	$health = BT_MCP_Change_Guard::finish_change( $guard );
+	if ( is_wp_error( $health ) ) {
+		return $health;
+	}
 
-	return array(
-		'stylesheet'  => $active,
-		'mode'        => $mode,
-		'post_id'     => $saved instanceof WP_Post ? (int) $saved->ID : 0,
-		'revision_id' => $revision_id,
-		'length'      => strlen( $stored ),
-		'changed'     => $stored !== $before,
-		// The prior CSS text (Smart Mode spec 5.2); revision_id is this save's revision.
-		'previous'    => array(
-			'css'         => $before,
+	return array_merge(
+		array(
+			'stylesheet'  => $active,
+			'mode'        => $mode,
+			'post_id'     => $saved instanceof WP_Post ? (int) $saved->ID : 0,
 			'revision_id' => $revision_id,
+			'length'      => strlen( $stored ),
+			'changed'     => $stored !== $before,
+			// The prior CSS text (Smart Mode spec 5.2); revision_id is this save's revision.
+			'previous'    => array(
+				'css'         => $before,
+				'revision_id' => $revision_id,
+			),
 		),
+		$health
 	);
 }
 

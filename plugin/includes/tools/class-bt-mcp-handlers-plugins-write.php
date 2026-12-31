@@ -125,10 +125,23 @@ function bt_mcp_handle_wp_activate_plugin( $args ) {
 		);
 	}
 
+	$guard = BT_MCP_Change_Guard::begin_change(
+		'wp_activate_plugin',
+		array(
+			'action' => 'plugin_off',
+			'plugin' => $plugin,
+		),
+		array( 'target' => $plugin, 'revert_on_timeout' => true )
+	);
+	if ( is_wp_error( $guard ) ) {
+		return $guard;
+	}
+
 	$result  = activate_plugin( $plugin, '', false, true );
 	$warning = '';
 	if ( is_wp_error( $result ) ) {
 		if ( 'unexpected_output' !== $result->get_error_code() || ! is_plugin_active( $plugin ) ) {
+			BT_MCP_Change_Guard::cancel_change( $guard );
 			return new WP_Error( 'bt_mcp_activate_failed', wp_strip_all_tags( (string) $result->get_error_message() ), array( 'status' => 500 ) );
 		}
 		$warning = 'The plugin produced output while activating (it is active now): ' . bt_mcp_system_plain_text( $result->get_error_message(), 300 );
@@ -142,6 +155,7 @@ function bt_mcp_handle_wp_activate_plugin( $args ) {
 		update_option( 'recently_activated', $recent, false );
 	}
 
+	BT_MCP_Change_Guard::maybe_kill( 'after_change' );
 	$active = is_plugin_active( $plugin );
 	$fresh  = bt_mcp_plugins_header( $plugin );
 	$out    = array(
@@ -156,10 +170,16 @@ function bt_mcp_handle_wp_activate_plugin( $args ) {
 		$out['warning'] = $warning;
 	}
 	if ( ! $active ) {
+		BT_MCP_Change_Guard::cancel_change( $guard );
 		$out['error']   = 'bt_mcp_activate_unverified';
 		$out['message'] = 'WordPress reported no error but is_plugin_active() is still false. Treat the plugin as inactive.';
+		return $out;
 	}
-	return $out;
+	$health = BT_MCP_Change_Guard::finish_change( $guard );
+	if ( is_wp_error( $health ) ) {
+		return $health;
+	}
+	return array_merge( $out, $health );
 }
 
 /**
@@ -188,11 +208,14 @@ function bt_mcp_handle_wp_deactivate_plugin( $args ) {
 	if ( is_wp_error( $plugin ) ) {
 		return $plugin;
 	}
-	if ( $plugin === bt_mcp_plugins_own() ) {
-		return new WP_Error( 'bt_mcp_self_deactivate', 'Refusing to deactivate Second Shift MCP itself: the request in flight would be cut off. Deactivate it in wp-admin.', array( 'status' => 400 ) );
+	if ( $plugin === bt_mcp_plugins_own() || 'mcp-adapter' === strtok( $plugin, '/' ) ) {
+		return new WP_Error( 'bt_mcp_self_deactivate', 'Refusing to deactivate Second Shift MCP or the MCP Adapter: the request in flight would be cut off. Deactivate it in wp-admin.', array( 'status' => 400 ) );
 	}
 	if ( ! current_user_can( 'activate_plugin', $plugin ) ) {
 		return new WP_Error( 'bt_mcp_forbidden', 'You cannot deactivate this plugin.', array( 'status' => 403 ) );
+	}
+	if ( is_multisite() && function_exists( 'is_plugin_active_for_network' ) && is_plugin_active_for_network( $plugin ) ) {
+		return new WP_Error( 'bt_mcp_network_unsupported', 'Refusing to deactivate a network-active plugin: Second Shift does not change network-wide plugins. Deactivate it in wp-admin Network Admin -> Plugins.', array( 'status' => 403 ) );
 	}
 	$header = bt_mcp_plugins_header( $plugin );
 	if ( is_wp_error( $header ) ) {
@@ -222,9 +245,22 @@ function bt_mcp_handle_wp_deactivate_plugin( $args ) {
 		);
 	}
 
+	$guard = BT_MCP_Change_Guard::begin_change(
+		'wp_deactivate_plugin',
+		array(
+			'action' => 'plugin_on',
+			'plugin' => $plugin,
+		),
+		array( 'target' => $plugin, 'repair' => true )
+	);
+	if ( is_wp_error( $guard ) ) {
+		return $guard;
+	}
+
 	deactivate_plugins( array( $plugin ), true );
+	BT_MCP_Change_Guard::maybe_kill( 'after_change' );
 	$inactive = ! is_plugin_active( $plugin );
-	return array(
+	$out      = array(
 		'deactivated' => $inactive,
 		'changed'     => $inactive,
 		'plugin'      => $plugin,
@@ -232,6 +268,15 @@ function bt_mcp_handle_wp_deactivate_plugin( $args ) {
 		'version'     => $version,
 		'verified'    => $inactive,
 	);
+	if ( ! $inactive ) {
+		BT_MCP_Change_Guard::cancel_change( $guard );
+		return $out;
+	}
+	$health = BT_MCP_Change_Guard::finish_change( $guard );
+	if ( is_wp_error( $health ) ) {
+		return $health;
+	}
+	return array_merge( $out, $health );
 }
 
 /**
@@ -262,8 +307,11 @@ function bt_mcp_handle_wp_update_plugin( $args ) {
 	if ( is_wp_error( $plugin ) ) {
 		return $plugin;
 	}
-	if ( $plugin === bt_mcp_plugins_own() ) {
-		return new WP_Error( 'bt_mcp_self_update', 'Second Shift MCP cannot update itself over MCP: replacing its own files mid-request would cut off this connection. Update it in wp-admin.', array( 'status' => 400 ) );
+	if ( $plugin === bt_mcp_plugins_own() || 'mcp-adapter' === strtok( $plugin, '/' ) ) {
+		return new WP_Error( 'bt_mcp_self_update', 'Second Shift MCP cannot update itself or the MCP Adapter over MCP: replacing files mid-request would cut off this connection. Update it in wp-admin.', array( 'status' => 400 ) );
+	}
+	if ( is_multisite() && function_exists( 'is_plugin_active_for_network' ) && is_plugin_active_for_network( $plugin ) ) {
+		return new WP_Error( 'bt_mcp_network_unsupported', 'This plugin is active across the network, and its files are shared by every site. Second Shift does not update network-wide plugins; update it in Network Admin -> Plugins.', array( 'status' => 403 ) );
 	}
 	if ( ! current_user_can( 'update_plugins' ) ) {
 		return new WP_Error( 'bt_mcp_forbidden', 'You cannot update plugins on this site.', array( 'status' => 403 ) );
@@ -314,9 +362,18 @@ function bt_mcp_handle_wp_update_plugin( $args ) {
 		return $snapshot_gate;
 	}
 
+	$guard = BT_MCP_Change_Guard::begin_update( 'plugin', $plugin );
+	if ( is_wp_error( $guard ) ) {
+		return $guard;
+	}
+	$lock_ok = BT_MCP_Change_Guard::ensure_lock();
+	if ( is_wp_error( $lock_ok ) ) {
+		return $lock_ok;
+	}
 	$skin     = new WP_Ajax_Upgrader_Skin();
 	$upgrader = new Plugin_Upgrader( $skin );
 	$result   = $upgrader->bulk_upgrade( array( $plugin ) );
+	BT_MCP_Change_Guard::maybe_kill( 'after_swap' );
 
 	$messages = method_exists( $skin, 'get_upgrade_messages' ) ? (array) $skin->get_upgrade_messages() : array();
 	$clean    = array();
@@ -330,11 +387,11 @@ function bt_mcp_handle_wp_update_plugin( $args ) {
 	$skin_err = method_exists( $skin, 'get_errors' ) ? $skin->get_errors() : false;
 
 	if ( is_wp_error( $result ) ) {
-		return new WP_Error( 'bt_mcp_update_failed', bt_mcp_plugins_safe_text( $result->get_error_message() ), array( 'status' => 500 ) );
+		return BT_MCP_Change_Guard::failed_update( $guard, new WP_Error( 'bt_mcp_update_failed', bt_mcp_plugins_safe_text( $result->get_error_message() ), array( 'status' => 500 ) ) );
 	}
 	$single = ( is_array( $result ) && array_key_exists( $plugin, $result ) ) ? $result[ $plugin ] : false;
 	if ( is_wp_error( $single ) ) {
-		return new WP_Error( 'bt_mcp_update_failed', bt_mcp_plugins_safe_text( $single->get_error_message() ), array( 'status' => 500 ) );
+		return BT_MCP_Change_Guard::failed_update( $guard, new WP_Error( 'bt_mcp_update_failed', bt_mcp_plugins_safe_text( $single->get_error_message() ), array( 'status' => 500 ) ) );
 	}
 	// Core's upgrader returns true only for "already up to date"; a real
 	// update returns run()'s result array (source, destination, ...).
@@ -345,7 +402,7 @@ function bt_mcp_handle_wp_update_plugin( $args ) {
 		} elseif ( $messages ) {
 			$why = ' ' . implode( ' ', array_slice( $messages, -3 ) );
 		}
-		return new WP_Error( 'bt_mcp_update_failed', 'Plugin update failed for "' . $plugin . '".' . $why, array( 'status' => 500 ) );
+		return BT_MCP_Change_Guard::failed_update( $guard, new WP_Error( 'bt_mcp_update_failed', 'Plugin update failed for "' . $plugin . '".' . $why, array( 'status' => 500 ) ) );
 	}
 
 	if ( function_exists( 'wp_clean_plugins_cache' ) ) {
@@ -355,16 +412,23 @@ function bt_mcp_handle_wp_update_plugin( $args ) {
 	$current = is_wp_error( $fresh ) ? '' : ( isset( $fresh['Version'] ) ? (string) $fresh['Version'] : '' );
 	$ok      = ( '' !== $current && version_compare( $current, $old, '>' ) );
 
-	return array(
-		'updated'     => $ok,
-		'verified'    => $ok,
-		'plugin'      => $plugin,
-		'name'        => $name,
-		'old_version' => $old,
-		'new_version' => $current,
-		'offered'     => $new,
-		'active'      => is_plugin_active( $plugin ),
-		'messages'    => $messages,
+	$health = BT_MCP_Change_Guard::finish_update( $guard );
+	if ( is_wp_error( $health ) ) {
+		return $health;
+	}
+	return array_merge(
+		array(
+			'updated'     => $ok,
+			'verified'    => $ok,
+			'plugin'      => $plugin,
+			'name'        => $name,
+			'old_version' => $old,
+			'new_version' => $current,
+			'offered'     => $new,
+			'active'      => is_plugin_active( $plugin ),
+			'messages'    => $messages,
+		),
+		$health
 	);
 }
 

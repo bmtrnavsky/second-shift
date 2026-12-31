@@ -93,6 +93,20 @@ function wp_schedule_single_event( $timestamp, $hook, $args = array(), $wp_error
 	return true;
 }
 
+function wp_clear_scheduled_hook( $hook, $args = array() ) {
+	$n = 0;
+	foreach ( $GLOBALS['cron'] as $ts => $hooks ) {
+		if ( isset( $hooks[ $hook ] ) ) {
+			$n += count( $hooks[ $hook ] );
+			unset( $GLOBALS['cron'][ $ts ][ $hook ] );
+			if ( empty( $GLOBALS['cron'][ $ts ] ) ) {
+				unset( $GLOBALS['cron'][ $ts ] );
+			}
+		}
+	}
+	return $n;
+}
+
 function wp_unschedule_event( $timestamp, $hook, $args = array() ) {
 	$key = md5( serialize( $args ) );
 	unset( $GLOBALS['cron'][ $timestamp ][ $hook ][ $key ] );
@@ -144,12 +158,16 @@ function wp_get_ready_cron_jobs() {
 	return $out;
 }
 
-function add_query_arg( $key, $value, $url ) {
-	return $url . ( false === strpos( $url, '?' ) ? '?' : '&' ) . $key . '=' . rawurlencode( $value );
+if ( ! function_exists( 'add_query_arg' ) ) {
+	function add_query_arg( $key, $value, $url ) {
+		return $url . ( false === strpos( $url, '?' ) ? '?' : '&' ) . $key . '=' . rawurlencode( $value );
+	}
 }
 
-function site_url( $path = '' ) {
-	return 'http://example.test/' . ltrim( $path, '/' );
+if ( ! function_exists( 'site_url' ) ) {
+	function site_url( $path = '' ) {
+		return 'http://example.test/' . ltrim( $path, '/' );
+	}
 }
 
 function wp_remote_post( $url, $args = array() ) {

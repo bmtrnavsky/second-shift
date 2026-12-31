@@ -53,9 +53,10 @@ class BT_MCP_Undo {
 			target varchar(190) NOT NULL DEFAULT '',
 			state longtext NOT NULL,
 			state_sha char(64) NOT NULL DEFAULT '',
+			after_sha char(64) NOT NULL DEFAULT '',
 			bytes int(10) unsigned NOT NULL DEFAULT 0,
 			status varchar(20) NOT NULL DEFAULT 'captured',
-			restore_hint text NOT NULL,
+			restore_hint longtext NOT NULL,
 			previous longtext NOT NULL,
 			PRIMARY KEY  (id),
 			KEY audit_id (audit_id),
@@ -86,6 +87,7 @@ class BT_MCP_Undo {
 			'wp_create_menu_item'       => 'creation: the undo is a delete',
 			'wp_create_widget'          => 'creation: the undo is a delete',
 			'wp_create_user'            => 'creation: the undo is a delete (B2 parks privileged roles)',
+			'wp_install_plugin'         => 'creation: the undo is a delete (I1 parks it in Safe and Smart)',
 			'wp_upload_media'           => 'creation: the undo is a delete',
 			'wp_upload_media_from_url'  => 'creation: the undo is a delete',
 			'wp_create_preview_link'    => 'issues a preview token only; expires on its own',
@@ -181,6 +183,67 @@ class BT_MCP_Undo {
 	}
 
 	/**
+	 * Load the tool's own handler file before running or capturing it.
+	 *
+	 * Approve, token, preview and execute paths can run with no tool file
+	 * loaded, so a capture function or handler that relies on its tool's
+	 * helpers must load that file first. A concatenated test harness that
+	 * already defined the handler counts as loaded. A missing file, or a
+	 * helper the file requires, is reported as missing rather than thrown.
+	 *
+	 * @param string $tool Tool.
+	 * @return true|WP_Error
+	 */
+	public static function load_tool_file( $tool ) {
+		if ( ! class_exists( 'BT_MCP_Registry' ) ) {
+			return new WP_Error( 'bt_mcp_capture_missing', 'The tool registry is not loaded, so ' . $tool . ' cannot run.' );
+		}
+		$map  = BT_MCP_Registry::handler_map();
+		$file = isset( $map[ $tool ] ) ? (string) $map[ $tool ] : '';
+		$path = '';
+		if ( '' !== $file && defined( 'BT_MCP_DIR' ) ) {
+			$core = BT_MCP_DIR . 'includes/tools/' . $file;
+			if ( file_exists( $core ) ) {
+				$path = $core;
+			}
+		}
+		if ( '' === $path && class_exists( 'BT_MCP_Modules' ) ) {
+			$path = BT_MCP_Modules::file( $tool );
+		}
+		if ( '' !== $path && defined( 'BT_MCP_DIR' ) && file_exists( $path ) ) {
+			try {
+				require_once $path;
+			} catch ( Throwable $e ) {
+				return new WP_Error( 'bt_mcp_capture_missing', 'The tool file for ' . $tool . ' is missing a file it needs, so it cannot run.' );
+			}
+		}
+		// The entry function check also catches a half-loaded file on a later call in the same request.
+		$fn = 'bt_mcp_handle_' . str_replace( '-', '_', sanitize_key( $tool ) );
+		if ( '' !== $file && function_exists( $fn ) ) {
+			return true;
+		}
+		return new WP_Error( 'bt_mcp_capture_missing', 'The tool file for ' . $tool . ' is missing, so the target state could not be read.' );
+	}
+
+	/**
+	 * Why a tool's backing plugin cannot supply a state right now ('' when
+	 * it can). Used to tell a missing plugin apart from a changed target.
+	 *
+	 * @param string $tool Tool.
+	 * @return string
+	 */
+	public static function capture_unavailable( $tool ) {
+		$catalog = bt_mcp_get_tool_catalog();
+		if ( ! isset( $catalog[ $tool ]['domain'] ) || 'snippets' !== $catalog[ $tool ]['domain'] ) {
+			return '';
+		}
+		if ( ! class_exists( 'BT_MCP_Snippets_Adapter' ) ) {
+			return 'the Code Snippets plugin files are missing';
+		}
+		return (string) BT_MCP_Snippets_Adapter::unavailable_reason();
+	}
+
+	/**
 	 * Run the catalog capture for one call.
 	 *
 	 * @param string $tool Tool.
@@ -190,11 +253,24 @@ class BT_MCP_Undo {
 	public static function capture( $tool, $args ) {
 		$catalog = bt_mcp_get_tool_catalog();
 		$fn      = isset( $catalog[ $tool ]['capture'] ) ? (string) $catalog[ $tool ]['capture'] : '';
+		if ( '' === $fn && 'wp_run_ability' === $tool && isset( $args['ability'] ) && ( 0 === strpos( (string) $args['ability'], 'wpcode/' ) || 'woocommerce/settings-update' === $args['ability'] ) ) {
+			// Only a WPCode snippet's status or WooCommerce store settings can be
+			// put back; other abilities keep no generic capture.
+			$fn = 'bt_mcp_capture_ability';
+		}
+		$loaded  = self::load_tool_file( $tool );
+		if ( is_wp_error( $loaded ) ) {
+			return $loaded;
+		}
 		if ( '' === $fn ) {
 			return null;
 		}
 		if ( ! function_exists( $fn ) ) {
 			return new WP_Error( 'bt_mcp_capture_missing', 'Capture function ' . $fn . ' is missing.' );
+		}
+		if ( function_exists( 'wp_cache_delete' ) ) {
+			// Read the item fresh: another request may have changed it since the cache filled.
+			wp_cache_delete( 'alloptions', 'options' );
 		}
 		try {
 			$out = call_user_func( $fn, (array) $args, $tool );
@@ -207,7 +283,11 @@ class BT_MCP_Undo {
 		if ( ! is_array( $out ) || ! array_key_exists( 'state', $out ) ) {
 			return new WP_Error( 'bt_mcp_capture_failed', 'Capture returned no state.' );
 		}
-		$out['state'] = self::redact( $out['state'] );
+		// Hash the real target before secrets are masked, so editing only a masked literal still counts as a change.
+		$out['state_sha'] = isset( $out['raw_sha'] ) ? (string) $out['raw_sha'] : self::state_sha( $out['state'] );
+		unset( $out['raw_sha'] );
+		$out['state']     = self::redact( $out['state'] );
+		$out['redacted_sha'] = self::state_sha( $out['state'] );
 		if ( ! isset( $out['hint'] ) ) {
 			$out['hint'] = array();
 		}
@@ -253,14 +333,19 @@ class BT_MCP_Undo {
 			return new WP_Error( 'bt_mcp_capture_failed', 'The before-state could not be encoded.' );
 		}
 		$bytes = strlen( $json );
-		if ( $bytes > self::ROW_MAX_BYTES ) {
-			return new WP_Error( 'bt_mcp_capture_too_large', 'The before-state is ' . $bytes . ' bytes; the per-row cap is ' . self::ROW_MAX_BYTES . '.' );
+		$hint  = wp_json_encode( $capture['hint'] );
+		$hint  = false === $hint ? '' : (string) $hint;
+		$hint_bytes = strlen( $hint );
+		// restore_hint is LONGTEXT too; the row cap keeps one snapshot bounded,
+		// so refuse here instead of letting the insert fail.
+		if ( $bytes > self::ROW_MAX_BYTES || $hint_bytes > self::ROW_MAX_BYTES ) {
+			$size = max( $bytes, $hint_bytes );
+			return new WP_Error( 'bt_mcp_capture_too_large', 'The undo snapshot is ' . $size . ' bytes; the ledger row cap is ' . self::ROW_MAX_BYTES . ' bytes. Nothing was changed.' );
 		}
 		if ( self::site_bytes() + $bytes > self::SITE_MAX_BYTES ) {
 			return new WP_Error( 'bt_mcp_capture_too_large', 'The undo ledger is at its ' . self::SITE_MAX_BYTES . '-byte site cap.' );
 		}
-		$sha  = hash( 'sha256', $json );
-		$hint = wp_json_encode( $capture['hint'] );
+		$sha = hash( 'sha256', $json );
 		$row  = array(
 			'audit_id'     => (int) $audit_id,
 			'created_at'   => gmdate( 'Y-m-d H:i:s' ),
@@ -272,20 +357,101 @@ class BT_MCP_Undo {
 			'state_sha'    => $sha,
 			'bytes'        => $bytes,
 			'status'       => 'captured',
-			'restore_hint' => false === $hint ? '' : (string) $hint,
+			'restore_hint' => $hint,
 			'previous'     => '',
 		);
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- our table.
 		$ok = $wpdb->insert( self::table(), $row );
 		$id = false === $ok ? 0 : (int) $wpdb->insert_id;
 		if ( $id <= 0 ) {
-			return new WP_Error( 'bt_mcp_write_mismatch', 'The undo ledger row could not be written. Nothing was changed.', array( 'status' => 500 ) );
+			$db = trim( preg_replace( '/\s+/', ' ', (string) $wpdb->last_error ) );
+			$db = '' === $db ? '' : ': ' . substr( $db, 0, 200 );
+			return new WP_Error( 'bt_mcp_write_mismatch', 'The undo ledger row could not be written (' . $bytes . '-byte snapshot, ' . $hint_bytes . '-byte hint' . $db . '). Nothing was changed.', array( 'status' => 500 ) );
 		}
 		$back = self::row( $id );
 		if ( ! $back || ! hash_equals( $sha, hash( 'sha256', (string) $back['state'] ) ) || ! hash_equals( $sha, (string) $back['state_sha'] ) ) {
 			return new WP_Error( 'bt_mcp_write_mismatch', 'The undo ledger row did not read back as written. Nothing was changed.', array( 'status' => 500 ) );
 		}
 		return $id;
+	}
+
+	/**
+	 * Whether the ledger has the after-change fingerprint column.
+	 *
+	 * @return bool
+	 */
+	public static function has_after_sha_column() {
+		global $wpdb;
+		$table = self::table();
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name is prefix plus a constant; the column name is a bound value.
+		$col = $wpdb->get_var( $wpdb->prepare( "SHOW COLUMNS FROM {$table} LIKE %s", 'after_sha' ) );
+		return 'after_sha' === $col;
+	}
+
+	/**
+	 * Store the item's fingerprint right after the agent's change, so the
+	 * one-click undo can refuse when the item moved again since.
+	 *
+	 * @param int    $id   Ledger id.
+	 * @param string $sha  Fingerprint after the change.
+	 * @return bool
+	 */
+	public static function set_after( $id, $sha ) {
+		global $wpdb;
+		$sha = substr( (string) $sha, 0, 64 );
+		if ( (int) $id <= 0 || '' === $sha ) {
+			return false;
+		}
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- our table; a write is never cached.
+		$wpdb->update( self::table(), array( 'after_sha' => $sha ), array( 'id' => (int) $id ) );
+		$row = self::row( $id );
+		return $row && hash_equals( $sha, (string) $row['after_sha'] );
+	}
+
+	/**
+	 * Re-run the tool's capture after a successful change and store that
+	 * fingerprint. A missing tool file or an unavailable target just leaves
+	 * the row without a fingerprint, so the screen shows the manual hint.
+	 *
+	 * @param int    $id   Ledger id.
+	 * @param string $tool Tool.
+	 * @param array  $args Args.
+	 */
+	public static function record_after( $id, $tool, $args ) {
+		$capture = self::capture( $tool, $args );
+		if ( is_array( $capture ) && ! empty( $capture['state_sha'] ) ) {
+			self::set_after( $id, (string) $capture['state_sha'] );
+		}
+	}
+
+	/**
+	 * Remove the after-change fingerprint again when the handler reported
+	 * that nothing changed, so a no-op offers no one-click undo.
+	 *
+	 * @param int $id Ledger id.
+	 */
+	public static function clear_after( $id ) {
+		global $wpdb;
+		if ( (int) $id <= 0 ) {
+			return;
+		}
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- our table; a write is never cached.
+		$wpdb->update( self::table(), array( 'after_sha' => '' ), array( 'id' => (int) $id ) );
+	}
+
+	/**
+	 * Mark a row as undone by the owner so the list stops offering the
+	 * button.
+	 *
+	 * @param int $id Ledger id.
+	 * @return bool True when the row reads back as undone.
+	 */
+	public static function mark_undone( $id ) {
+		global $wpdb;
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- our table; a write is never cached.
+		$wpdb->update( self::table(), array( 'status' => 'undone' ), array( 'id' => (int) $id ) );
+		$row = self::row( $id );
+		return $row && 'undone' === (string) $row['status'];
 	}
 
 	/**
@@ -903,11 +1069,19 @@ function bt_mcp_capture_widget( $args ) {
  */
 function bt_mcp_capture_theme_mods( $args ) {
 	$stylesheet = (string) get_option( 'stylesheet' );
-	$mods       = get_option( 'theme_mods_' . $stylesheet, array() );
+	$option     = 'theme_mods_' . $stylesheet;
+	$missing    = new stdClass();
+	if ( function_exists( 'wp_cache_delete' ) ) {
+		wp_cache_delete( $option, 'options' );
+	}
+	$raw     = get_option( $option, $missing );
+	$present = $raw !== $missing;
+	$mods    = is_array( $raw ) ? $raw : array();
 	return array(
 		'state' => array(
-			'stylesheet' => $stylesheet,
-			'theme_mods' => is_array( $mods ) ? $mods : array(),
+			'stylesheet'        => $stylesheet,
+			'theme_mods'        => $mods,
+			'theme_mods_exists' => $present,
 		),
 		'hint'  => array(
 			'tool' => 'wp_update_theme_mod',
@@ -1013,6 +1187,19 @@ function bt_mcp_capture_template( $args ) {
 }
 
 /**
+ * Active theme state when an install also switches the theme, else null.
+ *
+ * @param array $args Args.
+ * @return array|null
+ */
+function bt_mcp_capture_theme_install( $args ) {
+	if ( empty( $args['activate'] ) || ! BT_MCP_Risk::truthy( $args['activate'] ) ) {
+		return null;
+	}
+	return bt_mcp_capture_theme_state( array(), 'wp_switch_theme' );
+}
+
+/**
  * Active theme pair, and the target theme's version for updates.
  *
  * @param array  $args Args.
@@ -1068,11 +1255,19 @@ function bt_mcp_capture_options( $args, $tool = '' ) {
 		}
 	}
 	$values = array();
+	$exists = array();
+	$missing = new stdClass();
 	foreach ( array_unique( $names ) as $name ) {
 		if ( 0 === strpos( $name, 'bt_mcp_' ) ) {
 			continue;
 		}
-		$values[ $name ] = get_option( $name, null );
+		if ( function_exists( 'wp_cache_delete' ) ) {
+			wp_cache_delete( $name, 'options' );
+		}
+		$raw             = get_option( $name, $missing );
+		$present         = $raw !== $missing;
+		$values[ $name ] = $present ? $raw : null;
+		$exists[ $name ] = $present;
 	}
 	$hint_args = 'wp_update_permalink_structure' === $tool
 		? array(
@@ -1083,7 +1278,7 @@ function bt_mcp_capture_options( $args, $tool = '' ) {
 		)
 		: array( 'settings' => $values );
 	return array(
-		'state' => array( 'options' => $values ),
+		'state' => array( 'options' => $values, 'exists' => $exists ),
 		'hint'  => array(
 			'tool' => '' === $tool ? 'wp_update_site_settings' : $tool,
 			'args' => $hint_args,
@@ -1112,6 +1307,12 @@ function bt_mcp_capture_plugin_state( $args, $tool = '' ) {
 		$hint = array(
 			'tool' => 'wp_restore_snapshot',
 			'note' => 'Plugin files are not in the ledger; roll back from the covering snapshot (B7) or core\'s upgrader copy.',
+		);
+	}
+	if ( 'wp_delete_plugin' === $tool ) {
+		$hint = array(
+			'tool' => 'wp_restore_snapshot',
+			'note' => 'Plugin files and data are not in the ledger; restore the plugins and db entities from the backup named in the delete result, or reinstall with wp_install_plugin.',
 		);
 	}
 	return array(
@@ -1154,6 +1355,9 @@ function bt_mcp_capture_user( $args, $tool = '' ) {
 		unset( $meta['session_tokens'], $meta['_application_passwords'] );
 		$state['meta'] = is_array( $meta ) ? $meta : array();
 	}
+	$note = 'wp_delete_user' === $tool
+		? 'Passwords are never captured. A deleted user is re-created with wp_create_user.'
+		: 'Passwords are never captured. Put the old profile fields or role back under Users.';
 	return array(
 		'state' => $state,
 		'hint'  => array(
@@ -1165,7 +1369,7 @@ function bt_mcp_capture_user( $args, $tool = '' ) {
 				),
 				$fields
 			),
-			'note' => 'Passwords are never captured. A deleted user is re-created with wp_create_user.',
+			'note' => $note,
 		),
 	);
 }
@@ -1220,16 +1424,23 @@ function bt_mcp_capture_snippet( $args ) {
 	if ( ! $snippet ) {
 		return null;
 	}
-	$fields = bt_mcp_snippets_fields( $snippet );
+	$fields  = bt_mcp_snippets_fields( $snippet );
+	$raw_sha = BT_MCP_Undo::state_sha(
+		array(
+			'id'     => $id,
+			'fields' => $fields,
+		)
+	);
 	if ( function_exists( 'bt_mcp_snippets_redact' ) ) {
 		$fields['code'] = bt_mcp_snippets_redact( $fields['code'] );
 	}
 	return array(
-		'state' => array(
+		'state'   => array(
 			'id'     => $id,
 			'fields' => $fields,
 		),
-		'hint'  => array(
+		'raw_sha' => $raw_sha,
+		'hint'    => array(
 			'tool' => empty( $fields['active'] ) ? 'wp_deactivate_snippet' : 'wp_activate_snippet',
 			'args' => array(
 				'id'      => $id,
@@ -1317,6 +1528,9 @@ function bt_mcp_capture_seo( $args ) {
  * @return array
  */
 function bt_mcp_capture_rankmath_globals( $args, $tool = '' ) {
+	if ( ! defined( 'RANK_MATH_VERSION' ) && ! class_exists( 'RankMath' ) && ! function_exists( 'rank_math' ) ) {
+		return new WP_Error( 'bt_mcp_capture_missing', 'The Rank Math plugin is not active, so its settings cannot be read.' );
+	}
 	$option = get_option( 'rank-math-options-titles', null );
 	$option = is_array( $option ) ? $option : array();
 
@@ -1468,6 +1682,117 @@ function bt_mcp_capture_litespeed_config( $args, $tool = '' ) {
 			'tool' => '' === $tool ? 'wp_update_litespeed_config' : $tool,
 			'args' => array( 'values' => $previous, 'dry_run' => false ),
 			'note' => 'Send the listed ids back with dry_run false to restore them; LiteSpeed re-purges on the reverse write.',
+		),
+	);
+}
+
+/**
+ * WooCommerce store settings before a change, read through WooCommerce's own
+ * settings-query ability, for the one-click undo of woocommerce/settings-update.
+ * Null when the current values cannot all be read, so no undo is offered.
+ *
+ * @param array $input settings-update input (group, settings).
+ * @return array|null
+ */
+function bt_mcp_wc_settings_before( $input ) {
+	$group = isset( $input['group'] ) && is_string( $input['group'] ) ? trim( $input['group'] ) : '';
+	$ids   = array();
+	foreach ( (array) ( isset( $input['settings'] ) ? $input['settings'] : array() ) as $item ) {
+		if ( is_array( $item ) && isset( $item['id'] ) && is_string( $item['id'] ) && '' !== trim( $item['id'] ) ) {
+			$ids[] = trim( $item['id'] );
+		}
+	}
+	if ( '' === $group || ! $ids || ! function_exists( 'wp_get_ability' ) ) {
+		return null;
+	}
+	$reader = wp_get_ability( 'woocommerce/settings-query' );
+	if ( ! $reader || ! method_exists( $reader, 'execute' ) ) {
+		return null;
+	}
+	try {
+		$got = $reader->execute( array( 'group' => $group, 'include' => array_values( array_unique( $ids ) ), 'per_page' => 100 ) );
+	} catch ( Throwable $e ) {
+		return null;
+	}
+	if ( ! is_array( $got ) || empty( $got['settings'] ) || ! is_array( $got['settings'] ) ) {
+		return null;
+	}
+	$current = array();
+	foreach ( $got['settings'] as $row ) {
+		if ( is_array( $row ) && isset( $row['id'], $row['value'] ) ) {
+			$current[ (string) $row['id'] ] = array(
+				'type'  => isset( $row['type'] ) ? (string) $row['type'] : '',
+				'value' => $row['value'],
+			);
+		}
+	}
+	$previous = array();
+	foreach ( $ids as $id ) {
+		if ( ! isset( $current[ $id ] ) ) {
+			return null; // Cannot rebuild the whole change, so offer no one-click undo.
+		}
+		$list       = in_array( $current[ $id ]['type'], array( 'multiselect', 'multi_select_countries' ), true );
+		$previous[] = $list
+			? array( 'id' => $id, 'values' => $current[ $id ]['value'] )
+			: array( 'id' => $id, 'value' => $current[ $id ]['value'] );
+	}
+	return array(
+		'state' => array(
+			'ability'  => 'woocommerce/settings-update',
+			'group'    => $group,
+			'settings' => $previous,
+		),
+		'hint'  => array(
+			'note' => 'Put the old store settings back under WooCommerce → Settings.',
+		),
+	);
+}
+
+/**
+ * WPCode snippet status read through WPCode's own get-snippet ability, for
+ * the one-click undo of wpcode/set-snippet-status, and WooCommerce store
+ * settings through bt_mcp_wc_settings_before. Null for every other
+ * ability: other plugins' code has no generic before-state.
+ *
+ * @param array $args Call arguments (ability, input).
+ * @return array|null
+ */
+function bt_mcp_capture_ability( $args ) {
+	$ability = isset( $args['ability'] ) && is_string( $args['ability'] ) ? $args['ability'] : '';
+	$input   = isset( $args['input'] ) && is_array( $args['input'] ) ? $args['input'] : array();
+	if ( 'woocommerce/settings-update' === $ability ) {
+		return bt_mcp_wc_settings_before( $input );
+	}
+	if ( 'wpcode/set-snippet-status' !== $ability || empty( $input['id'] ) || ! is_numeric( $input['id'] ) ) {
+		return null;
+	}
+	$id   = absint( $input['id'] );
+	$read = null;
+	if ( $id > 0 && function_exists( 'wp_get_ability' ) ) {
+		try {
+			$reader = wp_get_ability( 'wpcode/get-snippet' );
+			if ( $reader && method_exists( $reader, 'execute' ) ) {
+				$got = $reader->execute( array( 'id' => $id ) );
+				if ( is_array( $got ) ) {
+					$read = $got;
+				}
+			}
+		} catch ( Throwable $e ) {
+			$read = null;
+		}
+	}
+	if ( $id <= 0 || ! is_array( $read ) || ! array_key_exists( 'active', $read ) ) {
+		return null;
+	}
+	return array(
+		'state' => array(
+			'ability' => $ability,
+			'id'      => $id,
+			'active'  => (bool) $read['active'],
+			'snippet' => $read,
+		),
+		'hint'  => array(
+			'note' => 'Switch the snippet back under Code Snippets.',
 		),
 	);
 }

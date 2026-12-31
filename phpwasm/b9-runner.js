@@ -13,7 +13,7 @@ const { PHP } = require('@php-wasm/universal');
 
 const PLUGIN = (process.env.BT_MCP_PLUGIN || path.resolve(__dirname, '..', 'plugin')).replace(/\\/g, '/');
 const TOOLS = path.join(PLUGIN, 'includes', 'tools');
-const STUBS = path.join(__dirname, 'b9-stubs.php');
+const STUBS = [path.join(__dirname, 'b9-stubs.php'), path.join(__dirname, 'theme-stubs.php')];
 const TESTS = path.join(__dirname, 'b9-tests.php');
 
 const TOOL_SOURCES = [
@@ -25,17 +25,23 @@ const TOOL_SOURCES = [
   'class-bt-mcp-handlers-users-meta.php',
   'class-bt-mcp-handlers-plugins.php',
   'class-bt-mcp-handlers-plugins-write.php',
+  'class-bt-mcp-handlers-plugins-install.php',
   'class-bt-mcp-handlers-snapshots.php',
   'class-bt-mcp-handlers-site.php',
   'class-bt-mcp-handlers-rest.php',
-  'class-bt-mcp-handlers-rankmath-globals.php', // 2 globals tools (seo domain)
-  'class-bt-mcp-handlers-author-social.php', // 2 author social tools (users domain)
-  'class-bt-mcp-handlers-litespeed-config.php', // 2 config tools (cache domain)
+  '../modules/class-bt-mcp-handlers-rankmath-globals.php', // 2 globals tools (seo domain)
+  '../modules/class-bt-mcp-handlers-author-social.php', // 2 author social tools (users domain)
+  '../modules/class-bt-mcp-handlers-litespeed-config.php', // 2 config tools (cache domain)
 ];
 
 const CORE_SOURCES = [
   path.join(PLUGIN, 'includes', 'bt-mcp-tool-catalog.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-capabilities.php'),
+  path.join(PLUGIN, 'includes', 'class-bt-mcp-yolo-switches.php'),
+  path.join(PLUGIN, 'includes', 'class-bt-mcp-change-lock.php'),
+  path.join(PLUGIN, 'includes', 'class-bt-mcp-site-check.php'),
+  path.join(PLUGIN, 'includes', 'class-bt-mcp-change-guard.php'),
+  path.join(PLUGIN, 'includes', 'class-bt-mcp-yolo-night.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-audit.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-risk-rules.php'),
   path.join(PLUGIN, 'includes', 'class-bt-mcp-undo.php'),
@@ -57,12 +63,15 @@ const GROUPS = [
   'test_plugins_list',
   'test_plugins_toggle',
   'test_plugins_update',
+  'test_plugins_install',
+  'test_plugins_delete',
   'test_plugin_settings',
   'test_site_get',
   'test_site_update',
   'test_permalink_get',
   'test_permalink_update',
   'test_rest_guard',
+  'test_prompt_injection',
   'test_sonnet_fixes',
 ];
 
@@ -83,7 +92,9 @@ const stripOpen = (src) => src.replace(/\r\n/g, '\n').replace(/^<\?php\s*/, '');
 const stripRequire = (src) => src.replace(/^\s*require_once __DIR__ \. '[^']+';\s*$/gm, '');
 // The registry's single lazy-load require: handlers are already in this file.
 const stripLazyLoad = (src) =>
-  src.replace(/\t\trequire_once BT_MCP_DIR \. 'includes\/tools\/' \. \$map\[ \$name \];\n/g, "\t\t// lazy load stubbed: every handler source is concatenated.\n");
+  src
+    .replace(/\t\trequire_once BT_MCP_DIR \. 'includes\/tools\/' \. \$map\[ \$name \];\n/g, "\t\t// lazy load stubbed: every handler source is concatenated.\n")
+    .replace(/BT_MCP_Undo::load_tool_file\( \$name \)/g, 'true');
 
 let procId = 411;
 const makePhp = async () => {
@@ -113,7 +124,7 @@ const makePhp = async () => {
   console.log('php syntax: ' + files.length + ' files, ' + bad + ' failures');
 
   // --- 2. functional tests
-  const stubs = stripOpen(fs.readFileSync(STUBS, 'utf8'));
+  const stubs = STUBS.map((f) => stripOpen(fs.readFileSync(f, 'utf8'))).join('\n');
   const tests = stripOpen(fs.readFileSync(TESTS, 'utf8'));
   const handlers = TOOL_SOURCES.map((name) =>
     stripRequire(stripOpen(fs.readFileSync(path.join(TOOLS, name), 'utf8')))

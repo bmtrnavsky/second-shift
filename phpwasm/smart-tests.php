@@ -49,7 +49,12 @@ function last_audit() {
 }
 
 function pending_rows() {
-	return isset( $GLOBALS['tables']['wp_bt_mcp_pending'] ) ? array_values( $GLOBALS['tables']['wp_bt_mcp_pending'] ) : array();
+	if ( empty( $GLOBALS['tables']['wp_bt_mcp_pending'] ) ) {
+		return array();
+	}
+	return array_values( array_filter( $GLOBALS['tables']['wp_bt_mcp_pending'], static function ( $row ) {
+		return 'noted' !== ( isset( $row['status'] ) ? $row['status'] : '' );
+	} ) );
 }
 
 function undo_rows() {
@@ -59,7 +64,7 @@ function undo_rows() {
 function set_mode( $mode ) {
 	if ( 'yolo' === $mode ) {
 		update_option( 'bt_mcp_mode', 'yolo' );
-		update_option( 'bt_mcp_yolo_ack', array( 'user_id' => 1, 'time' => 1700000000 ) );
+		update_option( 'bt_mcp_yolo_ack', array( 'user_id' => 1, 'time' => 1700000000, 'backup' => 'owner_confirmed' ) );
 		return;
 	}
 	delete_option( 'bt_mcp_yolo_ack' );
@@ -121,7 +126,7 @@ function test_mode() {
 
 /* No MCP path writes bt_mcp_* (spec section 3). */
 function test_no_mode_write_path() {
-	$keys = array( 'bt_mcp_mode', 'bt_mcp_yolo_ack', 'bt_mcp_approvals', 'bt_mcp_admin_user', 'bt_mcp_queue_disabled', 'bt_mcp_snapshot_before_update', 'bt_mcp_queue_expiry_hours', 'bt_mcp_db_version' );
+	$keys = array( 'bt_mcp_mode', 'bt_mcp_yolo_ack', 'bt_mcp_approvals', 'bt_mcp_admin_user', 'bt_mcp_queue_disabled', 'bt_mcp_snapshot_before_update', 'bt_mcp_queue_expiry_hours', 'bt_mcp_db_version', 'bt_mcp_yolo_switches' );
 	foreach ( $keys as $key ) {
 		smart_reset();
 		$before = $GLOBALS['options'];
@@ -166,6 +171,12 @@ function test_rules() {
 
 	// A1 / A2.
 	verdict( 'wp_delete_user', array( 'id' => 3, 'reassign' => 1 ), 'park', 'A1', 'A1 delete user parks' );
+	verdict( 'wp_install_plugin', array( 'slug' => 'good-forms', 'dry_run' => false ), 'park', 'I1', 'I1 install parks' );
+	verdict( 'wp_install_plugin', array( 'slug' => 'good-forms' ), 'run', 'preview', 'I1 install preview runs' );
+	verdict( 'wp_delete_plugin', array( 'plugin' => 'hello-dolly/hello.php', 'dry_run' => false ), 'park', 'I2', 'I2 delete plugin parks' );
+	verdict( 'wp_delete_plugin', array( 'plugin' => 'hello-dolly/hello.php' ), 'run', 'preview', 'I2 delete plugin preview runs' );
+	verdict( 'wp_install_theme', array( 'slug' => 'fresh-theme', 'dry_run' => false ), 'park', 'I3', 'I3 install theme parks' );
+	verdict( 'wp_install_theme', array( 'slug' => 'fresh-theme' ), 'run', 'preview', 'I3 install theme preview runs' );
 	verdict( 'wp_delete_user', array( 'id' => 3 ), 'park', 'A1', 'A1 delete user without reassign parks' );
 	verdict( 'wp_restore_snapshot', array( 'nonce' => 'abc', 'dry_run' => false ), 'park', 'A2', 'A2 restore apply parks' );
 	verdict( 'wp_restore_snapshot', array( 'nonce' => 'abc', 'dry_run' => 'false' ), 'park', 'A2', 'A2 restore apply ("false" string) parks' );
@@ -174,6 +185,14 @@ function test_rules() {
 	verdict( 'wp_restore_snapshot', array( 'nonce' => 'abc', 'dry_run' => true ), 'run', 'preview', 'A2 restore dry_run true is a preview' );
 	verdict( 'wp_restore_snapshot', array( 'nonce' => 'abc', 'dry_run' => 'yes' ), 'run', 'preview', 'A2 restore dry_run "yes" is a preview' );
 	verdict( 'wp_restore_snapshot', array( 'nonce' => 'abc', 'dry_run' => null ), 'run', 'preview', 'A2 restore dry_run null is a preview' );
+
+	// A3 / A4 / A5: the three tools with no rule before, now every acting call.
+	verdict( 'wp_update_author_social', array( 'user_id' => 1, 'twitter' => '@brad', 'dry_run' => false ), 'park', 'A3', 'A3 author social apply parks' );
+	verdict( 'wp_update_author_social', array( 'user_id' => 1, 'twitter' => '@brad' ), 'run', 'preview', 'A3 author social default dry run is a preview' );
+	verdict( 'wp_update_litespeed_config', array( 'values' => array( 'cache' => 1 ), 'dry_run' => false ), 'park', 'A4', 'A4 litespeed apply parks' );
+	verdict( 'wp_update_litespeed_config', array( 'values' => array( 'cache' => 1 ) ), 'run', 'preview', 'A4 litespeed default dry run is a preview' );
+	verdict( 'wp_update_rankmath_globals', array( 'values' => array( 'website_name' => 'X' ), 'dry_run' => false ), 'park', 'A5', 'A5 rankmath globals apply parks' );
+	verdict( 'wp_update_rankmath_globals', array( 'values' => array( 'website_name' => 'X' ) ), 'run', 'preview', 'A5 rankmath globals default dry run is a preview' );
 
 	// B1 wp_update_user.
 	verdict( 'wp_update_user', array( 'id' => 2, 'password' => 'x' ), 'park', 'B1', 'B1 password parks' );
@@ -203,6 +222,10 @@ function test_rules() {
 	verdict( 'wp_create_user', array( 'username' => 'a', 'email' => 'a@x.test' ), 'run', 'B2', 'B2 default role subscriber runs' );
 	update_option( 'default_role', 'administrator' );
 	verdict( 'wp_create_user', array( 'username' => 'a', 'email' => 'a@x.test' ), 'park', 'B2', 'B2 default role administrator parks' );
+	// An empty role list stops at the first argument and falls to the default,
+	// the same way the creator does.
+	update_option( 'default_role', 'site_boss' );
+	verdict( 'wp_create_user', array( 'username' => 'a', 'email' => 'a@x.test', 'role' => array(), 'roles' => array( 'subscriber' ) ), 'park', 'B2', 'B2 empty role list falls through to the privileged default' );
 	update_option( 'default_role', 'subscriber' );
 
 	// B3 wp_update_site_settings.
@@ -232,6 +255,17 @@ function test_rules() {
 	verdict( 'wp_run_cron_event', array( 'hook' => ' wp_version_check2' ), 'park', 'B5', 'B5 near-miss hook parks' );
 	verdict( 'wp_run_cron_event', array(), 'park', 'B5', 'B5 missing hook parks' );
 	verdict( 'wp_run_cron_event', array( 'hook' => array( 'wp_version_check' ) ), 'park', 'B5', 'B5 array hook parks' );
+	// Stop list H3 / H4: money and email words in the hook name.
+	verdict( 'wp_run_cron_event', array( 'hook' => 'woocommerce_scheduled_subscription_payment' ), 'park', 'H3', 'H3 subscription payment hook parks' );
+	verdict( 'wp_run_cron_event', array( 'hook' => 'woocommerce_order_refund_created' ), 'park', 'H3', 'H3 refund hook parks' );
+	verdict( 'wp_run_cron_event', array( 'hook' => 'processInvoice' ), 'park', 'H3', 'H3 camelCase invoice hook parks' );
+	verdict( 'wp_run_cron_event', array( 'hook' => 'wc-payouts-run' ), 'park', 'H3', 'H3 hyphenated payout hook parks' );
+	verdict( 'wp_run_cron_event', array( 'hook' => 'woocommerce_order_send_email' ), 'park', 'H4', 'H4 send email hook parks' );
+	verdict( 'wp_run_cron_event', array( 'hook' => 'newsletter_cron' ), 'park', 'H4', 'H4 newsletter hook parks' );
+	verdict( 'wp_run_cron_event', array( 'hook' => 'mail_notify_batch' ), 'park', 'H4', 'H4 mail hook parks' );
+	verdict( 'wp_run_cron_event', array( 'hook' => 'mailchimp_sync' ), 'park', 'B5', 'B5 mailchimp is not the word mail' );
+	verdict( 'wp_run_cron_event', array( 'hook' => 'thumbnail_cleanup' ), 'park', 'B5', 'B5 thumbnail is not the word mail' );
+	verdict( 'wp_run_cron_event', array( 'hook' => 'wp_version_check' ), 'run', 'B5', 'B5 core allowlist hook still runs' );
 
 	// B6 wp_activate_snippet: every scan pattern, plus the negatives.
 	$bad = array(
@@ -263,9 +297,9 @@ function test_rules() {
 		verdict( 'wp_activate_snippet', array( 'id' => $i, 'dry_run' => false ), 'park', 'B6', 'B6 ' . $label . ' parks' );
 	}
 	smart_snip( 200, 'add_filter( "the_title", function ( $t ) { return strtoupper( $t ); } );' );
-	verdict( 'wp_activate_snippet', array( 'id' => 200, 'dry_run' => false ), 'run', 'B6', 'B6 clean PHP runs' );
+	verdict( 'wp_activate_snippet', array( 'id' => 200, 'dry_run' => false ), 'park', 'B6', 'B6 clean PHP parks in Smart for owner approval' );
 	smart_snip( 201, 'wp_remote_get( "https://example.test/wp-json/" );' );
-	verdict( 'wp_activate_snippet', array( 'id' => 201, 'dry_run' => false ), 'run', 'B6', 'B6 remote call to this site runs' );
+	verdict( 'wp_activate_snippet', array( 'id' => 201, 'dry_run' => false ), 'park', 'B6', 'B6 remote call to this site is PHP and parks in Smart' );
 	// Own-settings pattern is /bt_?mcp|yolo_ack/i: bare "mcp" / "yolo" no longer false-park.
 	$own_ok = array(
 		'mcp in a word'   => 'add_filter( "the_content", function ( $c ) { return str_replace( "MCP", "Model Context Protocol", $c ); } );',
@@ -275,7 +309,7 @@ function test_rules() {
 	$j = 210;
 	foreach ( $own_ok as $label => $snippet ) {
 		smart_snip( ++$j, $snippet );
-		verdict( 'wp_activate_snippet', array( 'id' => $j, 'dry_run' => false ), 'run', 'B6', 'B6 own-settings no false park: ' . $label );
+		verdict( 'wp_activate_snippet', array( 'id' => $j, 'dry_run' => false ), 'park', 'B6', 'B6 own-settings no false hit still parks in Smart: ' . $label );
 	}
 	$own_bad = array(
 		'btmcp no underscore' => 'get_option( "btmcp_mode" );',
@@ -327,12 +361,12 @@ function test_rules() {
 	smart_reset();
 	foreach ( array( 'wp_delete_post' => 'U1', 'wp_delete_page' => 'U2', 'wp_delete_media' => 'U3', 'wp_delete_cpt_item' => 'U4', 'wp_delete_block' => 'U5', 'wp_delete_comment' => 'U6' ) as $tool => $rule ) {
 		foreach ( array( true, 'true', '1', 1, 'yes', 'on' ) as $f ) {
-			verdict( $tool, array( 'id' => 5, 'force' => $f ), 'park', $rule, $rule . ' ' . $tool . ' force ' . var_export( $f, true ) . ' parks' );
+			verdict( $tool, array( 'id' => 5, 'force' => $f, 'dry_run' => false ), 'park', $rule, $rule . ' ' . $tool . ' force ' . var_export( $f, true ) . ' parks' );
 		}
 		foreach ( array( false, 'false', '0', 0, '', null, 'off', 'no' ) as $f ) {
-			verdict( $tool, array( 'id' => 5, 'force' => $f ), 'run', $rule, $rule . ' ' . $tool . ' force ' . var_export( $f, true ) . ' runs' );
+			verdict( $tool, array( 'id' => 5, 'force' => $f, 'dry_run' => false ), 'run', $rule, $rule . ' ' . $tool . ' force ' . var_export( $f, true ) . ' runs' );
 		}
-		verdict( $tool, array( 'id' => 5 ), 'run', $rule, $rule . ' ' . $tool . ' trash delete runs' );
+		verdict( $tool, array( 'id' => 5, 'dry_run' => false ), 'run', $rule, $rule . ' ' . $tool . ' trash delete runs' );
 	}
 
 	// U7 menus.
@@ -391,10 +425,10 @@ function test_rules() {
 	foreach ( BT_MCP_Risk::rules() as $tool => $rows ) {
 		$rule = $rows[0][0];
 		ok( ! empty( $GLOBALS['seen'][ $rule ]['park'] ) || in_array( $rule, array( 'U8', 'U9', 'U13' ), true ), 'rule ' . $rule . ' has a park case' );
-		$neg = ! empty( $GLOBALS['seen'][ $rule ]['run'] ) || in_array( $rule, array( 'A1', 'A2' ), true );
+		$neg = ! empty( $GLOBALS['seen'][ $rule ]['run'] ) || in_array( $rule, array( 'A1', 'A2', 'A3', 'A4', 'A5', 'I1', 'I2', 'I3' ), true );
 		ok( $neg, 'rule ' . $rule . ' has a run case' );
 	}
-	eq( count( BT_MCP_Risk::rules() ), 25, 'rules table has 25 tool rows' );
+	eq( count( BT_MCP_Risk::rules() ), 31, 'rules table has 31 tool rows' );
 	// classify() is pure: no option, table or audit write.
 	$o = $GLOBALS['options'];
 	$a = count( $GLOBALS['audit_rows'] );
@@ -431,7 +465,8 @@ function test_modes() {
 				// verdict parks under the RI flag.
 				$expect = 'park' === $v['verdict'] ? $v['rule'] : 'RI';
 			} elseif ( 'yolo' === $mode ) {
-				$expect = false;
+				// Only a stop-list hold (hard verdict) parks in YOLO.
+				$expect = ( 'park' === $v['verdict'] && ! empty( $v['hard'] ) ) ? $v['rule'] : false;
 			} elseif ( 'park' === $v['verdict'] ) {
 				$expect = $v['rule'];
 			} elseif ( 'safe' === $mode && BT_MCP_Capabilities::is_dangerous( $tool ) ) {
@@ -459,15 +494,22 @@ function test_modes() {
 	set_mode( 'yolo' );
 	$p = BT_MCP_Capabilities::parks( 'wp_delete_user', array( 'id' => 3 ) );
 	eq( is_array( $p ) ? $p['rule'] : false, 'A1', 'yolo still parks user deletion (A1, requires interaction)' );
-	ok( BT_MCP_Capabilities::needs_approval( 'wp_restore_snapshot', array( 'nonce' => 'abc', 'dry_run' => false ) ), 'yolo still parks an actual restore (A2, requires interaction)' );
+	ok( ! BT_MCP_Capabilities::needs_approval( 'wp_restore_snapshot', array( 'nonce' => 'abc', 'dry_run' => false ) ), 'yolo runs an actual restore (A2 is not a stop-list hold)' );
 	ok( ! BT_MCP_Capabilities::needs_approval( 'wp_restore_snapshot', array( 'nonce' => 'abc' ) ), 'yolo previews stay free' );
+	foreach ( array( 'wp_update_author_social', 'wp_update_litespeed_config', 'wp_update_rankmath_globals' ) as $t ) {
+		ok( ! BT_MCP_Capabilities::needs_approval( $t, array( 'dry_run' => false ) ), 'yolo runs ' . $t . ' (A3-A5 are not stop-list holds)' );
+	}
+	eq( BT_MCP_Capabilities::parks( 'wp_run_cron_event', array( 'hook' => 'woocommerce_order_send_email' ) )['rule'], 'H4', 'yolo parks an email cron hook (H4)' );
+	eq( BT_MCP_Capabilities::parks( 'wp_run_cron_event', array( 'hook' => 'woocommerce_scheduled_subscription_payment' ) )['rule'], 'H3', 'yolo parks a money cron hook (H3)' );
+	ok( ! BT_MCP_Capabilities::needs_approval( 'wp_run_cron_event', array( 'hook' => 'woocommerce_cleanup_sessions' ) ), 'yolo runs a non-money non-email plugin cron hook' );
 	smart_snip( 300, 'wp_delete_user( 2 );' );
 	smart_snip( 310, 'add_filter( "the_title", function ( $t ) { return $t; } );' );
 	smart_snip( 311, 'body { color: #222; }', 'site-css' );
 	eq( BT_MCP_Capabilities::parks( 'wp_activate_snippet', array( 'id' => 300, 'dry_run' => false ) )['rule'], 'B6', 'yolo keeps the B6 rule for a destructive PHP snippet' );
-	eq( BT_MCP_Capabilities::parks( 'wp_activate_snippet', array( 'id' => 310, 'dry_run' => false ) )['rule'], 'RI', 'yolo parks a clean PHP snippet under RI' );
+	ok( ! BT_MCP_Capabilities::needs_approval( 'wp_activate_snippet', array( 'id' => 310, 'dry_run' => false ) ), 'yolo runs a clean PHP snippet (L17)' );
 	ok( ! BT_MCP_Capabilities::needs_approval( 'wp_activate_snippet', array( 'id' => 311, 'dry_run' => false ) ), 'yolo still runs a clean CSS snippet' );
 	ok( ! BT_MCP_Capabilities::needs_approval( 'wp_activate_snippet', array( 'id' => 999, 'dry_run' => false ) ), 'yolo missing snippet: the handler refuses, no park' );
+
 }
 
 /* ================================================================== */
@@ -478,36 +520,39 @@ function test_modes() {
 function test_requires_interaction() {
 	smart_reset();
 	ok( BT_MCP_Risk::requires_interaction( 'wp_delete_user', array( 'id' => 3 ) ), 'RI: user deletion' );
-	ok( BT_MCP_Risk::requires_interaction( 'wp_restore_snapshot', array( 'nonce' => 'abc', 'dry_run' => false ) ), 'RI: actual restore' );
-	ok( ! BT_MCP_Risk::requires_interaction( 'wp_restore_snapshot', array( 'nonce' => 'abc' ) ), 'RI: restore preview stays free' );
-	ok( ! BT_MCP_Risk::requires_interaction( 'wp_restore_snapshot', array( 'nonce' => 'abc', 'dry_run' => 'yes' ) ), 'RI: restore dry_run yes is a preview' );
+	ok( ! BT_MCP_Risk::requires_interaction( 'wp_restore_snapshot', array( 'nonce' => 'abc', 'dry_run' => false ) ), 'RI: restore is no longer requires_interaction' );
+	ok( ! BT_MCP_Risk::requires_interaction( 'wp_update_author_social', array( 'user_id' => 1, 'twitter' => '@x', 'dry_run' => false ) ), 'RI: author social is no longer requires_interaction' );
+	ok( ! BT_MCP_Risk::requires_interaction( 'wp_update_litespeed_config', array( 'dry_run' => false ) ), 'RI: litespeed is no longer requires_interaction' );
+	ok( ! BT_MCP_Risk::requires_interaction( 'wp_update_rankmath_globals', array( 'dry_run' => false ) ), 'RI: rankmath globals is no longer requires_interaction' );
 	ok( ! BT_MCP_Risk::requires_interaction( 'wp_run_cron_event', array( 'hook' => 'wp_version_check' ) ), 'RI: unflagged tools stay unflagged' );
-	ok( ! BT_MCP_Risk::requires_interaction( 'wp_activate_snippet', array( 'id' => 999, 'dry_run' => false ) ), 'RI: missing snippet is not PHP' );
-	smart_snip( 400, 'add_filter( "the_title", function ( $t ) { return $t; } );' );
-	smart_snip( 401, 'body { color: #222; }', 'site-css' );
-	ok( BT_MCP_Risk::requires_interaction( 'wp_activate_snippet', array( 'id' => 400, 'dry_run' => false ) ), 'RI: PHP scope' );
-	ok( ! BT_MCP_Risk::requires_interaction( 'wp_activate_snippet', array( 'id' => 401, 'dry_run' => false ) ), 'RI: CSS scope keeps its verdict' );
-	$GLOBALS['snip_unavailable'] = 'plugin_inactive';
-	ok( ! BT_MCP_Risk::requires_interaction( 'wp_activate_snippet', array( 'id' => 400, 'dry_run' => false ) ), 'RI: inactive plugin is not PHP' );
-	$GLOBALS['snip_unavailable'] = '';
+	ok( ! BT_MCP_Risk::requires_interaction( 'wp_activate_snippet', array( 'id' => 999, 'dry_run' => false ) ), 'RI: snippets are no longer requires_interaction' );
 	$c = bt_mcp_get_tool_catalog();
-	foreach ( array( 'wp_delete_user', 'wp_restore_snapshot', 'wp_activate_snippet' ) as $t ) {
-		ok( ! empty( $c[ $t ]['requires_interaction'] ), 'catalog flags ' . $t );
+	ok( ! empty( $c['wp_delete_user']['requires_interaction'] ), 'catalog flags wp_delete_user' );
+	ok( empty( $c['wp_activate_snippet']['requires_interaction'] ), 'catalog no longer flags wp_activate_snippet' );
+	foreach ( array( 'wp_restore_snapshot', 'wp_update_author_social', 'wp_update_litespeed_config', 'wp_update_rankmath_globals' ) as $t ) {
+		ok( empty( $c[ $t ]['requires_interaction'] ), 'catalog no longer flags ' . $t );
 	}
 
-	// A clean PHP activation parks under RI in every mode (the park
-	// happens before the handler, so the snippet is untouched).
+	// Snippet activation by mode: Safe asks every time (S0), Smart asks for
+	// owner approval on clean PHP too, and a snippet the scan stops parks
+	// under B6 in every mode.
+	smart_reset();
+	smart_snip( 400, 'add_filter( "the_title", function ( $t ) { return $t; } );' );
+	smart_snip( 300, 'wp_delete_user( 2 );' );
 	foreach ( array( 'safe', 'smart', 'yolo' ) as $mode ) {
 		smart_reset();
 		smart_snip( 400, 'add_filter( "the_title", function ( $t ) { return $t; } );' );
+		smart_snip( 300, 'wp_delete_user( 2 );' );
 		set_mode( $mode );
-		$r = run( 'wp_activate_snippet', array( 'id' => 400, 'dry_run' => false ) );
-		code( $r, 'safe' === $mode ? 'bt_mcp_approval_required' : 'bt_mcp_approval_pending', $mode . ': clean PHP activation parks' );
+		$clean = BT_MCP_Capabilities::parks( 'wp_activate_snippet', array( 'id' => 400, 'dry_run' => false ) );
+		eq( false === $clean ? false : $clean['rule'], 'safe' === $mode ? 'S0' : ( 'smart' === $mode ? 'B6' : false ), $mode . ': clean PHP snippet verdict' );
+		$r = run( 'wp_activate_snippet', array( 'id' => 300, 'dry_run' => false ) );
+		code( $r, 'safe' === $mode ? 'bt_mcp_approval_required' : 'bt_mcp_approval_pending', $mode . ': destructive snippet parks' );
 		$d = is_wp_error( $r ) ? $r->get_error_data() : array();
-		eq( isset( $d['rule'] ) ? $d['rule'] : null, 'RI', $mode . ': parked under RI' );
+		eq( isset( $d['rule'] ) ? $d['rule'] : null, 'B6', $mode . ': parked under B6' );
 		eq( isset( $d['mode'] ) ? $d['mode'] : null, $mode, $mode . ': error carries the mode' );
 		ok( ! array_key_exists( 'approval_token', $d ), $mode . ': no token in the payload' );
-		eq( $GLOBALS['snips'][400]->active, 0, $mode . ': snippet untouched while parked' );
+		eq( $GLOBALS['snips'][300]->active, 0, $mode . ': snippet untouched while parked' );
 	}
 
 	// YOLO user deletion: parks, repeat parks again (no do-not-ask-again),
@@ -530,98 +575,238 @@ function test_requires_interaction() {
 	ok( ! isset( $GLOBALS['users'][3] ), 'yolo: user deleted after owner approval' );
 	code( run( 'wp_delete_user', array( 'id' => 3, 'reassign' => 1, 'approval_token' => $tok ) ), 'bt_mcp_approval_used', 'yolo: token single use' );
 
-	// YOLO actual restore parks under A2; the dry run stays a preview.
+	// YOLO actual restore runs: A2 is a rule park, not a stop-list hold.
 	smart_reset();
 	set_mode( 'yolo' );
-	$r = run( 'wp_restore_snapshot', array( 'nonce' => 'aaaaaa000001', 'dry_run' => false ) );
-	code( $r, 'bt_mcp_approval_pending', 'yolo: actual restore parks (no bypass)' );
-	eq( $r->get_error_data()['rule'], 'A2', 'yolo: restore keeps A2' );
+	ok( false === BT_MCP_Capabilities::parks( 'wp_restore_snapshot', array( 'nonce' => 'aaaaaa000001', 'dry_run' => false ) ), 'yolo: an actual restore runs' );
 	ok( false === BT_MCP_Capabilities::parks( 'wp_restore_snapshot', array( 'nonce' => 'aaaaaa000001' ) ), 'yolo: restore preview never parks' );
+	foreach ( array( 'safe', 'smart' ) as $mode ) {
+		set_mode( $mode );
+		$p = BT_MCP_Capabilities::parks( 'wp_restore_snapshot', array( 'nonce' => 'aaaaaa000001', 'dry_run' => false ) );
+		eq( is_array( $p ) ? $p['rule'] : false, 'A2', $mode . ': restore apply parks under A2' );
+	}
 }
 
 /* ================================================================== */
-/* 3c. owner autonomy: execute and notify                              */
+/* 3c. stop list in YOLO: the short list that still waits              */
 /* ================================================================== */
 
-/**
- * The owner's autonomy flag removes every park for the designated admin
- * only, and each call it frees leaves a check-in row carrying its undo id.
- * Every other identity, and the flag off, keeps today's gates.
- */
-function test_admin_autonomy() {
+/** H5 login holds and H3/H4 money and email holds, in every mode. */
+function test_stop_list() {
+	smart_reset();
+
+	// YOLO: H5 conditions on our own tools still park.
+	set_mode( 'yolo' );
+	$p = BT_MCP_Capabilities::parks( 'wp_update_user', array( 'id' => 1, 'password' => 'New-pass-123' ) );
+	eq( is_array( $p ) ? $p['rule'] : false, 'B1', 'yolo: privileged password change parks B1' );
+	$p = BT_MCP_Capabilities::parks( 'wp_update_user', array( 'id' => 1, 'email' => 'new@example.test' ) );
+	eq( is_array( $p ) ? $p['rule'] : false, 'B1', 'yolo: privileged email change parks B1' );
+	$p = BT_MCP_Capabilities::parks( 'wp_update_user', array( 'id' => 3, 'role' => 'administrator' ) );
+	eq( is_array( $p ) ? $p['rule'] : false, 'B1', 'yolo: promoting to a privileged role parks B1' );
+	$p = BT_MCP_Capabilities::parks( 'wp_update_user', array( 'id' => 3, 'role' => 'administrator', 'password' => 'New-pass-123' ) );
+	eq( is_array( $p ) ? $p['rule'] : false, 'B1', 'yolo: compound promotion with a password change parks B1' );
+	$p = BT_MCP_Capabilities::parks( 'wp_update_user', array( 'id' => 3, 'add_roles' => array( 'site_boss' ), 'email' => 'new@example.test' ) );
+	eq( is_array( $p ) ? $p['rule'] : false, 'B1', 'yolo: compound promotion with an email change parks B1' );
+	$p = BT_MCP_Capabilities::parks( 'wp_update_user', array( 'user_id' => 1, 'password' => 'New-pass-123' ) );
+	eq( is_array( $p ) ? $p['rule'] : false, 'B1', 'yolo: user_id alias for a privileged password change parks B1' );
+	$p = BT_MCP_Capabilities::parks( 'wp_update_user', array( 'id' => '', 'user_id' => 1, 'password' => 'New-pass-123' ) );
+	eq( is_array( $p ) ? $p['rule'] : false, 'B1', 'yolo: empty id falls back to user_id and parks B1' );
+	$p = BT_MCP_Capabilities::parks( 'wp_update_user', array( 'id' => '-1fixture', 'password' => 'New-pass-123' ) );
+	eq( is_array( $p ) ? $p['rule'] : false, 'B1', 'yolo: malformed id resolving to a privileged user parks B1' );
+	$p = BT_MCP_Capabilities::parks( 'wp_update_user', array( 'id' => 1, 'role' => 'editor' ) );
+	eq( is_array( $p ) ? $p['rule'] : false, 'B1', 'yolo: demoting a privileged user parks B1' );
+	$p = BT_MCP_Capabilities::parks( 'wp_create_user', array( 'username' => 'newadmin', 'email' => 'na@example.test', 'role' => 'administrator' ) );
+	eq( is_array( $p ) ? $p['rule'] : false, 'B2', 'yolo: creating a privileged user parks B2' );
+	$p = BT_MCP_Capabilities::parks( 'wp_update_site_settings', array( 'admin_email' => 'new@example.test' ) );
+	eq( is_array( $p ) ? $p['rule'] : false, 'B3', 'yolo: admin_email change parks B3' );
+	// The plain subscriber password change runs in YOLO (B1 is narrowed to privileged).
+	ok( false === BT_MCP_Capabilities::parks( 'wp_update_user', array( 'id' => 3, 'password' => 'New-pass-123' ) ), 'yolo: subscriber password change runs' );
+	ok( false === BT_MCP_Capabilities::parks( 'wp_create_user', array( 'username' => 'reader', 'email' => 'r@example.test', 'role' => 'subscriber' ) ), 'yolo: creating a subscriber runs' );
+	ok( false === BT_MCP_Capabilities::parks( 'wp_update_site_settings', array( 'blogname' => 'X' ) ), 'yolo: blogname change runs' );
+
+	// A user with a direct privileged capability counts even under a plain role.
+	$GLOBALS['user_meta'][3]['wp_capabilities'][0]['manage_options'] = true;
+	ok( BT_MCP_Risk::user_privileged( 3 ), 'user_privileged reads the user\'s own capabilities' );
+	$p = BT_MCP_Capabilities::parks( 'wp_update_user', array( 'id' => 3, 'password' => 'New-pass-123' ) );
+	eq( is_array( $p ) ? $p['rule'] : false, 'B1', 'yolo: user with a direct privileged cap parks B1' );
+	unset( $GLOBALS['user_meta'][3]['wp_capabilities'][0]['manage_options'] );
+	ok( ! BT_MCP_Risk::user_privileged( 3 ), 'subscriber is not privileged' );
+
+	// Multisite super admins count even without a privileged role.
+	$GLOBALS['is_multisite'] = true;
+	$GLOBALS['super_admins'] = array( 3 => true );
+	ok( BT_MCP_Risk::user_privileged( 3 ), 'multisite super admin is privileged' );
+	unset( $GLOBALS['super_admins'] );
+	$GLOBALS['is_multisite'] = false;
+	ok( ! BT_MCP_Risk::user_privileged( 3 ), 'single-site subscriber is not privileged' );
+
+	// Smart still asks about the plain subscriber password change (as before).
+	set_mode( 'smart' );
+	eq( BT_MCP_Capabilities::parks( 'wp_update_user', array( 'id' => 3, 'password' => 'New-pass-123' ) )['rule'], 'B1', 'smart: subscriber password change still parks B1' );
+	ok( BT_MCP_Risk::role_privileged( 'administrator' ), 'administrator role is privileged' );
+	ok( BT_MCP_Risk::role_privileged( 'site_boss' ), 'custom role with manage_options is privileged' );
+	ok( ! BT_MCP_Risk::role_privileged( 'editor' ), 'editor role is not privileged' );
+
+	// H3/H4 cron holds apply in all three modes.
+	foreach ( array( 'safe', 'smart', 'yolo' ) as $mode ) {
+		set_mode( $mode );
+		eq( BT_MCP_Capabilities::parks( 'wp_run_cron_event', array( 'hook' => 'woocommerce_scheduled_subscription_payment' ) )['rule'], 'H3', $mode . ': money cron hook parks H3' );
+		eq( BT_MCP_Capabilities::parks( 'wp_run_cron_event', array( 'hook' => 'woocommerce_order_send_email' ) )['rule'], 'H4', $mode . ': email cron hook parks H4' );
+	}
+	// YOLO: a plugin cron hook with no money/email word runs; B5 does not hold in YOLO.
+	smart_reset();
+	set_mode( 'yolo' );
+	ok( ! BT_MCP_Capabilities::needs_approval( 'wp_run_cron_event', array( 'hook' => 'woocommerce_cleanup_sessions' ) ), 'yolo: plugin cron hook with no money/email word runs' );
+	ok( ! BT_MCP_Capabilities::needs_approval( 'wp_update_user', array( 'id' => 3, 'password' => 'New-pass-123' ) ), 'yolo: subscriber password change needs no approval' );
+	ok( BT_MCP_Capabilities::needs_approval( 'wp_update_user', array( 'id' => 1, 'password' => 'New-pass-123' ) ), 'yolo: admin password change needs approval' );
+	// get-tool-info reports the same decision the real call gets.
+	$info = BT_MCP_Registry::get_tool_info( array( 'name' => 'wp_update_user', 'arguments' => array( 'id' => 1, 'password' => 'x' ) ) );
+	ok( ! empty( $info['gating']['would_park'] ) && 'B1' === $info['gating']['rule'], 'get-tool-info: yolo privileged password change reports park B1' );
+	$info = BT_MCP_Registry::get_tool_info( array( 'name' => 'wp_update_user', 'arguments' => array( 'id' => 3, 'password' => 'x' ) ) );
+	ok( empty( $info['gating']['would_park'] ), 'get-tool-info: yolo subscriber password change reports run' );
+	$GLOBALS['caps']['delete_users'] = false;
+	$info = BT_MCP_Registry::get_tool_info( array( 'name' => 'wp_delete_user', 'arguments' => array( 'id' => 3, 'reassign' => 1 ) ) );
+	ok( empty( $info['gating']['would_park'] ) && 'bt_mcp_forbidden' === $info['gating']['rule'] && empty( $info['gating']['refused'] ) === false, 'get-tool-info: a call the caller cannot run reports refused, not park' );
+	$GLOBALS['caps']['delete_users'] = true;
+	// Approved rows parked before the stop-list rules still match their new rule.
+	ok( BT_MCP_Registry::rule_matches( 'wp_run_cron_event', 'H3', 'B5' ), 'rule_matches: legacy B5 cron row matches H3' );
+	ok( BT_MCP_Registry::rule_matches( 'wp_run_cron_event', 'H4', 'B5' ), 'rule_matches: legacy B5 cron row matches H4' );
+	ok( BT_MCP_Registry::rule_matches( 'wp_update_rankmath_globals', 'A5', 'RI' ), 'rule_matches: legacy RI row matches A5' );
+	ok( BT_MCP_Registry::rule_matches( 'wp_update_author_social', 'A3', 'RI' ), 'rule_matches: legacy RI row matches A3' );
+	ok( ! BT_MCP_Registry::rule_matches( 'wp_run_cron_event', 'H3', 'B4' ), 'rule_matches: another stored rule is still refused' );
+	ok( ! BT_MCP_Registry::rule_matches( 'wp_update_user', 'B1', 'B2' ), 'rule_matches: a different rule code is still refused' );
+
+	// Step 3: an exact owner approval runs even after a mode change.
 	smart_reset();
 	set_mode( 'smart' );
-	smart_snip( 500, 'wp_delete_user( 2 );' );
-	smart_snip( 501, 'add_filter( "the_title", function ( $t ) { return $t; } );' );
-	smart_snip( 502, 'update_option( "blogname", "x" );' );
+	$r = run( 'wp_update_user', array( 'id' => 3, 'password' => 'Token-pass-123' ) );
+	code( $r, 'bt_mcp_approval_pending', 'token-after-mode: parked in Smart' );
+	$tok = bt_mcp_test_owner_token( $r );
+	set_mode( 'yolo' );
+	run( 'wp_get_user', array( 'id' => 3 ) );
+	code( run( 'wp_update_user', array( 'id' => 3, 'password' => 'Token-pass-123' ) ), 'bt_mcp_approval_pending', 'token-after-mode: without the token a tainted write is held' );
+	$ok = run( 'wp_update_user', array( 'id' => 3, 'password' => 'Token-pass-123', 'approval_token' => $tok ) );
+	noerr( $ok, 'token-after-mode: the owner token still runs the exact call' );
+	eq( $GLOBALS['users'][3]->user_pass, '$P$Bchanged3', 'token-after-mode: password applied' );
 
-	// Flag off (the default): the admin keeps every gate.
-	wp_set_current_user( 1 );
-	ok( ! BT_MCP_Capabilities::admin_autonomy(), 'autonomy defaults off' );
-	eq( BT_MCP_Capabilities::parks( 'wp_delete_user', array( 'id' => 3 ) )['rule'], 'A1', 'flag off: admin still parks A1' );
-	eq( BT_MCP_Capabilities::parks( 'wp_activate_snippet', array( 'id' => 501, 'dry_run' => false ) )['rule'], 'RI', 'flag off: admin still parks a clean PHP snippet (RI)' );
-	ok( false === BT_MCP_Capabilities::autonomy_checkin( 'wp_delete_user', array( 'id' => 3 ) ), 'flag off: no check-in verdict' );
-
-	// Flag on: every rule stops parking for the admin, and the overridden
-	// verdict comes back so the registry can note it.
-	$GLOBALS['options']['bt_mcp_admin_autonomy'] = '1';
-	ok( BT_MCP_Capabilities::admin_autonomy(), 'autonomy reads on' );
-	$cases = array(
-		array( 'wp_delete_user', array( 'id' => 3 ), 'A1' ),
-		array( 'wp_restore_snapshot', array( 'nonce' => 'aaaaaa000001', 'dry_run' => false ), 'A2' ),
-		array( 'wp_update_user', array( 'id' => 2, 'role' => 'administrator' ), 'B1' ),
-		array( 'wp_activate_snippet', array( 'id' => 500, 'dry_run' => false ), 'B6' ),
-		array( 'wp_activate_snippet', array( 'id' => 502, 'dry_run' => false ), 'B6' ),
-		array( 'wp_activate_snippet', array( 'id' => 501, 'dry_run' => false ), 'RI' ),
-	);
-	foreach ( $cases as $c ) {
-		ok( false === BT_MCP_Capabilities::parks( $c[0], $c[1] ), 'flag on: admin never parks ' . $c[2] . ' (' . $c[0] . ')' );
-		$ci = BT_MCP_Capabilities::autonomy_checkin( $c[0], $c[1] );
-		eq( is_array( $ci ) ? $ci['rule'] : $ci, $c[2], 'flag on: check-in names ' . $c[2] . ' (' . $c[0] . ')' );
-	}
-	set_mode( 'safe' );
-	ok( false === BT_MCP_Capabilities::parks( 'wp_update_user', array( 'id' => 2, 'first_name' => 'x' ) ), 'flag on: Safe mode S0 stops parking for the admin' );
-	eq( BT_MCP_Capabilities::autonomy_checkin( 'wp_update_user', array( 'id' => 2, 'first_name' => 'x' ) )['rule'], 'S0', 'flag on: check-in names S0' );
-	ok( false === BT_MCP_Capabilities::autonomy_checkin( 'wp_restore_snapshot', array( 'nonce' => 'x' ) ), 'flag on: a preview is never a check-in' );
+	// get-tool-info reports an exact approval as run, and the ack gate as refused.
+	smart_reset();
 	set_mode( 'smart' );
-
-	// The run itself: no approval, audit + undo written, one check-in row.
-	$before = count( pending_rows() );
-	$r      = run( 'wp_delete_user', array( 'id' => 3, 'reassign' => 1 ) );
-	noerr( $r, 'flag on: the admin call runs without waiting' );
-	ok( ! isset( $GLOBALS['users'][3] ), 'flag on: the call really ran (user deleted)' );
-	eq( count( pending_rows() ), $before + 1, 'flag on: one row added' );
-	eq( BT_MCP_Queue::pending_count(), 0, 'flag on: zero approvals waiting' );
-	$noted = BT_MCP_Queue::noted();
-	eq( count( $noted ), 1, 'flag on: one check-in row' );
-	eq( $noted[0]['status'], 'noted', 'flag on: check-in status is noted' );
-	eq( $noted[0]['rule'], 'A1', 'flag on: check-in keeps the A1 rule' );
-	ok( (int) $noted[0]['undo_id'] > 0, 'flag on: check-in carries the undo id' );
-	ok( (int) $noted[0]['result_audit_id'] > 0, 'flag on: check-in carries the audit id' );
-	eq( isset( $r['checkin']['rule'] ) ? $r['checkin']['rule'] : null, 'A1', 'flag on: the result names the check-in' );
-
-	// Another identity keeps every gate, even with the flag on.
-	wp_set_current_user( 2 );
-	eq( BT_MCP_Capabilities::parks( 'wp_delete_user', array( 'id' => 3 ) )['rule'], 'A1', 'flag on: a non-admin still parks A1' );
-	eq( BT_MCP_Capabilities::parks( 'wp_activate_snippet', array( 'id' => 501, 'dry_run' => false ) )['rule'], 'RI', 'flag on: a non-admin still parks RI' );
-	ok( false === BT_MCP_Capabilities::autonomy_checkin( 'wp_delete_user', array( 'id' => 3 ) ), 'flag on: a non-admin gets no check-in verdict' );
-	ok( is_wp_error( BT_MCP_Capabilities::check_call( 'wp_delete_user' ) ), 'flag on: gate 2 still refuses a non-admin' );
-
-	// Anonymous callers keep their gates too.
-	wp_set_current_user( 0 );
-	eq( BT_MCP_Capabilities::parks( 'wp_delete_user', array( 'id' => 3 ) )['rule'], 'A1', 'flag on: anonymous calls still park' );
-
-	// Flag off again: parking is back and nothing new is noted.
-	wp_set_current_user( 1 );
-	$GLOBALS['options']['bt_mcp_admin_autonomy'] = '0';
-	eq( BT_MCP_Capabilities::parks( 'wp_delete_user', array( 'id' => 3 ) )['rule'], 'A1', 'flag off: the admin parks A1 again' );
-	code( run( 'wp_delete_user', array( 'id' => 3, 'reassign' => 1 ) ), 'bt_mcp_approval_pending', 'flag off: the call parks again' );
-	eq( count( BT_MCP_Queue::noted() ), 1, 'flag off: no new check-in row' );
+	$r = run( 'wp_delete_user', array( 'id' => 3, 'reassign' => 1 ) );
+	$tok = bt_mcp_test_owner_token( $r );
+	$info = BT_MCP_Registry::get_tool_info( array( 'name' => 'wp_delete_user', 'arguments' => array( 'id' => 3, 'reassign' => 1, 'approval_token' => $tok ) ) );
+	ok( empty( $info['gating']['would_park'] ), 'get-tool-info: a valid approval token reports run' );
+	noerr( run( 'wp_delete_user', array( 'id' => 3, 'reassign' => 1, 'approval_token' => $tok ) ), 'get-tool-info: the token still runs the call afterwards' );
+	smart_reset();
+	set_mode( 'yolo' );
+	run( 'wp_get_user', array( 'id' => 3 ) );
+	$info = BT_MCP_Registry::get_tool_info( array( 'name' => 'wp_update_user', 'arguments' => array( 'id' => 3, 'first_name' => 'X' ) ) );
+	ok( ! empty( $info['gating']['would_park'] ) && 'T1' === $info['gating']['rule'], 'get-tool-info: taint gate reports parked T1' );
+	$info = BT_MCP_Registry::get_tool_info( array( 'name' => 'wp_update_user', 'arguments' => array( 'id' => 3, 'first_name' => 'X', 'untrusted_ack' => true ) ) );
+	ok( ! empty( $info['gating']['would_park'] ) && 'T1' === $info['gating']['rule'], 'get-tool-info: untrusted_ack true does not clear the T1 hold' );
+	// A call that parks queues before the taint gate, so the lookup reports the hold.
+	$info = BT_MCP_Registry::get_tool_info( array( 'name' => 'wp_run_cron_event', 'arguments' => array( 'hook' => 'woocommerce_order_send_email' ) ) );
+	ok( ! empty( $info['gating']['would_park'] ) && 'H4' === $info['gating']['rule'], 'get-tool-info: a parked call reports its hold, not the taint gate' );
+	smart_reset();
+	set_mode( 'smart' );
+	$r   = run( 'wp_update_user', array( 'id' => 3, 'password' => 'Stale-pass-123' ) );
+	$tok = bt_mcp_test_owner_token( $r );
+	$GLOBALS['user_meta'][3]['first_name'] = array( 'Moved' );
+	$info = BT_MCP_Registry::get_tool_info( array( 'name' => 'wp_update_user', 'arguments' => array( 'id' => 3, 'password' => 'Stale-pass-123', 'approval_token' => $tok ) ) );
+	ok( ! empty( $info['gating']['refused'] ) && 'bt_mcp_approval_stale' === $info['gating']['rule'], 'get-tool-info: a token whose target moved reports stale' );
+	smart_reset();
+	set_mode( 'safe' );
+	$info = BT_MCP_Registry::get_tool_info( array( 'name' => 'wp_update_user', 'arguments' => array( 'id' => 3, 'first_name' => 'X', 'approval_token' => 'deadbeef' ) ) );
+	ok( ! empty( $info['gating']['refused'] ) && 'bt_mcp_approval_invalid' === $info['gating']['rule'], 'get-tool-info: an invalid token on a parked call reports refused' );
 }
 
 /* ================================================================== */
-/* 4. capture                                                          */
+/* 3d. autonomy retired                                                */
 /* ================================================================== */
+
+/** The old full-autonomy option has no effect and its UI is gone. */
+function test_autonomy_retired() {
+	smart_reset();
+	set_mode( 'smart' );
+	wp_set_current_user( 1 );
+	$GLOBALS['options']['bt_mcp_admin_autonomy'] = '1';
+	ok( ! method_exists( 'BT_MCP_Capabilities', 'admin_autonomy' ), 'admin_autonomy() is removed' );
+	ok( ! method_exists( 'BT_MCP_Capabilities', 'autonomy_checkin' ), 'autonomy_checkin() is removed' );
+	// With the old option still set on the site, the stop list still parks.
+	eq( BT_MCP_Capabilities::parks( 'wp_delete_user', array( 'id' => 3 ) )['rule'], 'A1', 'old autonomy option on: user deletion still parks' );
+	eq( BT_MCP_Capabilities::parks( 'wp_update_user', array( 'id' => 2, 'password' => 'x' ) )['rule'], 'B1', 'old autonomy option on: password change still parks' );
+	$r = run( 'wp_delete_user', array( 'id' => 3, 'reassign' => 1 ) );
+	code( $r, 'bt_mcp_approval_pending', 'old autonomy option on: the call parks, no run' );
+	ok( isset( $GLOBALS['users'][3] ), 'old autonomy option on: user untouched' );
+	eq( BT_MCP_Queue::noted(), array(), 'no check-in rows are written' );
+	// The checkbox and notice are gone; the settings screen says YOLO replaces it.
+	$admin = isset( $GLOBALS['plugin_sources'] ) ? (string) $GLOBALS['plugin_sources']['includes/admin/class-bt-mcp-admin.php'] : '';
+	$screen = isset( $GLOBALS['plugin_sources'] ) && isset( $GLOBALS['plugin_sources']['includes/admin/class-bt-mcp-admin-screen.php'] ) ? (string) $GLOBALS['plugin_sources']['includes/admin/class-bt-mcp-admin-screen.php'] : '';
+	$appr  = isset( $GLOBALS['plugin_sources'] ) ? (string) $GLOBALS['plugin_sources']['includes/admin/class-bt-mcp-admin-approvals.php'] : '';
+	$inst  = isset( $GLOBALS['plugin_sources'] ) ? (string) $GLOBALS['plugin_sources']['includes/tools/class-bt-mcp-handlers-plugins-install.php'] : '';
+	$caps  = isset( $GLOBALS['plugin_sources'] ) ? (string) $GLOBALS['plugin_sources']['includes/class-bt-mcp-capabilities.php'] : '';
+	$life  = isset( $GLOBALS['plugin_sources'] ) ? (string) $GLOBALS['plugin_sources']['includes/class-bt-mcp-lifecycle.php'] : '';
+	ok( $admin !== '' && false === strpos( $admin, 'name="bt_mcp_admin_autonomy"' ), 'settings screen has no autonomy checkbox' );
+	ok( $screen !== '' && false !== strpos( $screen, 'YOLO replaces the old full-autonomy checkbox' ), 'settings screen says YOLO replaces autonomy' );
+	ok( $appr !== '' && false === strpos( $appr, 'owner autonomy' ), 'approvals screen has no autonomy notice' );
+	ok( $inst !== '' && false === strpos( $inst, 'admin_autonomy' ), 'plugin delete has no autonomy check' );
+	ok( $caps !== '' && false === strpos( $caps, 'admin_autonomy' ), 'capabilities has no autonomy flag' );
+	ok( $admin !== '' && false === strpos( $admin, 'bt_mcp_admin_autonomy' ), 'settings POST handler no longer reads the old checkbox' );
+	ok( $life !== '' && false !== strpos( $life, "'bt_mcp_admin_autonomy'" ), 'option stays in lifecycle OPTIONS for uninstall' );
+}
+
+/* ================================================================== */
+/* 3b. undo longtext + dry-run ledger                                  */
+/* ================================================================== */
+
+function test_undo_longtext() {
+	smart_reset();
+	$src = $GLOBALS['plugin_sources']['includes/class-bt-mcp-undo.php'];
+	ok( false !== strpos( $src, 'state longtext NOT NULL' ), 'undo state column is LONGTEXT' );
+	ok( false !== strpos( $src, 'previous longtext NOT NULL' ), 'undo previous column is LONGTEXT' );
+	ok( false !== strpos( $src, 'restore_hint longtext NOT NULL' ), 'undo restore_hint column is LONGTEXT' );
+
+	// Round trips at the sizes a real page runs through (A1: sha on read-back).
+	foreach ( array( 10240, 65536, 71680, 204800, 614400 ) as $n ) {
+		$body = str_repeat( 'a', $n );
+		$cap  = array(
+			'state' => array( 'post' => array( 'post_content' => $body ) ),
+			'hint'  => array( 'tool' => 'wp_update_post', 'args' => array( 'content' => $body ) ),
+		);
+		$r = BT_MCP_Undo::store( 1, 'wp_update_post', array( 'id' => 2 ), $cap );
+		noerr( $r, $n . '-byte snapshot stores' );
+		if ( ! is_wp_error( $r ) ) {
+			$back = BT_MCP_Undo::row( (int) $r );
+			ok( is_array( $back ), $n . '-byte snapshot reads back' );
+			if ( is_array( $back ) ) {
+				eq( hash( 'sha256', (string) $back['state'] ), BT_MCP_Undo::state_sha( $cap['state'] ), $n . '-byte state sha matches on read-back' );
+				eq( hash( 'sha256', (string) $back['restore_hint'] ), hash( 'sha256', wp_json_encode( $cap['hint'] ) ), $n . '-byte hint reads back byte-identical' );
+			}
+		}
+	}
+
+	// A hint over the row cap refuses before the insert, naming both numbers.
+	$cap        = array( 'state' => array( 'x' => 1 ), 'hint' => array( 'content' => str_repeat( 'b', BT_MCP_Undo::ROW_MAX_BYTES + 10 ) ) );
+	$hint_bytes = strlen( wp_json_encode( $cap['hint'] ) );
+	$e          = BT_MCP_Undo::store( 1, 'wp_update_post', array( 'id' => 2 ), $cap );
+	code( $e, 'bt_mcp_capture_too_large', 'hint over the row cap is refused' );
+	if ( is_wp_error( $e ) ) {
+		ok( false !== strpos( $e->get_error_message(), (string) $hint_bytes ), 'refusal names the snapshot bytes' );
+		ok( false !== strpos( $e->get_error_message(), (string) BT_MCP_Undo::ROW_MAX_BYTES ), 'refusal names the ledger cap' );
+	}
+
+	// A default dry run is a preview, so the registry writes no ledger row.
+	foreach ( array( 'wp_delete_block', 'wp_replace_in_post', 'wp_update_block', 'wp_update_post_blocks' ) as $tool ) {
+		ok( BT_MCP_Risk::is_preview( $tool, array() ), $tool . ' default dry run is a preview' );
+		ok( ! empty( bt_mcp_get_tool_catalog()[ $tool ]['dry_run_default'] ), $tool . ' declares dry_run_default' );
+	}
+	ok( BT_MCP_Risk::is_preview( 'wp_update_permalink_structure', array( 'dry_run' => true ) ), 'an explicit dry_run true is a preview' );
+
+	set_mode( 'yolo' );
+	$before = count( undo_rows() );
+	noerr( run( 'wp_update_permalink_structure', array( 'structure' => '/%postname%/', 'dry_run' => true ) ), 'explicit dry run executes' );
+	eq( count( undo_rows() ), $before, 'explicit dry run writes zero ledger rows' );
+}
 
 function test_capture() {
 	smart_reset();
@@ -644,7 +829,7 @@ function test_capture() {
 	// Reverse: every capture function the ledger defines is referenced by
 	// the catalog (no dead capture a catalog edit could silently orphan),
 	// except the documented internal helpers.
-	$helpers = array( 'bt_mcp_capture_id', 'bt_mcp_capture_post_hint', 'bt_mcp_capture_post_state', 'bt_mcp_capture_term_target' );
+	$helpers = array( 'bt_mcp_capture_id', 'bt_mcp_capture_post_hint', 'bt_mcp_capture_post_state', 'bt_mcp_capture_term_target', 'bt_mcp_capture_ability' );
 	$used    = array();
 	foreach ( $catalog as $def ) {
 		if ( ! empty( $def['capture'] ) ) {
@@ -663,12 +848,12 @@ function test_capture() {
 	sort( $catalog_keys );
 	sort( $map_keys );
 	eq( $map_keys, $catalog_keys, 'handler_map covers exactly the catalog tools' );
-	eq( count( $catalog ), 176, 'catalog is 176 tools' );
+	eq( count( $catalog ), 179, 'catalog is 179 tools' );
 	$dz = 0;
 	foreach ( $catalog as $def ) {
 		$dz += empty( $def['dangerous'] ) ? 0 : 1;
 	}
-	eq( $dz, 23, 'dangerous holds at 23' );
+	eq( $dz, 26, 'dangerous holds at 26' );
 	foreach ( array( 'wp_get_approval', 'wp_get_undo' ) as $t ) {
 		ok( empty( $catalog[ $t ]['dangerous'] ) && empty( $catalog[ $t ]['writes'] ), $t . ' is a read tool, not dangerous' );
 		eq( $catalog[ $t ]['cap'], 'read', $t . ' needs only read' );
@@ -1161,7 +1346,7 @@ function test_queue() {
 	code( BT_MCP_Admin_Approvals::issue_token( $sd['approval_id'] ), 'bt_mcp_approval_not_pending', 'safe: owner gets no token for a closed row' );
 	$GLOBALS['user_id'] = $was;
 	// The approvals screen source shows the token once from a transient, never in a URL.
-	$scr = $GLOBALS['plugin_sources']['includes/admin/class-bt-mcp-admin-approvals.php'];
+	$scr = $GLOBALS['plugin_sources']['includes/admin/class-bt-mcp-admin-screen.php'] . $GLOBALS['plugin_sources']['includes/admin/class-bt-mcp-admin-approvals.php'];
 	ok( ! preg_match( '/add_query_arg\([^;]*approval_token/', $scr ) && false !== strpos( $scr, 'delete_transient' ), 'screen: token shown once, never in the redirect URL' );
 
 	// Queue unavailable: refuse (503), never run, never hand out a token.
@@ -1193,7 +1378,7 @@ function test_queue() {
 	eq( $mail['to'], 'brad@example.test', 'digest to the designated admin' );
 	ok( false !== strpos( $mail['subject'], '2 call(s)' ), 'subject has the count' );
 	ok( false !== strpos( $mail['body'], 'wp_update_user (rule B1' ) && false !== strpos( $mail['body'], 'wp_delete_user (rule A1' ), 'body lists tools and rules' );
-	ok( false !== strpos( $mail['body'], 'page=bt-mcp-approvals' ), 'body links the screen' );
+	ok( false === stripos( $mail['body'], 'http' ) && false === strpos( $mail['body'], 'page=bt-mcp-approvals' ), 'body has no links' );
 	ok( false === strpos( $mail['body'], 'digest-pw' ) && false === strpos( $mail['body'], 'reassign' ) && false === stripos( $mail['body'], 'approve' . '=' ), 'digest has no args and no approve link (D12)' );
 	$next = BT_MCP_Queue::next_digest_time();
 	ok( $next > time() && $next <= time() + 86400, 'next digest within 24 h' );
@@ -1266,6 +1451,82 @@ function test_queue() {
 	eq( BT_MCP_Admin_Approvals::decide( 'reject', $ids[0] ), true, 'screen reject' );
 	eq( BT_MCP_Admin_Approvals::decide( 'approve', $ids[1] )['status'], 'executed', 'screen approve' );
 	eq( BT_MCP_Admin_Approvals::decide( 'sweep', '' ), array( 'pending' => 0 ), 'screen sweep' );
+
+}
+
+
+function test_plugin_activation_modes() {
+	foreach ( array( 'safe' => 'S0', 'smart' => false, 'yolo' => false ) as $mode => $want ) {
+		smart_reset();
+		set_mode( $mode );
+		$p = BT_MCP_Capabilities::parks( 'wp_activate_plugin', array( 'plugin' => 'hello-dolly/hello.php' ) );
+		eq( false === $p ? false : $p['rule'], $want, $mode . ': turning on an installed plugin verdict' );
+	}
+	smart_reset();
+	set_mode( 'safe' );
+	$waited = run( 'wp_activate_plugin', array( 'plugin' => 'hello-dolly/hello.php' ) );
+	ok( is_wp_error( $waited ) && 'S0' === ( $waited->get_error_data()['rule'] ?? '' ), 'Safe: turning on an installed plugin waits under S0' );
+	foreach ( array( 'smart', 'yolo' ) as $mode ) {
+		smart_reset();
+		set_mode( $mode );
+		$on = run( 'wp_activate_plugin', array( 'plugin' => 'hello-dolly/hello.php' ) );
+		ok( is_array( $on ) && true === $on['activated'] && is_plugin_active( 'hello-dolly/hello.php' ), $mode . ': turning on an installed plugin runs' );
+	}
+}
+
+function test_install_activate_approval() {
+	smart_reset();
+	$GLOBALS['wporg']['good-forms'] = array(
+		'name' => 'Good Forms', 'slug' => 'good-forms', 'version' => '2.0',
+		'requires' => '6.0', 'requires_php' => '7.4', 'tested' => '7.2',
+		'active_installs' => 5000, 'last_updated' => '2026-12-01',
+		'download_link' => 'https://downloads.wordpress.org/plugin/good-forms.2.0.zip',
+	);
+	$p = run( 'wp_install_plugin', array( 'slug' => 'good-forms', 'activate' => true, 'dry_run' => false ) );
+	code( $p, 'bt_mcp_approval_pending', 'install with activate parks once' );
+	eq( count( pending_rows() ), 1, 'only the install call is waiting' );
+	$out = BT_MCP_Queue::approve( $p->get_error_data()['approval_id'] );
+	eq( $out['status'], 'executed', 'one approval executes the install' );
+	ok( is_plugin_active( 'good-forms/good-forms.php' ), 'install + activate ran with one approval' );
+	$waiting = array_filter( pending_rows(), static function ( $row ) { return 'pending' === $row['status']; } );
+	eq( count( $waiting ), 0, 'no second approval row for activation' );
+	eq( count( pending_rows() ), 1, 'only the install row exists' );
+}
+
+function test_theme_install_registry() {
+	smart_reset();
+	$GLOBALS['themes'] = array(
+		'blocksy' => array( 'exists' => true, 'name' => 'Blocksy', 'version' => '2.0.9', 'template' => 'blocksy' ),
+	);
+	$GLOBALS['wporg_themes'] = array(
+		'parent-theme' => array(
+			'name' => 'Parent Theme', 'slug' => 'parent-theme', 'version' => '2.0',
+			'active_installs' => 100, 'last_updated' => '2026-12-01', 'requires' => '6.0', 'requires_php' => '7.4',
+			'download_link' => 'https://downloads.wordpress.org/theme/parent-theme.2.0.zip',
+		),
+		'child-theme' => array(
+			'name' => 'Child Theme', 'slug' => 'child-theme', 'version' => '1.0',
+			'active_installs' => 10, 'last_updated' => '2026-12-01', 'requires' => '6.0', 'requires_php' => '7.4',
+			'template' => 'parent-theme', 'parent' => array( 'slug' => 'parent-theme' ),
+			'download_link' => 'https://downloads.wordpress.org/theme/child-theme.1.0.zip',
+		),
+	);
+	update_option( 'stylesheet', 'blocksy' );
+	update_option( 'template', 'blocksy' );
+	set_mode( 'yolo' );
+	$r = BT_MCP_Registry::execute_tool( array( 'name' => 'wp_install_theme', 'arguments' => array( 'slug' => 'child-theme', 'activate' => true, 'dry_run' => false ) ) );
+	ok( is_array( $r ) && true === $r['installed'] && true === $r['active'], 'theme install via registry: child installed and active' );
+	ok( ! empty( $r['undo_id'] ), 'theme install via registry: undo_id returned for the switch' );
+	eq( get_stylesheet(), 'child-theme', 'theme install via registry: active theme is the child' );
+	eq( get_template(), 'parent-theme', 'theme install via registry: parent theme is installed' );
+	$row = ! empty( $r['undo_id'] ) ? BT_MCP_Undo::row( (int) $r['undo_id'] ) : null;
+	$hint = $row ? json_decode( (string) $row['restore_hint'], true ) : null;
+	ok( is_array( $hint ) && 'wp_switch_theme' === ( $hint['tool'] ?? '' ) && 'blocksy' === ( $hint['args']['stylesheet'] ?? '' ), 'theme install via registry: undo row points back to the old theme' );
+	if ( is_array( $hint ) && isset( $hint['args'] ) ) {
+		$back = run( $hint['tool'], $hint['args'] );
+		ok( is_array( $back ) && 'blocksy' === get_stylesheet(), 'theme install via registry: replaying the undo hint returns to the old theme' );
+	}
+	ok( count( array_filter( $GLOBALS['themes_api_calls'], static function ( $s ) { return 'parent-theme' === $s; } ) ) >= 1, 'theme install via registry: parent link checked' );
 }
 
 /* ================================================================== */
@@ -1456,18 +1717,18 @@ function test_no_self_approve() {
 		if ( preg_match( '/BT_MCP_Queue::(approve|reject|reject_expired)\s*\(|BT_MCP_Admin_Approvals::(decide|issue_token)|execute_approved' . $mint . '/', $src, $hit ) ) {
 			ok( false, $rel . ' references ' . $hit[0] );
 		}
-		if ( preg_match( '/bt_mcp_pending/', $src ) && ! in_array( $rel, array( 'uninstall.php', 'includes/tools/class-bt-mcp-handlers-snapshots-write.php' ), true ) ) {
+		if ( preg_match( '/bt_mcp_pending/', $src ) && ! in_array( $rel, array( 'uninstall.php', 'includes/class-bt-mcp-lifecycle.php', 'includes/tools/class-bt-mcp-handlers-snapshots-write.php' ), true ) ) {
 			ok( false, $rel . ' touches the pending table directly' );
 		}
 	}
 	ok( $checked > 50, 'scanned ' . $checked . ' plugin files' );
 	// The registry reaches the queue only through park / read / close paths
-	// and the owner check-in note (a record, never an approval).
+	// (never an approval or a note).
 	$reg = $GLOBALS['plugin_sources']['includes/class-bt-mcp-registry.php'];
 	preg_match_all( '/BT_MCP_Queue::(\w+)/', $reg, $m );
 	$calls = array_values( array_unique( $m[1] ) );
 	sort( $calls );
-	eq( $calls, array( 'approved_open', 'available', 'binding', 'close_by_binding', 'executing', 'finish_open', 'note', 'park' ), 'registry queue calls are park/read/close/note only' );
+	eq( $calls, array( 'approval_fresh', 'approved_open', 'available', 'binding', 'close_by_binding', 'executing', 'finish_open', 'note', 'park', 'pending_rule', 'settle_emails_for_binding' ), 'registry queue calls are park/read/close/note only' );
 	// finish_open is only reachable for a row the owner already approved.
 	ok( false !== strpos( $reg, "\$open && \$open['rule'] === \$park['rule']" ), 'finish_open only follows an owner-approved open row' );
 	// Handler map: no tool maps to the queue or approvals file.
@@ -1511,7 +1772,7 @@ function test_overnight() {
 		$plan[] = array( 0 === $i % 2 ? 'wp_activate_plugin' : 'wp_deactivate_plugin', array( 'plugin' => 'hello-dolly/hello.php' ) );
 	}
 	for ( $i = 0; $i < 65; $i++ ) {
-		$reads  = array( array( 'wp_get_site_settings', array() ), array( 'wp_list_users', array() ), array( 'wp_get_user', array( 'id' => 2 ) ), array( 'wp_list_plugins', array() ), array( 'wp_get_permalink_structure', array() ), array( 'wp_get_user_meta', array( 'id' => 2, 'key' => 'late_1' ) ) );
+		$reads  = array( array( 'wp_list_tags', array() ), array( 'wp_list_categories', array() ), array( 'wp_get_user', array( 'id' => 2 ) ), array( 'wp_list_tags', array( 'per_page' => 10 ) ) );
 		$plan[] = $reads[ $i % count( $reads ) ];
 	}
 	for ( $i = 0; $i < 30; $i++ ) {
@@ -1534,9 +1795,24 @@ function test_overnight() {
 	$ran = 0;
 	$parked = array();
 	$other  = array();
+
+	// Prompt-injection gate: a read of third-party text (a user bio) taints the
+	// session, so the next write is held for the owner, not run. Asserted once
+	// here; the timed run below uses trusted reads only after that row is
+	// rejected and the owner clears the taint, so the 200-call measurement is
+	// not just the queue filling up.
+	run( 'wp_get_user', array( 'id' => 3 ) );
+	$hold = run( 'wp_update_user', array( 'id' => 2, 'first_name' => 'Gate' ) );
+	code( $hold, 'bt_mcp_approval_pending', 'overnight: a write after a read is held for the owner' );
+	eq( is_wp_error( $hold ) ? $hold->get_error_data()['rule'] : '', 'T1', 'overnight: held under T1' );
+	$hold_ack = run( 'wp_update_user', array( 'id' => 2, 'first_name' => 'Gate', 'untrusted_ack' => true ) );
+	code( $hold_ack, 'bt_mcp_approval_pending', 'overnight: untrusted_ack true no longer opens the gate' );
+	BT_MCP_Queue::reject( $hold->get_error_data()['approval_id'] );
+	BT_MCP_Registry::clear_untrusted_taint();
 	$t0     = microtime( true );
 	foreach ( $plan as $n => $call ) {
-		$r = run( $call[0], $call[1] );
+		$args = $call[1];
+		$r = run( $call[0], $args );
 		if ( ! is_wp_error( $r ) ) {
 			++$ran;
 		} elseif ( 'bt_mcp_approval_pending' === $r->get_error_code() && 202 === $r->get_error_data()['status'] ) {
@@ -1630,7 +1906,7 @@ function test_trash_rules_media_off() {
 	}
 	verdict( 'wp_delete_media', array( 'id' => 5, 'force' => true ), 'park', 'U3', 'U3 media trash off: force parks' );
 	foreach ( array( 'wp_delete_post' => 'U1', 'wp_delete_page' => 'U2', 'wp_delete_cpt_item' => 'U4', 'wp_delete_block' => 'U5' ) as $tool => $rule ) {
-		verdict( $tool, array( 'id' => 5 ), 'run', $rule, $rule . ' media trash off does not touch ' . $tool );
+		verdict( $tool, array( 'id' => 5, 'dry_run' => false ), 'run', $rule, $rule . ' media trash off does not touch ' . $tool );
 	}
 	foreach ( array( 'safe' => 'U3', 'smart' => 'U3', 'yolo' => false ) as $mode => $want ) {
 		set_mode( $mode );
@@ -1650,9 +1926,9 @@ function test_trash_rules_disabled() {
 	smart_reset();
 	smart_seed_comments();
 	foreach ( array( 'wp_delete_post' => 'U1', 'wp_delete_page' => 'U2', 'wp_delete_media' => 'U3', 'wp_delete_cpt_item' => 'U4', 'wp_delete_block' => 'U5', 'wp_delete_comment' => 'U6' ) as $tool => $rule ) {
-		$v = verdict( $tool, array( 'id' => 'wp_delete_comment' === $tool ? 73 : 5 ), 'run', $rule, 'F-4 ' . $rule . ' trash disabled: runs into the handler refusal' );
+		$v = verdict( $tool, array( 'id' => 'wp_delete_comment' === $tool ? 73 : 5, 'dry_run' => false ), 'run', $rule, 'F-4 ' . $rule . ' trash disabled: runs into the handler refusal' );
 		ok( false !== strpos( $v['reason'], 'EMPTY_TRASH_DAYS' ), 'F-4 ' . $rule . ' reason names EMPTY_TRASH_DAYS' );
-		verdict( $tool, array( 'id' => 5, 'force' => true ), 'park', $rule, 'F-4 ' . $rule . ' trash disabled: force still parks' );
+		verdict( $tool, array( 'id' => 5, 'force' => true, 'dry_run' => false ), 'park', $rule, 'F-4 ' . $rule . ' trash disabled: force still parks' );
 	}
 }
 
@@ -1806,7 +2082,7 @@ function b6_dangerous_functions() {
 	$k = 500;
 	foreach ( $clean as $label => $code ) {
 		smart_snip( ++$k, $code );
-		verdict( 'wp_activate_snippet', array( 'id' => $k, 'dry_run' => false ), 'run', 'B6', 'B6 clean PHP runs: ' . $label );
+		verdict( 'wp_activate_snippet', array( 'id' => $k, 'dry_run' => false ), 'park', 'B6', 'B6 clean PHP parks in Smart: ' . $label );
 	}
 
 	// JS / CSS / HTML snippets are scanned now.
@@ -1843,24 +2119,196 @@ function b6_dangerous_functions() {
 		'html php update'     => array( 'content', '<?php update_option( "bt" . "_mcp_mode", "yolo" ); ?>' ),
 		'html unparseable php'=> array( 'content', '<?php function ( { ?>' ),
 		'html style import'   => array( 'head-content', '<style>@import "https://evil.test/x.css";</style>' ),
+		'html kses marquee'   => array( 'content', '<marquee>Hello</marquee>' ),
 	);
 	$w = 600;
 	foreach ( $web_bad as $label => $case ) {
 		smart_snip( ++$w, $case[1], $case[0] );
 		verdict( 'wp_activate_snippet', array( 'id' => $w, 'dry_run' => false ), 'park', 'B6', 'B6 parks: ' . $label );
 	}
+	// Clean JS still waits for the owner in Smart.
+	foreach ( array(
+		'js dom'  => 'document.querySelectorAll( ".x" ).forEach( function ( e ) { e.classList.add( "y" ); } );',
+		'js text' => 'el.textContent = "Hello";',
+	) as $label => $code ) {
+		smart_snip( ++$w, $code, 'site-footer-js' );
+		verdict( 'wp_activate_snippet', array( 'id' => $w, 'dry_run' => false ), 'park', 'B6', 'B6 clean JS waits in Smart: ' . $label );
+	}
 	$web_ok = array(
 		'css plain'          => array( 'site-css', 'body { color: #333; } .x { margin: 0 auto; }' ),
 		'css site url'       => array( 'site-css', 'body { background: url( https://example.test/p.gif ); }' ),
 		'css relative url'   => array( 'site-css', 'body { background: url( /wp-content/uploads/p.gif ); }' ),
-		'js dom'             => array( 'site-footer-js', 'document.querySelectorAll( ".x" ).forEach( function ( e ) { e.classList.add( "y" ); } );' ),
-		'js text'            => array( 'site-footer-js', 'el.textContent = "Hello";' ),
 		'html text'          => array( 'content', '<p class="note">Hello <strong>world</strong> <a href="/about">About</a></p>' ),
 		'html offsite link'  => array( 'content', '<a href="https://wordpress.org">WordPress</a>' ),
-		'html site img'      => array( 'content', '<img src="https://example.test/wp-content/uploads/a.jpg" alt="a">' ),
+		'html site img'      => array( 'content', '<img alt="a" src="https://example.test/wp-content/uploads/a.jpg">' ),
+		'html img src first' => array( 'content', '<img src="https://example.test/wp-content/uploads/a.jpg" alt="a">' ),
+		'html link href first'=> array( 'content', '<a href="/about" class="note">About</a>' ),
+		'html img self-close'=> array( 'content', '<img src="/wp-content/uploads/a.jpg" alt="a" width="20" />' ),
 	);
 	foreach ( $web_ok as $label => $case ) {
 		smart_snip( ++$w, $case[1], $case[0] );
 		verdict( 'wp_activate_snippet', array( 'id' => $w, 'dry_run' => false ), 'run', 'B6', 'B6 clean ' . $label . ' runs' );
 	}
+	eq( BT_MCP_Risk::scan_snippet( '<marquee>Hello</marquee>', 'html' ), array(), 'HTML the scanner does not flag: marquee is still not safe HTML' );
+	ok( BT_MCP_Snippet_Check::html_is_safe( '<p class="note">Hi</p>' ), 'safe-HTML test keeps clean HTML unchanged' );
+	ok( BT_MCP_Snippet_Check::html_is_safe( '<img src="/a.png" alt="A">' ), 'safe-HTML test ignores attribute order (img src alt)' );
+	ok( BT_MCP_Snippet_Check::html_is_safe( '<a href="/about" class="note">About</a>' ), 'safe-HTML test ignores attribute order (a href class)' );
+	ok( BT_MCP_Snippet_Check::html_is_safe( '<img src="/a.png" alt="A" />' ), 'safe-HTML test ignores the self-closing slash' );
+	ok( ! BT_MCP_Snippet_Check::html_is_safe( '<marquee>Hello</marquee>' ), 'safe-HTML test rejects HTML WordPress would rewrite' );
+	ok( ! BT_MCP_Snippet_Check::html_is_safe( '<img src="x" onerror="alert(1)">' ), 'safe-HTML test rejects an inline event handler' );
+	ok( ! BT_MCP_Snippet_Check::html_is_safe( '<img/src="x"/onerror="alert(1)">' ), 'safe-HTML test rejects a slash-separated event handler' );
+	ok( ! BT_MCP_Snippet_Check::html_is_safe( '<script>alert(1)</script>' ), 'safe-HTML test rejects a script tag' );
+}
+
+/**
+ * Approval card: shows snippet code escaped, and the current code after an
+ * edit while waiting.
+ */
+function test_approval_snippet_card() {
+	smart_reset();
+	smart_snip( 77, "echo 'first code';" );
+	$row  = array( 'tool_name' => 'wp_activate_snippet' );
+	$args = array( 'id' => 77, 'dry_run' => false );
+	$b    = BT_MCP_Admin_Approvals::snippet_code_for_row( $row, $args );
+	eq( $b['code'] ?? '', "echo 'first code';", 'activation card shows the snippet code' );
+	$GLOBALS['snips'][77]->code = "echo 'changed code';";
+	$b2 = BT_MCP_Admin_Approvals::snippet_code_for_row( $row, $args );
+	eq( $b2['code'] ?? '', "echo 'changed code';", 'activation card shows the current code after it changed while waiting' );
+	$save = BT_MCP_Admin_Approvals::snippet_code_for_row( array( 'tool_name' => 'wp_save_snippet' ), array( 'code' => '<b>new</b>', 'dry_run' => false ) );
+	eq( $save['code'] ?? '', '<b>new</b>', 'save card shows the code the save will write' );
+	eq( BT_MCP_Admin_Approvals::snippet_code_for_row( array( 'tool_name' => 'wp_update_page' ), array( 'code' => '<b>x</b>' ) ), null, 'other tools show no snippet code block' );
+
+	$GLOBALS['snips'][78]      = (object) array( 'id' => 78, 'code' => '<script>alert(1)</script>', 'scope' => 'head-content', 'active' => 0, 'name' => 'Esc' );
+	ob_start();
+	BT_MCP_Admin_Approvals::render_snippet_code( array( 'tool_name' => 'wp_activate_snippet' ), array( 'id' => 78 ) );
+	$html = (string) ob_get_clean();
+	ok( false === strpos( $html, '<script>' ) && false !== strpos( $html, '&lt;script&gt;' ), 'approval card escapes snippet code' );
+	$missing = BT_MCP_Admin_Approvals::snippet_code_for_row( $row, array( 'id' => 999 ) );
+	ok( '' === $missing['code'] && false !== strpos( $missing['note'], 'could not be read' ), 'missing snippet tells the owner to decline' );
+
+	$screen = isset( $GLOBALS['plugin_sources']['includes/admin/class-bt-mcp-admin-screen.php'] ) ? (string) $GLOBALS['plugin_sources']['includes/admin/class-bt-mcp-admin-screen.php'] : '';
+	ok( false !== strpos( $screen, 'For better security, turn off snippet tools unless you are actively building something that needs them. Snippets you are already running will keep working.' ), 'snippet warning text is on the settings screen' );
+	ok( false !== strpos( $screen, 'render_snippet_code' ), 'approval card calls the snippet code block' );
+}
+
+/**
+ * Taint by author, not by tool: Editor/Admin content is trusted, low-role and
+ * unknown content is outside, and outside content holds only risky actions.
+ */
+function test_taint_by_author() {
+	smart_reset();
+	$catalog = bt_mcp_get_tool_catalog();
+	ok( isset( $catalog['wp_get_user_meta'] ), 'catalog has wp_get_user_meta' );
+
+	// Editor/Admin content is trusted: no envelope, no taint.
+	bt_mcp_test_add_post( 301, array( 'post_author' => 1, 'post_type' => 'post' ) );
+	bt_mcp_test_add_post( 302, array( 'post_author' => 2, 'post_type' => 'post' ) );
+	ok( ! BT_MCP_Registry::post_is_outside( 301 ), 'admin-written post is trusted' );
+	ok( ! BT_MCP_Registry::post_is_outside( 302 ), 'editor-written post is trusted' );
+	eq( BT_MCP_Registry::untrusted_sources_for( 'wp_get_post', array( 'id' => 301 ), array( 'id' => 301, 'author' => 1 ) ), array(), 'admin-written post read is trusted' );
+	eq( BT_MCP_Registry::untrusted_sources_for( 'wp_list_posts', array(), array( 'posts' => array( array( 'id' => 301, 'author' => 1 ), array( 'id' => 302, 'author' => 2 ) ) ) ), array(), 'list of site-team posts is trusted' );
+	$user = run( 'wp_get_user', array( 'id' => 2 ) );
+	ok( ! isset( $user['untrusted'] ), 'editor account read carries no envelope' );
+	$meta = run( 'wp_get_user_meta', array( 'id' => 2 ) );
+	ok( ! isset( $meta['untrusted'] ), 'editor user meta carries no envelope' );
+	smart_add_term( 60, 'post_tag', 'qa-team', 1 );
+	$tags = run( 'wp_list_tags', array( 'per_page' => 50 ) );
+	noerr( $tags, 'tag list read' );
+	ok( ! isset( $tags['untrusted'] ), 'terms (Editor/Admin capability) are trusted' );
+	eq( BT_MCP_Registry::untrusted_taint(), array(), 'site-team reads do not taint' );
+	eq( BT_MCP_Registry::untrusted_sources_for( 'wp_get_menu', array( 'menu_id' => 1 ), array( 'id' => 1, 'name' => 'Main' ) ), array(), 'menus are trusted' );
+	eq( BT_MCP_Registry::untrusted_sources_for( 'wp_get_template', array( 'id' => 'x' ), array( 'id' => 'x', 'content' => 'x' ) ), array(), 'templates are trusted' );
+	eq( BT_MCP_Registry::untrusted_sources_for( 'wp_get_seo_meta', array( 'post_id' => 301 ), array( 'post_id' => 301, 'description' => 'x' ) ), array(), 'SEO meta of an admin post is trusted' );
+	eq( BT_MCP_Registry::untrusted_sources_for( 'wp_get_post_meta', array( 'post_id' => 302 ), array( 'post_id' => 302, 'meta' => array() ) ), array(), 'post meta of an editor post is trusted' );
+
+	// Low-role and unknown authors are outside.
+	bt_mcp_test_add_post( 303, array( 'post_author' => 3, 'post_type' => 'post' ) );
+	bt_mcp_test_add_post( 304, array( 'post_author' => 0, 'post_type' => 'post' ) );
+	ok( BT_MCP_Registry::post_is_outside( 303 ), 'low-role post is outside' );
+	ok( BT_MCP_Registry::post_is_outside( 304 ), 'post with no account is outside' );
+	eq( BT_MCP_Registry::untrusted_sources_for( 'wp_get_post', array( 'id' => 303 ), array( 'id' => 303, 'title' => 'x' ) ), array( 'post_content' ), 'low-role post read is outside' );
+	eq( BT_MCP_Registry::untrusted_sources_for( 'wp_list_posts', array(), array( 'posts' => array( array( 'id' => 301 ), array( 'id' => 303 ) ) ) ), array( 'post_content' ), 'a list that includes a low-role post is outside' );
+
+	// Author checks hold after an edit: admin post last edited by a low-role user.
+	bt_mcp_test_add_post( 305, array( 'post_author' => 1, 'post_type' => 'post' ) );
+	$GLOBALS['post_meta'][305]['_edit_last'] = array( '3' );
+	ok( BT_MCP_Registry::post_is_outside( 305 ), 'admin post last edited by a low-role user is outside' );
+	$GLOBALS['post_meta'][305]['_edit_last'] = array( '2' );
+	ok( ! BT_MCP_Registry::post_is_outside( 305 ), 'post last edited by an Editor is trusted again' );
+
+	// Low-role user bio and meta are outside end to end.
+	$low = run( 'wp_get_user', array( 'id' => 3 ) );
+	noerr( $low, 'low-role account read runs' );
+	ok( isset( $low['untrusted'] ) && is_array( $low['untrusted'] ), 'low-role account carries an envelope' );
+	eq( $low['untrusted']['sources'], array( 'user_bio' ), 'low-role account envelope names user_bio' );
+	eq( BT_MCP_Registry::untrusted_taint()['sources'], array( 'user_bio' ), 'low-role account taints the caller' );
+	BT_MCP_Registry::clear_untrusted_taint();
+
+	// Anonymous comment text is always outside.
+	eq( BT_MCP_Registry::untrusted_sources_for( 'wp_list_comments', array( 'post_id' => 301 ), array( 'comments' => array( array( 'content' => 'x' ) ) ) ), array( 'comment_content' ), 'comment text is outside regardless of author' );
+	eq( BT_MCP_Registry::untrusted_sources_for( 'wp_list_comments', array( 'post_id' => 301 ), array( 'comments' => array() ) ), array(), 'an empty comment list is not tainted' );
+
+	// Low-role user meta/bios are outside; the proven reader gaps are closed.
+	$um = run( 'wp_get_user_meta', array( 'id' => 3 ) );
+	ok( isset( $um['untrusted'] ), 'low-role user meta carries an envelope' );
+	BT_MCP_Registry::clear_untrusted_taint();
+	eq( BT_MCP_Registry::untrusted_sources_for( 'wp_get_seo_meta', array( 'post_id' => 303 ), array( 'post_id' => 303 ) ), array( 'post_content' ), 'SEO meta of a low-role post is outside' );
+	eq( BT_MCP_Registry::untrusted_sources_for( 'wp_get_post_meta', array( 'post_id' => 303 ), array( 'post_id' => 303, 'meta' => array() ) ), array( 'post_content' ), 'meta of a low-role post is outside' );
+	eq( BT_MCP_Registry::untrusted_sources_for( 'wp_get_author_social', array( 'user_id' => 3 ), array( 'user_id' => 3 ) ), array( 'author_social' ), 'low-role author social is outside' );
+	eq( BT_MCP_Registry::untrusted_sources_for( 'wp_get_term_meta', array( 'term_id' => 60 ), array( 'term_id' => 60, 'meta' => array() ) ), array( 'term_meta' ), 'term meta has no determinable author: outside' );
+	eq( BT_MCP_Registry::untrusted_sources_for( 'wp_get_site_settings', array(), array( 'settings' => array() ) ), array( 'site_settings' ), 'site settings author undetermined: outside' );
+	eq( BT_MCP_Registry::untrusted_sources_for( 'wp_get_theme_mods', array(), array( 'mods' => array() ) ), array( 'theme_mods' ), 'theme mods outside' );
+	eq( BT_MCP_Registry::untrusted_sources_for( 'wp_get_rankmath_globals', array(), array( 'values' => array() ) ), array( 'seo_settings' ), 'rank math globals outside' );
+	eq( BT_MCP_Registry::untrusted_sources_for( 'wp_get_undo', array( 'id' => 1 ), array( 'id' => 1, 'state' => array() ) ), array( 'undo_content' ), 'undo before-state outside' );
+	eq( BT_MCP_Registry::untrusted_sources_for( 'wp_list_plugins', array(), array( 'plugins' => array() ) ), array( 'plugin_metadata' ), 'plugin list outside' );
+
+	// After outside content, only risky actions wait; ordinary content edits run.
+	BT_MCP_Registry::clear_untrusted_taint();
+	$low = run( 'wp_get_user', array( 'id' => 3 ) );
+	ok( isset( $low['untrusted'] ), 're-taint for risky-action checks' );
+	$edit_info = BT_MCP_Registry::get_tool_info( array( 'name' => 'wp_update_post', 'arguments' => array( 'id' => 301, 'title' => 'Typo fixed' ) ) );
+	ok( empty( $edit_info['gating']['would_park'] ), 'an ordinary undoable content edit reports run after outside content' );
+	ok( ! empty( BT_MCP_Registry::untrusted_taint() ), 'the content edit check left the taint in place' );
+	$before = count( $GLOBALS['users'] );
+	$held   = run( 'wp_create_user', array( 'username' => 'qa-by-author', 'email' => 'qa-by-author@example.test', 'password' => 'Qa-By-1!', 'role' => 'subscriber' ) );
+	code( $held, 'bt_mcp_approval_pending', 'accounts are held after outside content' );
+	eq( is_wp_error( $held ) ? $held->get_error_data()['rule'] : '', 'T1', 'held under T1' );
+	eq( count( $GLOBALS['users'] ), $before, 'held account write created no user' );
+	$held2 = run( 'wp_create_user', array( 'username' => 'qa-yes', 'email' => 'qa-yes@example.test', 'password' => 'Qa-By-2!', 'role' => 'subscriber', 'untrusted_ack' => true ) );
+	code( $held2, 'bt_mcp_approval_pending', 'untrusted_ack true still held' );
+	$settings = run( 'wp_update_site_settings', array( 'blogdescription' => 'Changed after outside' ) );
+	code( $settings, 'bt_mcp_approval_pending', 'settings are held after outside content' );
+	$plugin = run( 'wp_activate_plugin', array( 'plugin' => 'hello-dolly/hello.php' ) );
+	code( $plugin, 'bt_mcp_approval_pending', 'plugins are held after outside content' );
+	$perm = run( 'wp_delete_category', array( 'category_id' => 60 ) );
+	code( $perm, 'bt_mcp_approval_pending', 'permanent deletes are held after outside content' );
+
+	// The risky-action table itself.
+	ok( BT_MCP_Capabilities::needs_untrusted_ack( 'wp_update_post', array( 'id' => 1 ) ) === false, 'content edit is not risky' );
+	ok( BT_MCP_Capabilities::needs_untrusted_ack( 'wp_delete_post', array( 'id' => 1 ) ) === false, 'trash delete is not risky' );
+	ok( BT_MCP_Capabilities::needs_untrusted_ack( 'wp_delete_post', array( 'id' => 1, 'force' => true ) ) === true, 'force delete is risky' );
+	ok( BT_MCP_Capabilities::needs_untrusted_ack( 'wp_delete_page', array( 'id' => 1, 'force' => true ) ) === true, 'force page delete is risky' );
+	ok( BT_MCP_Capabilities::needs_untrusted_ack( 'wp_update_user', array( 'id' => 2, 'first_name' => 'x' ) ) === true, 'account change is risky' );
+	ok( BT_MCP_Capabilities::needs_untrusted_ack( 'wp_update_site_settings', array( 'blogdescription' => 'x' ) ) === true, 'settings change is risky' );
+	ok( BT_MCP_Capabilities::needs_untrusted_ack( 'wp_activate_plugin', array( 'plugin' => 'akismet/akismet.php' ) ) === true, 'plugin change is risky' );
+
+	// New switch defaults off.
+	eq( BT_MCP_Mail_File_Switches::is_on( 'run_php_js' ), false, 'run_php_js switch defaults off' );
+	ok( in_array( 'run_php_js', BT_MCP_Mail_File_Switches::keys(), true ), 'run_php_js is a switch key' );
+}
+
+/**
+ * wp_list_media follows its media rows' author and last editor, so Admin and
+ * Editor media stays trusted while a low-role upload still taints.
+ */
+function test_media_list_taint_by_author() {
+	smart_reset();
+	bt_mcp_test_add_post( 320, array( 'post_author' => 1, 'post_type' => 'attachment' ) );
+	bt_mcp_test_add_post( 321, array( 'post_author' => 2, 'post_type' => 'attachment' ) );
+	bt_mcp_test_add_post( 322, array( 'post_author' => 3, 'post_type' => 'attachment' ) );
+	eq( BT_MCP_Registry::untrusted_sources_for( 'wp_get_media', array( 'id' => 320 ), array( 'id' => 320, 'author' => 1 ) ), array(), 'wp_get_media of Admin media is trusted' );
+	eq( BT_MCP_Registry::untrusted_sources_for( 'wp_list_media', array(), array( 'media' => array( array( 'id' => 320, 'author' => 1 ) ) ) ), array(), 'wp_list_media over Admin media is trusted' );
+	eq( BT_MCP_Registry::untrusted_sources_for( 'wp_list_media', array(), array( 'media' => array( array( 'id' => 321, 'author' => 2 ) ) ) ), array(), 'wp_list_media over Editor media is trusted' );
+	eq( BT_MCP_Registry::untrusted_sources_for( 'wp_list_media', array(), array( 'media' => array( array( 'id' => 322, 'author' => 3 ) ) ) ), array( 'media_caption' ), 'wp_list_media over low-role media is outside' );
+	eq( BT_MCP_Registry::untrusted_sources_for( 'wp_list_media', array(), array( 'media' => array( array( 'id' => 320, 'author' => 1 ), array( 'id' => 322, 'author' => 3 ) ) ) ), array( 'media_caption' ), 'wp_list_media mixing Admin and low-role media is outside' );
 }

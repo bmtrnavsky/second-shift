@@ -60,7 +60,7 @@ const stripRequire = (src) =>
   const write = stripRequire(stripOpen(fs.readFileSync(WRITE, 'utf8')));
 
   const variants = {
-    rankmath: "define('RANK_MATH_VERSION', '1.0.201');",
+    rankmath: "define('RANK_MATH_VERSION', '1.0.201'); install_fake_rankmath_rest();",
     yoast: "define('WPSEO_VERSION', '22.0');",
     aioseo:
       "define('AIOSEO_VERSION', '4.9.0'); install_fake_aioseo();" +

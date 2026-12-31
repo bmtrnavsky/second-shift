@@ -43,6 +43,9 @@ function is_wp_error( $thing ) {
 }
 
 class BT_MCP_Capabilities {
+	public static function admin_user_id() {
+		return (int) $GLOBALS['admin_id'];
+	}
 	public static function check_call( $tool ) {
 		$GLOBALS['gate_calls'][] = $tool;
 		if ( isset( $GLOBALS['gate_deny'][ $tool ] ) ) {

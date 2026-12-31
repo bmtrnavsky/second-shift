@@ -22,8 +22,9 @@
  * bad field cannot leave a half-written post; the robots array is written as a
  * token array instead of being stringified; noindex preserves unrelated
  * directives on Rank Math; each key is gated with edit_post_meta for the key
- * actually written; read-back decides `verified`; the slug is a native field
- * that also works with no SEO plugin active.
+ * actually written, except Rank Math, whose keys core refuses to every role
+ * (see bt_mcp_seo_rankmath_write()); read-back decides `verified`; the slug is
+ * a native field that also works with no SEO plugin active.
  *
  * Danger: noindex changes what search engines may index (reversible). `slug`
  * rewrites the public URL through wp_update_post(), fires save_post and can
@@ -177,6 +178,88 @@ function bt_mcp_seo_normalize( $field, $spec, $value ) {
 }
 
 /**
+ * Whether Rank Math would let this user write SEO meta on the post.
+ *
+ * Its route asks Rest_Helper::get_post_permissions_check, which is
+ * can_edit_post() there: edit_post, or has_cap('titles') for its objectID 0
+ * homepage. edit_post_meta cannot answer this instead — see
+ * bt_mcp_seo_rankmath_write().
+ *
+ * @param int $post_id Post ID.
+ * @return bool
+ */
+function bt_mcp_seo_rankmath_can( $post_id ) {
+	$helper = '\RankMath\Rest\Rest_Helper';
+	if ( class_exists( 'WP_REST_Request' ) && class_exists( $helper ) && method_exists( $helper, 'get_post_permissions_check' ) ) {
+		$request = new WP_REST_Request( 'POST', '/rankmath/v1/updateMeta' );
+		$request->set_param( 'objectID', (int) $post_id );
+		$request->set_param( 'objectType', 'post' );
+		return true === $helper::get_post_permissions_check( $request );
+	}
+	// Rank Math's classes are not loadable here (its bootstrap returns before
+	// instantiating them on an unregistered site), so ask its own fallback rule.
+	return current_user_can( 'edit_post', $post_id );
+}
+
+/**
+ * Write rank_math_* meta through Rank Math's own REST route.
+ *
+ * POST /rankmath/v1/updateMeta is what Rank Math's editor box uses. It swaps
+ * the is_protected_meta filter for its own during the save
+ * (seo-by-rank-math/includes/rest/class-shared.php:154-155), which is the only
+ * way a rank_math_ key gets past core's map_meta_cap: Rank Math marks every one
+ * of its keys protected (includes/class-common.php:48,185) and registers no
+ * auth_callback, so edit_post_meta answers do_not_allow to every role.
+ *
+ * Slashed on the way in because update_post_meta() unslashes, and set_param()
+ * skips the magic quotes a real HTTP REST request would have carried.
+ *
+ * @param int   $post_id Post ID.
+ * @param array $meta    Meta key => value.
+ * @return true|WP_Error
+ */
+function bt_mcp_seo_rankmath_write( $post_id, $meta ) {
+	if ( ! function_exists( 'rest_do_request' ) ) {
+		return new WP_Error( 'bt_mcp_rest_unavailable', 'wp_update_seo_meta cannot reach Rank Math: the WordPress REST API is not available in this request, and Rank Math refuses direct writes to its own keys.', array( 'status' => 500 ) );
+	}
+	$request = new WP_REST_Request( 'POST', '/rankmath/v1/updateMeta' );
+	$request->set_param( 'objectID', (int) $post_id );
+	$request->set_param( 'objectType', 'post' );
+	$request->set_param( 'meta', wp_slash( $meta ) );
+	$response = rest_do_request( $request );
+	if ( ! $response->is_error() ) {
+		return true;
+	}
+
+	$error = $response->as_error();
+	$code  = (string) $error->get_error_code();
+	if ( 0 === strpos( $code, 'rest_no_route' ) ) {
+		// Rank Math returns from its bootstrap before registering this route
+		// when the plugin is not registered (rank-math.php instantiate()), and
+		// that same return skips the is_protected_meta filter, so the plain
+		// write is both safe and the only path left.
+		foreach ( $meta as $key => $value ) {
+			update_post_meta( $post_id, $key, wp_slash( $value ) );
+		}
+		return true;
+	}
+
+	$data   = $error->get_error_data();
+	$status = is_array( $data ) && isset( $data['status'] ) ? (int) $data['status'] : 500;
+	return new WP_Error(
+		'bt_mcp_seo_write_failed',
+		sprintf(
+			'Rank Math\'s REST route refused %1$s on post %2$d (%3$s): %4$s',
+			implode( ', ', array_keys( (array) $meta ) ),
+			(int) $post_id,
+			$code,
+			wp_strip_all_tags( (string) $error->get_error_message() )
+		),
+		array( 'status' => $status )
+	);
+}
+
+/**
  * Write one normalized field.
  *
  * Guarded again here so no helper can write without an object-level check
@@ -201,6 +284,9 @@ function bt_mcp_seo_write_field( $post_id, $provider, $field, $spec, $value, $ta
 	$meta_key = bt_mcp_seo_meta_key( $spec, $taxonomy );
 	if ( '' === $meta_key ) {
 		return new WP_Error( 'bt_mcp_missing_taxonomy', $field . ' needs taxonomy.', array( 'status' => 400 ) );
+	}
+	if ( 'rankmath' === $provider ) {
+		return bt_mcp_seo_rankmath_write( $post_id, array( $meta_key => $value ) );
 	}
 	// update_post_meta() unslashes; slash once so backslashes and template
 	// markup survive the round-trip (B1/B2 rule, PORT-PLAN section 3).
@@ -234,8 +320,7 @@ function bt_mcp_seo_write_noindex( $post_id, $provider, $noindex ) {
 			$clean[] = $token;
 		}
 		$clean[] = $noindex ? 'noindex' : 'index';
-		update_post_meta( $post_id, 'rank_math_robots', array_values( array_unique( $clean ) ) );
-		return true;
+		return bt_mcp_seo_rankmath_write( $post_id, array( 'rank_math_robots' => array_values( array_unique( $clean ) ) ) );
 	}
 	if ( 'yoast' === $provider ) {
 		update_post_meta( $post_id, '_yoast_wpseo_meta-robots-noindex', $noindex ? '1' : '0' );
@@ -478,7 +563,9 @@ function bt_mcp_handle_wp_update_seo_meta( $args ) {
 
 	// Protected-meta gate for the exact key being written (not a hard-coded
 	// provider key): a plugin that registered an auth callback for its key gets
-	// to deny the caller (PORT-PLAN section 4 item 7).
+	// to deny the caller (PORT-PLAN section 4 item 7). Rank Math marks its own
+	// keys protected with no auth callback, so edit_post_meta is do_not_allow
+	// there and its route's rule is asked instead.
 	foreach ( $supported as $field => $value ) {
 		if ( 'slug' === $field || $aioseo_api ) {
 			continue;
@@ -487,13 +574,14 @@ function bt_mcp_handle_wp_update_seo_meta( $args ) {
 		if ( '' === $meta_key ) {
 			continue;
 		}
-		// Rank Math shields every rank_math_* key behind is_protected_meta();
-		// its capability gate above replaces the core check.
-		if ( 'rankmath' === $provider && 0 === strpos( $meta_key, 'rank_math_' ) ) {
+		if ( 'rankmath' === $provider ) {
+			if ( ! bt_mcp_seo_rankmath_can( $post_id ) ) {
+				return new WP_Error( 'bt_mcp_forbidden', sprintf( '%1$s (%2$s) was refused by Rank Math\'s own permission check (Rest_Helper::get_post_permissions_check -> can_edit_post): you may not edit this post.', $field, $meta_key ), array( 'status' => 403 ) );
+			}
 			continue;
 		}
 		if ( ! current_user_can( 'edit_post_meta', $post_id, $meta_key ) ) {
-			return new WP_Error( 'bt_mcp_protected_meta', sprintf( '%1$s (%2$s) is protected on this post for your role.', $field, $meta_key ), array( 'status' => 403 ) );
+			return new WP_Error( 'bt_mcp_protected_meta', sprintf( '%1$s (%2$s) was refused: %2$s is protected meta and its plugin registered no auth_callback, so edit_post_meta fails for every role.', $field, $meta_key ), array( 'status' => 403 ) );
 		}
 	}
 

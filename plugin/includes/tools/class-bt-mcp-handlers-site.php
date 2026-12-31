@@ -47,17 +47,7 @@ function bt_mcp_site_flag( $args, $key, $default = false ) {
 	if ( ! array_key_exists( $key, $args ) || null === $args[ $key ] || '' === $args[ $key ] ) {
 		return (bool) $default;
 	}
-	$value = $args[ $key ];
-	if ( is_bool( $value ) ) {
-		return $value;
-	}
-	if ( is_int( $value ) || is_float( $value ) ) {
-		return 0.0 !== (float) $value;
-	}
-	if ( is_string( $value ) ) {
-		return ! in_array( strtolower( trim( $value ) ), array( '', '0', 'false', 'no', 'off' ), true );
-	}
-	return (bool) $default;
+	return BT_MCP_Risk::truthy( $args[ $key ] );
 }
 
 /**
@@ -380,6 +370,15 @@ function bt_mcp_handle_wp_update_site_settings( $args ) {
 		return new WP_Error( 'bt_mcp_conflicting_args', 'Send either timezone_string or gmt_offset: WordPress ignores gmt_offset while timezone_string is set, so writing both reports a change to one that has no effect.', array( 'status' => 400 ) );
 	}
 
+	$guard = BT_MCP_Change_Guard::begin_change(
+		'wp_update_site_settings',
+		array(),
+		array( 'target' => 'site_settings', 'option_names' => array_keys( $values ) )
+	);
+	if ( is_wp_error( $guard ) ) {
+		return $guard;
+	}
+
 	$changed   = array();
 	$unchanged = array();
 	foreach ( $values as $option => $clean ) {
@@ -400,6 +399,7 @@ function bt_mcp_handle_wp_update_site_settings( $args ) {
 			if ( $values[ $option ] !== $previous[ $option ] ) {
 				update_option( $option, $previous[ $option ] );
 			}
+			BT_MCP_Change_Guard::cancel_change( $guard );
 			return new WP_Error(
 				'bt_mcp_write_mismatch',
 				'WordPress stored a different value for ' . $option . ' (' . wp_json_encode( $stored ) . ' instead of ' . wp_json_encode( $clean ) . '); every option this call changed was restored.',
@@ -413,14 +413,22 @@ function bt_mcp_handle_wp_update_site_settings( $args ) {
 	foreach ( $values as $option => $meta ) {
 		$saved[ $option ] = bt_mcp_site_read( $option, $map[ $option ][0] );
 	}
-	return array(
-		'updated'   => ! empty( $changed ),
-		'changed'   => $changed,
-		'unchanged' => $unchanged,
-		'saved'     => $saved,
-		'previous'  => $previous,
-		'verified'  => true,
-		'refused'   => $refused,
+	BT_MCP_Change_Guard::maybe_kill( 'after_change' );
+	$health = BT_MCP_Change_Guard::finish_change( $guard );
+	if ( is_wp_error( $health ) ) {
+		return $health;
+	}
+	return array_merge(
+		array(
+			'updated'   => ! empty( $changed ),
+			'changed'   => $changed,
+			'unchanged' => $unchanged,
+			'saved'     => $saved,
+			'previous'  => $previous,
+			'verified'  => true,
+			'refused'   => $refused,
+		),
+		$health
 	);
 }
 
@@ -661,6 +669,14 @@ function bt_mcp_handle_wp_update_permalink_structure( $args ) {
 		'category_base' => get_option( 'category_base', '' ),
 		'tag_base'      => get_option( 'tag_base', '' ),
 	);
+	$guard = BT_MCP_Change_Guard::begin_change(
+		'wp_update_permalink_structure',
+		array(),
+		array( 'target' => 'permalinks', 'needs_second' => true, 'require_post_found' => true, 'option_names' => array( 'permalink_structure', 'category_base', 'tag_base' ), 'flush_rewrite' => true )
+	);
+	if ( is_wp_error( $guard ) ) {
+		return $guard;
+	}
 	$wp_rewrite->set_permalink_structure( $structure );
 	foreach ( $bases as $base_key => $base ) {
 		update_option( $base_key, $base );
@@ -686,6 +702,7 @@ function bt_mcp_handle_wp_update_permalink_structure( $args ) {
 			}
 		}
 		flush_rewrite_rules( false );
+		BT_MCP_Change_Guard::cancel_change( $guard );
 		return new WP_Error(
 			'bt_mcp_write_mismatch',
 			'WordPress stored "' . $stored . '" instead of "' . $structure . '"; the previous structure was restored and the rules re-flushed.',
@@ -693,19 +710,26 @@ function bt_mcp_handle_wp_update_permalink_structure( $args ) {
 		);
 	}
 
-	$rules = get_option( 'rewrite_rules' );
-	return array(
-		'updated'         => $stored !== $previous,
-		'previous'        => $previous,
-		'current'         => $stored,
-		'plain'           => '' === $stored,
-		'bases'           => array(
-			'category_base' => (string) get_option( 'category_base', '' ),
-			'tag_base'      => (string) get_option( 'tag_base', '' ),
+	$rules  = get_option( 'rewrite_rules' );
+	$health = BT_MCP_Change_Guard::finish_change( $guard );
+	if ( is_wp_error( $health ) ) {
+		return $health;
+	}
+	return array_merge(
+		array(
+			'updated'         => $stored !== $previous,
+			'previous'        => $previous,
+			'current'         => $stored,
+			'plain'           => '' === $stored,
+			'bases'           => array(
+				'category_base' => (string) get_option( 'category_base', '' ),
+				'tag_base'      => (string) get_option( 'tag_base', '' ),
+			),
+			'flushed'         => true,
+			'rewrite_rules_stored' => is_array( $rules ) && ! empty( $rules ),
+			'sample_urls'     => bt_mcp_site_permalink_samples( $stored ),
+			'verified'        => true,
 		),
-		'flushed'         => true,
-		'rewrite_rules_stored' => is_array( $rules ) && ! empty( $rules ),
-		'sample_urls'     => bt_mcp_site_permalink_samples( $stored ),
-		'verified'        => true,
+		$health
 	);
 }
