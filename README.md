@@ -20,9 +20,9 @@ site, and an audit log.
 Second Shift connects an AI client to WordPress without handing it 179 tools
 at once. The client sees three tools:
 
-- `bt-mcp-search-tools` — find catalog tools by keyword or domain
-- `bt-mcp-get-tool-info` — read one tool's arguments and risk
-- `bt-mcp-execute-tool` — run one tool, through the capability gates and audit log
+- `bt-mcp/search-tools` — find catalog tools by keyword or domain
+- `bt-mcp/get-tool-info` — read one tool's arguments and risk
+- `bt-mcp/execute-tool` — run one tool, through the capability gates and audit log
 
 Every catalog tool checks WordPress capabilities for the current user. Dangerous
 tools (users, plugins, themes, settings, raw REST, cron) also require the pinned
