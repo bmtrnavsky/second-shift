@@ -1,7 +1,17 @@
 # Changelog
 
-## 1.1.0 — 2026-12-29
+## 1.1.0 — 2026-12-31
 
+- Holds follow who wrote the text. After an agent reads outside content
+  (comments, form entries, order notes, low-role users' text, off-site pages,
+  or anything with an unknown author), risky actions wait for the owner in
+  every mode. Text written by Editors and Admins is trusted, and ordinary
+  undoable edits still run. Agents can no longer acknowledge the hold
+  themselves.
+- In Smart, turning on a PHP or JavaScript snippet waits for the owner, and so
+  does HTML that WordPress's safe-HTML filter would change. The approval card
+  shows the code. An approval covers that exact code; a changed snippet waits
+  again. CSS and plain HTML run when the scan is clean.
 - Safe / Smart / YOLO decision order in one place: the stop list (user
   deletion, Second Shift's own settings, money, outgoing email, owner logins)
   waits in every mode; owner Run, Ask or Block choices for other plugins'
@@ -10,8 +20,9 @@
   run read-only abilities.
 - Outgoing email is held before it is sent (customer mail waits in every mode
   until the owner sends or declines it), and PHP snippets are scanned before
-  they run. Three extra switches skip those checks: customer email, snippet
-  email and snippet files.
+  they run. Four extra switches skip a check: customer email, snippet email,
+  snippet files, and running clean PHP and JavaScript without asking. A fifth
+  turns the snippet tools off in every mode; running snippets keep working.
 - YOLO has eight owner switches: Write and edit content, Change the design,
   Install and update plugins, Delete plugins, Run code snippets, Permanently
   delete content, Change site settings and regular users, and Use other

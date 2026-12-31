@@ -36,18 +36,18 @@ scope value fails closed as `read`.
    wp user application-password create editor-user "Cursor" --porcelain
    ```
 
-2. **Find its UUID.** Users → Profile lists each password with an identifier
-   shaped `uuid:created`. The UUID is the part before the colon. With WP-CLI,
-   `wp user application-password list editor-user` shows the `uuid` column.
+2. **Find its id (UUID).** WordPress does not show it on the Profile screen.
+   With WP-CLI, `wp user application-password list editor-user --fields=uuid,name`
+   prints it.
 
 3. **Seat the user at the preset you want.**
-   Settings → Second Shift MCP → Access presets: user ID, preset, are-you-sure,
-   **Assign preset**.
+   Settings → Second Shift → Advanced → **Which app can do what**: enter the
+   user ID, pick a seat, tick **I want to seat this user**, then **Assign seat**.
 
 4. **Bind the password to that seat.** In the same table, paste the UUID into
-   the seat's **Credential** field, tick are-you-sure, **Bind**. The Scope
-   column shows what that password is capped at; the Credential column shows
-   `bound …abcd`.
+   the seat's **Password id** box, tick **Are you sure**, then **Bind**. The
+   **Can do** column shows the limit, and the **Password** column shows
+   `Limited to` with the end of the id.
 
 5. **Connect the client** with that password (see CONNECT-GUIDE.md). Use a
    different password per client, each bound to its own seat.

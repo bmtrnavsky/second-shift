@@ -1,0 +1,12 @@
+{
+  "name": "second-shift-phpwasm-tests",
+  "private": true,
+  "description": "PHPWasm test harness for the Second Shift WordPress plugin.",
+  "license": "GPL-2.0-or-later",
+  "scripts": {
+    "test": "bash run-full-suite.sh"
+  },
+  "dependencies": {
+    "@php-wasm/node": "3.1.60"
+  }
+}

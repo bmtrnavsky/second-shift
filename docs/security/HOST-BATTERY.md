@@ -87,11 +87,11 @@ are covered by `ssrf.resolve` on a live host rather than by the offline table.
 - **No concurrency or load behaviour.** Rate limits and the audit cap are
   covered by the harnesses, not here.
 - **No TLS/CA policy check** beyond the fact that a request completes.
-- **No other network surface**: the battery exercises the media URL guard,
-  which is the plugin's only outbound-HTTP surface.
+- **No other network surface**: the battery exercises only the media URL guard.
+  The plugin also makes requests to its own site (health checks and cron) and to
+  WordPress.org (plugin and theme installs).
 
 ## Recording the result
 
 Attach `host-battery.json` and the WP/PHP/cURL versions it printed to the
-review packet. A staging run is the gate before WordPress.org submission; the
-host must be one Brad approves (staging is deferred until he says go).
+review notes. Use a staging site you control.

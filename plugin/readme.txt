@@ -14,15 +14,15 @@ WordPress MCP server: 3 tools on the wire, 179 behind execute. App-password auth
 
 Second Shift MCP exposes the full 179-tool catalog without dumping 179 tools on every connect. MCP clients see exactly three tools:
 
-* `bt-mcp/search-tools` — find tools by keyword/domain
-* `bt-mcp/get-tool-info` — full definition for one tool
-* `bt-mcp/execute-tool` — run one tool (capability-gated, audit-logged)
+* `bt-mcp-search-tools` — find tools by keyword/domain
+* `bt-mcp-get-tool-info` — full definition for one tool
+* `bt-mcp-execute-tool` — run one tool (capability-gated, audit-logged)
 
 Dangerous tools (user admin, plugin install-activate-update-delete, theme switch-update, settings writes, raw REST writes, cron runs) additionally require the pinned single admin user. No OAuth, no `/.well-known` routes, no token tables.
 
-The three tools live only on Second Shift MCP's own server at `/wp-json/bt-mcp/mcp`. They are not public abilities, so the mcp-adapter default server and other MCP servers on the site (for example Rank Math's OAuth server) do not list or run them. Only Application Password requests are accepted; cookie sessions and OAuth tokens are refused, and Settings → Second Shift MCP can pin one specific Application Password UUID.
+The three tools live only on Second Shift MCP's own server at `/wp-json/bt-mcp/mcp`. They are not public abilities, so the mcp-adapter default server and other MCP servers on the site (for example Rank Math's OAuth server) do not list or run them. Only Application Password requests are accepted; cookie sessions and OAuth tokens are refused, and Settings → Second Shift can pin one specific Application Password UUID.
 
-Scoped credentials: Settings → Second Shift MCP can bind a seat to one Application Password, capping that credential at the seat's scope — `read` (catalog reads only), `content` (posts, pages, media, taxonomy, comments, blocks, revisions, meta, search) or `full` (no ceiling). Scope is applied on top of the capability gates, so it only ever narrows access; an unbound password keeps full access.
+Scoped credentials: Settings → Second Shift can bind a seat to one Application Password, capping that credential at the seat's scope — `read` (catalog reads only), `content` (posts, pages, media, taxonomy, comments, blocks, revisions, meta, search) or `full` (no ceiling). Scope is applied on top of the capability gates, so it only ever narrows access; an unbound password keeps full access.
 
 Every tool call writes an audit row. Calls refused at the transport (not logged in, wrong user, no Application Password, wrong credential) are audited too, at most 30 rows per refusal type per 10 minutes.
 
@@ -30,7 +30,7 @@ Every tool call writes an audit row. Calls refused at the transport (not logged 
 
 1. Requires the official WordPress mcp-adapter plugin (0.7.1+) for transport. The plugin header declares Requires Plugins: mcp-adapter, so WordPress checks it before activation.
 2. Upload `bt-mcp`, activate. The activating user becomes the pinned connecting/admin user.
-3. Create a dedicated connecting user (or keep your own) and set its ID under Settings → Second Shift MCP, together with the admin user ID (must hold manage_options) and, optionally, the Application Password UUID. Every save, accepted or refused, is audited.
+3. Create a dedicated connecting user (or keep your own) and set its ID under Settings → Second Shift, together with the admin user ID (must hold manage_options) and, optionally, the Application Password UUID. Every save, accepted or refused, is audited.
 4. Create an Application Password for that user; connect your MCP client to `https://<site>/wp-json/bt-mcp/mcp` with it.
 
 == Frequently Asked Questions ==
@@ -41,7 +41,7 @@ Lazy loading by design: the catalog (names, descriptions, caps) is a lightweight
 
 = Where is the audit log? =
 
-Settings → Second Shift MCP shows the latest 20 rows; the full `wp_bt_mcp_audit` table retains 90 days.
+Settings → Second Shift shows the latest 20 rows; the full `wp_bt_mcp_audit` table retains 90 days.
 
 = What does the snippet check not catch? =
 
@@ -81,7 +81,9 @@ need it.
 = 1.1.0 =
 Second Shift 1.1.0. Safe / Smart / YOLO decision order with the stop list and
 owner Run, Ask or Block choices for other plugins' actions; a hold on outgoing
-email and a code scan for snippets; theme installs from WordPress.org; eight
+email and a code scan for snippets; risky actions wait after an agent reads
+outside content; PHP and JavaScript snippets wait in Smart, with the code on the
+approval card; theme installs from WordPress.org; eight
 YOLO switches; overnight YOLO with a backup gate, lock and 7 a.m. email; a site
 check that rolls back or shuts off a change that breaks the site; a rebuilt
 five-tab settings screen with one-click undo; and more than one connecting

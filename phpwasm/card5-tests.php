@@ -136,7 +136,7 @@ function test_header_and_version() {
 	c5_contains( $readme, '= 1.1.0 =', 'readme changelog has 1.1.0' );
 	c5_contains( $readme, 'Requires Plugins: mcp-adapter', 'readme mentions the adapter requirement' );
 	$changelog = c5_doc( 'CHANGELOG.md' );
-	c5_contains( $changelog, '## 1.1.0 — 2026-12-29', 'CHANGELOG opens 1.1.0 with a date' );
+	c5_contains( $changelog, '## 1.1.0 — 2026-12-31', 'CHANGELOG opens 1.1.0 with a date' );
 	c5_not_contains( $changelog, '1.1.0 — in progress', 'CHANGELOG no longer says in progress' );
 	$root = c5_doc( 'README.md' );
 	c5_contains( $root, '- Version: **1.1.0**', 'README version is 1.1.0' );
