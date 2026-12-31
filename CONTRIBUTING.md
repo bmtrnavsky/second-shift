@@ -14,6 +14,14 @@ For security problems, do not open a public issue. Use the repository's Security
 
 ## Pull requests
 
-Keep changes small and focused. Describe the problem and the behavior after the change. Add or update tests for behavior changes and run the relevant PHPWasm suites before opening the PR.
+Keep changes small and focused. Describe the problem and the behavior after the change. Add or update tests for behavior changes and run the tests before opening the PR:
 
-By contributing, you agree your contribution is licensed under the repository's MIT license.
+```bash
+cd phpwasm
+npm ci
+npm test
+```
+
+The full run takes about five minutes. GitHub runs the same tests on every pull request.
+
+By contributing, you agree your contribution is licensed under GPL-2.0-or-later, the same license as the project.

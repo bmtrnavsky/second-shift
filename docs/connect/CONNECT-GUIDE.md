@@ -49,7 +49,7 @@ You will paste that base64 string as `Authorization: Basic <value>`.
 
 ## 4. Pin the identity in WordPress
 
-Settings > **Second Shift MCP** > **Advanced**:
+Settings > **Second Shift** > **Advanced**:
 
 - **Allowed accounts**: the WordPress accounts the Application Passwords belong
   to. The transport gate fails closed when the list is empty. Each account can
@@ -58,8 +58,8 @@ Settings > **Second Shift MCP** > **Advanced**:
   WordPress role is the limit.
 - **Designated admin user**: the one account allowed to run dangerous tools.
 - **Application Password id** (optional, recommended): pins one account to one
-  credential. Copy it from Users > Profile > Application Passwords; the id is
-  the part after the last `|` in the row's identifier.
+  credential. WordPress does not show this id on the Profile screen. Get it with
+  WP-CLI: `wp user application-password list USERNAME --fields=uuid,name`.
 
 Save. The **Connection check** on Overview should show that the MCP Adapter is
 active, that the connection address is registered, that at least one account is
@@ -135,23 +135,37 @@ green with three tools.
 
 **Not supported today, by design.** ChatGPT custom connectors authenticate with
 OAuth or no authentication; they cannot send a fixed `Authorization: Basic`
-header, and Second Shift MCP deliberately has no OAuth server (see CONTRACTS.md,
-transport decision M-1). Do not spend time on a config that cannot work.
+header, and Second Shift MCP deliberately has no OAuth server. Do not spend time on a config that cannot work.
 
 If you need a ChatGPT-shaped workflow, use Cursor or Claude Code, which both
 accept a static header.
 
 ## 6. Verify without a client
 
+First open a session. `-i` prints the response headers:
+
+```bash
+curl -sS -i -X POST https://YOUR-SITE/wp-json/bt-mcp/mcp \
+  -H 'Content-Type: application/json' \
+  -H 'Accept: application/json, text/event-stream' \
+  -H 'Authorization: Basic <BASE64>' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"curl","version":"1.0"}}}'
+```
+
+Copy the `Mcp-Session-Id` header from the reply, then list the tools:
+
 ```bash
 curl -sS -X POST https://YOUR-SITE/wp-json/bt-mcp/mcp \
   -H 'Content-Type: application/json' \
   -H 'Accept: application/json, text/event-stream' \
   -H 'Authorization: Basic <BASE64>' \
-  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
+  -H 'MCP-Protocol-Version: 2025-11-25' \
+  -H 'Mcp-Session-Id: <SESSION-ID>' \
+  -d '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}'
 ```
 
-Expected: a JSON-RPC result listing exactly three tools.
+Expected: a JSON-RPC result listing exactly three tools. A `Missing
+Mcp-Session-Id header` error means the first step was skipped.
 
 A `401` means WordPress did not authenticate an Application Password for this
 request: the header or password is wrong, or the request used a cookie or OAuth
@@ -161,9 +175,9 @@ credential rule refused it — read the code:
 
 | Error code | Meaning | Fix |
 |---|---|---|
-| `bt_mcp_not_logged_in` | WordPress did not sign a user in: the Authorization header did not reach PHP, or the username/password was rejected | Check the header and password first; if both are right your host strips the header; see HOST-BATTERY.md check H4 |
+| `bt_mcp_not_logged_in` | WordPress did not sign a user in: the Authorization header did not reach PHP, or the username/password was rejected | Check the header and password first; if both are right your host strips the header; see [HOST-BATTERY.md](../security/HOST-BATTERY.md) |
 | `bt_mcp_app_password_required` | Cookie/OAuth session, not an Application Password | Use Basic auth with an Application Password |
-| `bt_mcp_no_connecting_user` | No account is allowed to connect | Add one under Settings > Second Shift MCP > Advanced |
+| `bt_mcp_no_connecting_user` | No account is allowed to connect | Add one under Settings > Second Shift > Advanced |
 | `bt_mcp_wrong_user` | This WordPress account is not on the allowed list | Use an allowed account's Application Password, or add the account under Advanced |
 | `bt_mcp_wrong_credential` | The account is limited to one specific Application Password | Use that password, or clear the credential limit under Advanced |
 | `bt_mcp_scope_denied` | The credential is scoped below this tool | Use the credential whose scope covers it; see SCOPED-CREDENTIALS.md |
@@ -173,9 +187,9 @@ credential rule refused it — read the code:
 - `bt-mcp-search-tools` to find a tool, `bt-mcp-get-tool-info` to read its
   arguments, `bt-mcp-execute-tool` to run it.
 - Calls that need the owner wait for approval depending on the mode
-  (Settings > Second Shift MCP > Overview lists what Smart asks about). In
+  (Settings > Second Shift > Overview lists what Smart asks about). In
   Smart and YOLO an approval hold returns `bt_mcp_approval_pending` (202); in
   Safe it returns `bt_mcp_approval_required` (409). Neither is an error, it is
   the gate. The owner approves or declines on the **Approvals** tab.
-- Every call lands in the audit log (Settings > Second Shift MCP > **Advanced**,
+- Every call lands in the audit log (Settings > Second Shift > **Advanced**,
   Recent activity log; **Activity** shows what ran and what can be undone).

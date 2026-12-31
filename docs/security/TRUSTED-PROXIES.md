@@ -56,7 +56,7 @@ the default is off.
 | Host | What to list | Notes |
 |---|---|---|
 | Direct LiteSpeed (typical Hostinger shared) | nothing | `REMOTE_ADDR` is the client. Leave the default. |
-| Hostinger behind Cloudflare (orange cloud) | Cloudflare ranges from <https://www.cloudflare.com/ips/> | Cloudflare sets `CF-Connecting-IP` and appends XFF. Verify check H6 in HOST-BATTERY.md. |
+| Hostinger behind Cloudflare (orange cloud) | Cloudflare ranges from <https://www.cloudflare.com/ips/> | Cloudflare sets `CF-Connecting-IP` and appends XFF. Check the logged address after one test call. |
 | Cloudflare Tunnel | the tunnel connector's local address, usually `127.0.0.1` | `REMOTE_ADDR` is the tunnel. XFF carries the client. |
 | Load balancer + app servers | the balancer's subnet | Both the balancer and any intermediate proxy must append. |
 
